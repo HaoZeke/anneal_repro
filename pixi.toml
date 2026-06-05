@@ -38,8 +38,9 @@ pip = "*"
 pycutest = "*"
 
 [environments]
-build = { features = ["build"], solve-group = "default" }
-verify = { features = ["verify", "build"], solve-group = "default" }
+# Single default env carries the build toolchain and the run/verify stack, so
+# `pixi run <task>` has maturin, the Fortran toolchain, snakemake, and pycutest.
+default = { features = ["build", "verify"], solve-group = "default" }
 
 # All build/run logic is pixi tasks; there are no helper shell scripts in this
 # repo. build-anneal clones the anneal source at the pinned ref and installs the
