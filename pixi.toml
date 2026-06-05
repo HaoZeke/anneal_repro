@@ -25,6 +25,7 @@ pip = "*"
 [feature.verify.dependencies]
 python = ">=3.11"
 numpy = ">=1.26"
+array-api-compat = ">=1.12"
 scipy = ">=1.11"
 pandas = ">=2.2,<3"
 matplotlib-base = "*"
