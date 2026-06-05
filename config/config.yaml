@@ -1,9 +1,11 @@
 # Full paper reproduction.
 #
 # The CUTEst run covers the unconstrained + bound-constrained set at native
-# sizes (no dimension cap); problems whose dimension exceeds
-# surrogate_dim_threshold are wrapped by the dimension-collapse + Chebyshev
-# surrogate so the high-dimensional problems stay tractable for every driver.
+# sizes (no dimension cap). The drivers handle high dimension natively via the
+# 1/sqrt(D) proposal scaling, so the surrogate is OFF by default
+# (surrogate_dim_threshold: 0). The dimension-collapse + Chebyshev surrogate is
+# an optional accelerator for objectives with low-rank active structure; set
+# surrogate_dim_threshold > 0 to run that study.
 anneal_dir: anneal
 results_dir: results
 
@@ -15,8 +17,8 @@ cutest_n_epochs: 30
 cutest_k_fixed: 200
 cutest_figure_drivers: "classical,bayesian_mixing_sa,mcmc_sa_budgeted,mcmc_sa_sparse_budgeted,pt_sa_budgeted,bgsa,bgsa_auto"
 
-# Dimension-collapse + Chebyshev surrogate (0 disables)
-surrogate_dim_threshold: 30
+# Dimension-collapse + Chebyshev surrogate (0 disables; optional accelerator)
+surrogate_dim_threshold: 0
 surrogate_k: 4
 surrogate_degree: 6
 

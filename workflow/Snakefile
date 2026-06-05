@@ -37,6 +37,9 @@ SURROGATE_DEGREE = int(config.get("surrogate_degree", 6))
 
 EXP_SAMPLES = int(config.get("exp_samples", 200_000))
 EXP_SEEDS = int(config.get("exp_trajectory_seeds", 32))
+# The trajectory --check asserts the manuscript's 32-seed bias; disable it for
+# reduced-seed smoke runs where that value does not apply.
+TRAJ_CHECK = "--check" if config.get("trajectory_check", True) else ""
 
 PY = f"PYTHONPATH={ANNEAL} python"
 
@@ -125,7 +128,7 @@ rule trajectory_summary:
     output:
         RESULTS / "trajectory_summary.txt",
     shell:
-        "{PY} {EXP}/scripts/exp3_summary.py {input} --check | tee {output}"
+        "{PY} {EXP}/scripts/exp3_summary.py {input} {TRAJ_CHECK} | tee {output}"
 
 
 # --- CUTEst benchmark: full suite -> summary + profiles ---
