@@ -40,10 +40,16 @@ pip = "*"
 pycutest = "*"
 chemparseplot = ">=1.7"
 
+# Optional GPU env for the batched ensemble benchmark (CUDA 12 / CuPy).
+[feature.gpu.pypi-dependencies]
+cupy-cuda12x = ">=13,<15"
+
 [environments]
 # Single default env carries the build toolchain and the run/verify stack, so
 # `pixi run <task>` has maturin, the Fortran toolchain, snakemake, and pycutest.
 default = { features = ["build", "verify"], solve-group = "default" }
+# Optional GPU env: default + CuPy, for `pixi run -e gpu gpu-bench`.
+gpu = { features = ["build", "verify", "gpu"] }
 
 # The anneal source is pinned as a git submodule at ./anneal (fetch it with
 # `git submodule update --init`), so the pinned commit is recorded by this repo
@@ -55,4 +61,7 @@ build-anneal = "bash -c 'set -e; test -d anneal/Cargo.toml -o -f anneal/Cargo.to
 bootstrap-cutest = { cmd = "bash -c 'set -e; bash anneal/experiments/benchmarks/bootstrap_cutest.sh && cd anneal && python -c \"import sys; sys.path.insert(0, \\\"experiments\\\"); from benchmarks.cutest_runner import setup_cutest_env; setup_cutest_env(); import pycutest; print(\\\"pycutest OK:\\\", pycutest.find_problems(constraints=\\\"unconstrained\\\")[:3])\"'", depends-on = ["build-anneal"] }
 smoke = { cmd = "snakemake all --profile profiles/builder --configfile config/smoke.yaml", depends-on = ["build-anneal", "bootstrap-cutest"] }
 bench = { cmd = "snakemake all --profile profiles/builder --configfile config/config.yaml", depends-on = ["build-anneal", "bootstrap-cutest"] }
+# Optional: batched ensemble SA, CPU vs GPU. Run with the gpu env:
+#   pixi run -e gpu gpu-bench
+gpu-bench = { cmd = "python anneal/experiments/scripts/gpu_ensemble_benchmark.py --out results/gpu_ensemble.csv --objective styb_tang --dims 2,10,50 --chains 256,1024,4096,16384", depends-on = ["build-anneal"] }
 package-archive = "bash -c 'set -e; ts=$(date -u +%Y%m%d); out=anneal_repro_archive_${ts}.tar.xz; tar --exclude=./.pixi --exclude=./.git --exclude=./anneal/target --exclude=./anneal/.bench --exclude=./anneal/dist --exclude=./anneal/.pixi --exclude=./.snakemake --exclude=__pycache__ -cJf \"$out\" .; sha256sum \"$out\" | tee \"$out.sha256\"'"
