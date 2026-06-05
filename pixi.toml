@@ -43,12 +43,13 @@ pycutest = "*"
 # `pixi run <task>` has maturin, the Fortran toolchain, snakemake, and pycutest.
 default = { features = ["build", "verify"], solve-group = "default" }
 
-# All build/run logic is pixi tasks; there are no helper shell scripts in this
-# repo. build-anneal clones the anneal source at the pinned ref and installs the
-# extension; bootstrap-cutest builds SIFDecode + CUTEst + MASTSIF into the
-# cloned tree's .bench/ so pycutest can decode problems.
+# The anneal source is pinned as a git submodule at ./anneal (fetch it with
+# `git submodule update --init`), so the pinned commit is recorded by this repo
+# and no task runs git. build-anneal builds and installs the extension from that
+# submodule; bootstrap-cutest builds SIFDecode + CUTEst + MASTSIF into the
+# submodule's .bench/ so pycutest can decode problems.
 [tasks]
-build-anneal = "bash -c 'set -e; ref=\"${ANNEAL_REF:-main}\"; if [ ! -d anneal/.git ]; then git clone https://github.com/HaoZeke/anneal anneal; fi; git -C anneal fetch --tags origin; git -C anneal checkout \"$ref\"; git -C anneal reset --hard \"origin/$ref\" 2>/dev/null || true; py=$(command -v python); maturin build --release -i \"$py\" --manifest-path anneal/Cargo.toml --out anneal/dist; \"$py\" -m pip install --force-reinstall --no-deps anneal/dist/anneal-*.whl; \"$py\" -c \"import anneal; print(\\\"anneal\\\", getattr(anneal, \\\"__version__\\\", \\\"ok\\\"))\"'"
+build-anneal = "bash -c 'set -e; test -d anneal/Cargo.toml -o -f anneal/Cargo.toml || { echo \"anneal submodule missing; run: git submodule update --init\" >&2; exit 1; }; py=$(command -v python); maturin build --release -i \"$py\" --manifest-path anneal/Cargo.toml --out anneal/dist; \"$py\" -m pip install --force-reinstall --no-deps anneal/dist/anneal-*.whl; \"$py\" -c \"import anneal; print(\\\"anneal\\\", getattr(anneal, \\\"__version__\\\", \\\"ok\\\"))\"'"
 bootstrap-cutest = { cmd = "bash -c 'set -e; cd anneal && PIXI_PROJECT_ROOT=\"$PWD\" bash experiments/benchmarks/bootstrap_cutest.sh && python -c \"import sys; sys.path.insert(0, \\\"experiments\\\"); from benchmarks.cutest_runner import setup_cutest_env; setup_cutest_env(); import pycutest; print(\\\"pycutest OK:\\\", pycutest.find_problems(constraints=\\\"unconstrained\\\")[:3])\"'", depends-on = ["build-anneal"] }
 smoke = { cmd = "snakemake all --profile profiles/builder --configfile config/smoke.yaml", depends-on = ["build-anneal", "bootstrap-cutest"] }
 bench = { cmd = "snakemake all --profile profiles/builder --configfile config/config.yaml", depends-on = ["build-anneal", "bootstrap-cutest"] }

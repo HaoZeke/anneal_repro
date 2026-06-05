@@ -1,6 +1,3 @@
-# Cloned upstream source (rebuilt by `pixi run build-anneal`)
-/anneal/
-
 # Generated outputs
 /results/
 *.tar.xz

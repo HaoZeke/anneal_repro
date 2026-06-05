@@ -32,7 +32,7 @@ Every number and figure in the paper comes from =results/= after a full run.
 * Quick start (heavy builder)
 #+begin_src bash
 cd /path/to/anneal_repro
-export ANNEAL_REF=main          # pin to a release tag at deposit time
+git submodule update --init     # fetch the pinned anneal source (./anneal)
 pixi install
 # smoke: tiny matrix, validates the whole harness in a few minutes
 pixi run smoke
@@ -40,9 +40,9 @@ pixi run smoke
 pixi run bench
 #+end_src
 
-All build and run logic lives in =pixi.toml= tasks (no helper shell scripts):
-- =build-anneal= clones =HaoZeke/anneal= at =ANNEAL_REF= and installs the
-  extension;
+The =anneal= source is pinned as a git submodule at =./anneal=, so the exact
+commit is recorded by this repo. The =pixi.toml= tasks never run git:
+- =build-anneal= builds and installs the anneal extension from =./anneal=;
 - =bootstrap-cutest= builds SIFDecode + CUTEst + MASTSIF into the cloned tree's
   =.bench/= so =pycutest= can decode problems (first run compiles the Fortran
   stack, ~5-10 min);

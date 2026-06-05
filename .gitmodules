@@ -1,0 +1,4 @@
+[submodule "anneal"]
+	path = anneal
+	url = https://github.com/HaoZeke/anneal
+	branch = main
