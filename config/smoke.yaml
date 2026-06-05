@@ -12,7 +12,7 @@ cutest_n_epochs: 10
 cutest_k_fixed: 50
 cutest_figure_drivers: "classical,bayesian_mixing_sa,pt_sa_budgeted,bgsa"
 
-surrogate_dim_threshold: 4
+surrogate_dim_threshold: 2
 surrogate_k: 2
 surrogate_degree: 4
 
