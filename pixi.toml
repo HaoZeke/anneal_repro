@@ -38,6 +38,7 @@ pip = "*"
 
 [feature.verify.pypi-dependencies]
 pycutest = "*"
+chemparseplot = ">=1.7"
 
 [environments]
 # Single default env carries the build toolchain and the run/verify stack, so
