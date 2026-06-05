@@ -19,6 +19,7 @@ RESULTS = Path(config.get("results_dir", "results"))
 FIG = RESULTS / "figures"
 
 SEEDS = int(config.get("cutest_seeds", 3))
+SHARDS = int(config.get("cutest_shards", 1))
 DIM_CAP = int(config.get("cutest_dim_cap", 50))
 MAX_PROBLEMS = config.get("cutest_max_problems", None)
 PER_PROBLEM_TIMEOUT = int(config.get("cutest_per_problem_timeout", 180))
@@ -131,10 +132,12 @@ rule trajectory_summary:
         "{PY} {EXP}/scripts/exp3_summary.py {input} {TRAJ_CHECK} | tee {output}"
 
 
-# --- CUTEst benchmark: full suite -> summary + profiles ---
-rule cutest_full:
+# --- CUTEst benchmark: sharded full suite -> combine -> summary + profiles ---
+# Each shard runs an interleaved slice of the target list and resumes from its
+# own CSV, so the suite parallelizes across cores and survives interruption.
+rule cutest_shard:
     output:
-        RESULTS / "cutest_full.csv",
+        RESULTS / "shards" / "cutest_shard_{i}.csv",
     params:
         maxp=_maybe("--max-problems", MAX_PROBLEMS),
         surrogate=(f"--reduce --surrogate-dim-threshold {SURROGATE_DIM} "
@@ -142,13 +145,23 @@ rule cutest_full:
                    if SURROGATE_DIM > 0 else ""),
     shell:
         """
-        mkdir -p {RESULTS}
+        mkdir -p {RESULTS}/shards
         cd {ANNEAL}
         PYTHONPATH={ANNEAL} python {EXP}/scripts/run_cutest_full_suite.py \
             --out {ROOT}/{output} --seeds {SEEDS} --dim-cap {DIM_CAP} \
             --per-problem-timeout {PER_PROBLEM_TIMEOUT} --n-epochs {N_EPOCHS} \
-            --k-fixed {K_FIXED} {params.maxp} {params.surrogate}
+            --k-fixed {K_FIXED} --shard-count {SHARDS} --shard-index {wildcards.i} \
+            {params.maxp} {params.surrogate}
         """
+
+
+rule cutest_combine:
+    input:
+        expand(str(RESULTS / "shards" / "cutest_shard_{i}.csv"), i=range(SHARDS)),
+    output:
+        RESULTS / "cutest_full.csv",
+    shell:
+        "PYTHONPATH={ANNEAL} python {EXP}/scripts/combine_cutest_shards.py {input} --out {output}"
 
 
 rule cutest_summary:

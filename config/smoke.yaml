@@ -5,6 +5,7 @@ anneal_dir: anneal
 results_dir: results
 
 cutest_seeds: 1
+cutest_shards: 2
 cutest_dim_cap: 8
 cutest_max_problems: 6
 cutest_per_problem_timeout: 120

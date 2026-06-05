@@ -11,7 +11,8 @@ results_dir: results
 
 # CUTEst benchmark
 cutest_seeds: 3
-cutest_dim_cap: 100000          # effectively no cap; the surrogate handles size
+cutest_shards: 16               # parallelize the suite across cores
+cutest_dim_cap: 100000          # effectively no cap; native sizes
 cutest_per_problem_timeout: 600
 cutest_n_epochs: 30
 cutest_k_fixed: 200

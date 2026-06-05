@@ -1,6 +1,6 @@
 # Snakemake profile for a single heavy builder (e.g. a workstation or buildbot).
-cores: 16
-jobs: 8
+cores: 32
+jobs: 16
 keep-going: false
 printshellcmds: true
 rerun-incomplete: true
