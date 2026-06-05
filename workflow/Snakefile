@@ -38,7 +38,7 @@ SURROGATE_DEGREE = int(config.get("surrogate_degree", 6))
 EXP_SAMPLES = int(config.get("exp_samples", 200_000))
 EXP_SEEDS = int(config.get("exp_trajectory_seeds", 32))
 
-PY = f"PYTHONPATH={EXP} python"
+PY = f"PYTHONPATH={ANNEAL} python"
 
 
 def _maybe(flag, value):
@@ -141,7 +141,7 @@ rule cutest_full:
         """
         mkdir -p {RESULTS}
         cd {ANNEAL}
-        PYTHONPATH={EXP} python {EXP}/scripts/run_cutest_full_suite.py \
+        PYTHONPATH={ANNEAL} python {EXP}/scripts/run_cutest_full_suite.py \
             --out {ROOT}/{output} --seeds {SEEDS} --dim-cap {DIM_CAP} \
             --per-problem-timeout {PER_PROBLEM_TIMEOUT} --n-epochs {N_EPOCHS} \
             --k-fixed {K_FIXED} {params.maxp} {params.surrogate}
@@ -156,7 +156,7 @@ rule cutest_summary:
     shell:
         """
         cd {ANNEAL}
-        PYTHONPATH={EXP} python {EXP}/scripts/summarize_cutest_benchmarks.py \
+        PYTHONPATH={ANNEAL} python {EXP}/scripts/summarize_cutest_benchmarks.py \
             {ROOT}/{input.csv} --out {ROOT}/{output.summary}
         """
 
@@ -174,7 +174,7 @@ rule cutest_figures:
         """
         mkdir -p {params.scratch}
         cd {ANNEAL}
-        PYTHONPATH={EXP} python {EXP}/scripts/render_plots.py \
+        PYTHONPATH={ANNEAL} python {EXP}/scripts/render_plots.py \
             {ROOT}/{input.csv} {ROOT}/{params.scratch} --drivers {FIGURE_DRIVERS}
         cp {ROOT}/{params.scratch}/performance_profile.png {ROOT}/{output.performance}
         cp {ROOT}/{params.scratch}/data_profile.png {ROOT}/{output.data}
