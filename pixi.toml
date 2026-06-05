@@ -1,6 +1,6 @@
 [workspace]
 authors = ["Rohit Goswami <rgoswami@ieee.org>"]
-channels = ["conda-forge"]
+channels = ["conda-forge", "bioconda"]
 description = "anneal_repro: Snakemake reproducibility harness for the typed-SA paper (proofs, TLA+, finite-precision experiments, CUTEst benchmark)."
 name = "anneal_repro"
 platforms = ["linux-64"]
