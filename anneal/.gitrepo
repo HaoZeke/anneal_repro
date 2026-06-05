@@ -1,0 +1,12 @@
+; DO NOT EDIT (unless you know what you are doing)
+;
+; This subdirectory is a git "subrepo", and this file is maintained by the
+; git-subrepo command. See https://github.com/ingydotnet/git-subrepo#readme
+;
+[subrepo]
+	remote = https://github.com/HaoZeke/anneal
+	branch = main
+	commit = 6d5619a5c73374949932ee0efb7bfcc4af88e076
+	parent = f54e3409cec476e5faf980af39341c488a957814
+	method = merge
+	cmdver = 0.4.9
