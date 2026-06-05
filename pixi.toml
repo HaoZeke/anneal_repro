@@ -40,9 +40,11 @@ pip = "*"
 pycutest = "*"
 chemparseplot = ">=1.7"
 
-# Optional GPU env for the batched ensemble benchmark (CUDA 12 / CuPy).
+# Optional GPU env for the batched ensemble benchmark (CUDA 12 / CuPy). The
+# [ctk] extra bundles the CUDA runtime + nvrtc headers via pip so CuPy can JIT
+# its kernels without a system CUDA toolkit.
 [feature.gpu.pypi-dependencies]
-cupy-cuda12x = ">=13,<15"
+cupy-cuda12x = { version = ">=13,<15", extras = ["ctk"] }
 
 [environments]
 # Single default env carries the build toolchain and the run/verify stack, so
