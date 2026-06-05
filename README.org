@@ -32,7 +32,6 @@ Every number and figure in the paper comes from =results/= after a full run.
 * Quick start (heavy builder)
 #+begin_src bash
 cd /path/to/anneal_repro
-git submodule update --init     # fetch the pinned anneal source (./anneal)
 pixi install
 # smoke: tiny matrix, validates the whole harness in a few minutes
 pixi run smoke
@@ -40,8 +39,10 @@ pixi run smoke
 pixi run bench
 #+end_src
 
-The =anneal= source is pinned as a git submodule at =./anneal=, so the exact
-commit is recorded by this repo. The =pixi.toml= tasks never run git:
+The =anneal= source is vendored at =./anneal= as a git subrepo (=git-subrepo=),
+so the package is self-contained: the exact pinned commit is recorded in
+=anneal/.gitrepo= and the source ships inside the deposit archive, with no
+submodule or network fetch needed. The =pixi.toml= tasks never run git:
 - =build-anneal= builds and installs the anneal extension from =./anneal=;
 - =bootstrap-cutest= builds SIFDecode + CUTEst + MASTSIF into the cloned tree's
   =.bench/= so =pycutest= can decode problems (first run compiles the Fortran

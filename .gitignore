@@ -1,3 +1,9 @@
+# Build artifacts inside the vendored anneal subrepo
+/anneal/target/
+/anneal/dist/
+/anneal/.bench/
+/anneal/.pixi/
+
 # Generated outputs
 /results/
 *.tar.xz
