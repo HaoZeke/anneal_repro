@@ -1,0 +1,20 @@
+# Tiny smoke run: validates the whole harness in a few minutes. A handful of
+# small CUTEst problems, a low-dim surrogate threshold so the reduction path is
+# exercised, and short experiment budgets.
+anneal_dir: anneal
+results_dir: results
+
+cutest_seeds: 1
+cutest_dim_cap: 8
+cutest_max_problems: 6
+cutest_per_problem_timeout: 120
+cutest_n_epochs: 10
+cutest_k_fixed: 50
+cutest_figure_drivers: "classical,bayesian_mixing_sa,pt_sa_budgeted,bgsa"
+
+surrogate_dim_threshold: 4
+surrogate_k: 2
+surrogate_degree: 4
+
+exp_samples: 20000
+exp_trajectory_seeds: 8

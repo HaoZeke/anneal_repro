@@ -1,0 +1,201 @@
+# -*- mode: snakemake; -*-
+"""Reproduce every computational artefact behind the typed-SA paper.
+
+The harness clones the anneal source (pinned via ANNEAL_REF), then drives its
+in-tree scripts: the SymPy theorem witnesses, the TLA+ safety/liveness checks,
+the four finite-precision experiments, and the CUTEst benchmark with its
+performance/data/pareto profiles. Every number and figure the manuscript
+reports is regenerated under results/.
+"""
+
+import os
+from pathlib import Path
+
+
+ROOT = Path(os.getcwd())
+ANNEAL = Path(config.get("anneal_dir", "anneal")).resolve()
+EXP = ANNEAL / "experiments"
+RESULTS = Path(config.get("results_dir", "results"))
+FIG = RESULTS / "figures"
+
+SEEDS = int(config.get("cutest_seeds", 3))
+DIM_CAP = int(config.get("cutest_dim_cap", 50))
+MAX_PROBLEMS = config.get("cutest_max_problems", None)
+PER_PROBLEM_TIMEOUT = int(config.get("cutest_per_problem_timeout", 180))
+N_EPOCHS = int(config.get("cutest_n_epochs", 30))
+K_FIXED = int(config.get("cutest_k_fixed", 200))
+FIGURE_DRIVERS = config.get(
+    "cutest_figure_drivers",
+    "classical,bayesian_mixing_sa,mcmc_sa_budgeted,mcmc_sa_sparse_budgeted,"
+    "pt_sa_budgeted,bgsa,bgsa_auto",
+)
+# Problems with dimension above this are wrapped by the dimension-collapse +
+# Chebyshev surrogate before the drivers see them (0 disables).
+SURROGATE_DIM = int(config.get("surrogate_dim_threshold", 0))
+SURROGATE_K = int(config.get("surrogate_k", 4))
+SURROGATE_DEGREE = int(config.get("surrogate_degree", 6))
+
+EXP_SAMPLES = int(config.get("exp_samples", 200_000))
+EXP_SEEDS = int(config.get("exp_trajectory_seeds", 32))
+
+PY = f"PYTHONPATH={EXP} python"
+
+
+def _maybe(flag, value):
+    return f"{flag} {value}" if value not in (None, "") else ""
+
+
+rule all:
+    input:
+        RESULTS / "proofs.txt",
+        RESULTS / "tla.txt",
+        RESULTS / "exp1_underflow.csv",
+        RESULTS / "exp2_cancellation.csv",
+        RESULTS / "exp3_trajectory.csv",
+        RESULTS / "exp4_compensated.csv",
+        RESULTS / "trajectory_summary.txt",
+        RESULTS / "cutest_summary.csv",
+        FIG / "cutest_performance_profile.png",
+        FIG / "cutest_data_profile.png",
+        FIG / "cutest_pareto.png",
+        RESULTS / "MANIFEST.txt",
+
+
+# --- Symbolic proofs (Theorems 1-4) and the negative sign-convention witness ---
+rule proofs:
+    output:
+        RESULTS / "proofs.txt",
+    shell:
+        """
+        mkdir -p {RESULTS}
+        cd {ANNEAL}
+        PYTHONPATH=. pytest proofs/tests/ -q | tee {ROOT}/{output}
+        for t in thm1_bsa_visit thm2_fsa_visit thm3_metropolis thm4_log_cool; do
+          PYTHONPATH=. python proofs/$t.py | tee -a {ROOT}/{output}
+        done
+        """
+
+
+# --- TLA+ safety/liveness: TLC finite instance + Apalache bounded check ---
+rule tla:
+    output:
+        RESULTS / "tla.txt",
+    shell:
+        """
+        mkdir -p {RESULTS} {ANNEAL}/.verify
+        cd {ANNEAL}
+        test -f .verify/tla2tools.jar || curl -L -o .verify/tla2tools.jar https://nightly.tlapl.us/dist/tla2tools.jar
+        java -cp .verify/tla2tools.jar tlc2.TLC tla/Workflow.tla -config tla/small.cfg -workers auto -depth 30 \
+          | tee {ROOT}/{output}
+        """
+
+
+# --- Finite-precision experiments (manuscript Section 5) ---
+rule exp1:
+    output:
+        RESULTS / "exp1_underflow.csv",
+    shell:
+        "mkdir -p {RESULTS} && {PY} {EXP}/exp1_underflow.py --out {output} --samples {EXP_SAMPLES} --check"
+
+
+rule exp2:
+    output:
+        RESULTS / "exp2_cancellation.csv",
+    shell:
+        "mkdir -p {RESULTS} && {PY} {EXP}/exp2_cancellation.py --out {output} --check"
+
+
+rule exp3:
+    output:
+        RESULTS / "exp3_trajectory.csv",
+    shell:
+        "mkdir -p {RESULTS} && {PY} {EXP}/exp3_trajectory_bias.py --out {output} --seeds {EXP_SEEDS}"
+
+
+rule exp4:
+    output:
+        RESULTS / "exp4_compensated.csv",
+    shell:
+        "mkdir -p {RESULTS} && {PY} {EXP}/exp4_compensated.py --out {output} --seeds {EXP_SEEDS}"
+
+
+rule trajectory_summary:
+    input:
+        RESULTS / "exp4_compensated.csv",
+    output:
+        RESULTS / "trajectory_summary.txt",
+    shell:
+        "{PY} {EXP}/scripts/exp3_summary.py {input} --check | tee {output}"
+
+
+# --- CUTEst benchmark: full suite -> summary + profiles ---
+rule cutest_full:
+    output:
+        RESULTS / "cutest_full.csv",
+    params:
+        maxp=_maybe("--max-problems", MAX_PROBLEMS),
+        surrogate=(f"--reduce --surrogate-dim-threshold {SURROGATE_DIM} "
+                   f"--surrogate-k {SURROGATE_K} --surrogate-degree {SURROGATE_DEGREE}"
+                   if SURROGATE_DIM > 0 else ""),
+    shell:
+        """
+        mkdir -p {RESULTS}
+        cd {ANNEAL}
+        PYTHONPATH={EXP} python {EXP}/scripts/run_cutest_full_suite.py \
+            --out {ROOT}/{output} --seeds {SEEDS} --dim-cap {DIM_CAP} \
+            --per-problem-timeout {PER_PROBLEM_TIMEOUT} --n-epochs {N_EPOCHS} \
+            --k-fixed {K_FIXED} {params.maxp} {params.surrogate}
+        """
+
+
+rule cutest_summary:
+    input:
+        csv=RESULTS / "cutest_full.csv",
+    output:
+        summary=RESULTS / "cutest_summary.csv",
+    shell:
+        """
+        cd {ANNEAL}
+        PYTHONPATH={EXP} python {EXP}/scripts/summarize_cutest_benchmarks.py \
+            {ROOT}/{input.csv} --out {ROOT}/{output.summary}
+        """
+
+
+rule cutest_figures:
+    input:
+        csv=RESULTS / "cutest_full.csv",
+    output:
+        performance=FIG / "cutest_performance_profile.png",
+        data=FIG / "cutest_data_profile.png",
+        pareto=FIG / "cutest_pareto.png",
+    params:
+        scratch=str(FIG / ".cutest-render"),
+    shell:
+        """
+        mkdir -p {params.scratch}
+        cd {ANNEAL}
+        PYTHONPATH={EXP} python {EXP}/scripts/render_plots.py \
+            {ROOT}/{input.csv} {ROOT}/{params.scratch} --drivers {FIGURE_DRIVERS}
+        cp {ROOT}/{params.scratch}/performance_profile.png {ROOT}/{output.performance}
+        cp {ROOT}/{params.scratch}/data_profile.png {ROOT}/{output.data}
+        cp {ROOT}/{params.scratch}/pareto.png {ROOT}/{output.pareto}
+        """
+
+
+rule manifest:
+    input:
+        RESULTS / "proofs.txt",
+        RESULTS / "tla.txt",
+        RESULTS / "exp1_underflow.csv",
+        RESULTS / "exp2_cancellation.csv",
+        RESULTS / "exp3_trajectory.csv",
+        RESULTS / "exp4_compensated.csv",
+        RESULTS / "trajectory_summary.txt",
+        RESULTS / "cutest_summary.csv",
+        FIG / "cutest_performance_profile.png",
+        FIG / "cutest_data_profile.png",
+        FIG / "cutest_pareto.png",
+    output:
+        RESULTS / "MANIFEST.txt",
+    shell:
+        "cd {RESULTS} && sha256sum $(find . -type f -not -name MANIFEST.txt | sort) > MANIFEST.txt"

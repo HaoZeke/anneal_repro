@@ -1,0 +1,25 @@
+# Full paper reproduction.
+#
+# The CUTEst run covers the unconstrained + bound-constrained set at native
+# sizes (no dimension cap); problems whose dimension exceeds
+# surrogate_dim_threshold are wrapped by the dimension-collapse + Chebyshev
+# surrogate so the high-dimensional problems stay tractable for every driver.
+anneal_dir: anneal
+results_dir: results
+
+# CUTEst benchmark
+cutest_seeds: 3
+cutest_dim_cap: 100000          # effectively no cap; the surrogate handles size
+cutest_per_problem_timeout: 600
+cutest_n_epochs: 30
+cutest_k_fixed: 200
+cutest_figure_drivers: "classical,bayesian_mixing_sa,mcmc_sa_budgeted,mcmc_sa_sparse_budgeted,pt_sa_budgeted,bgsa,bgsa_auto"
+
+# Dimension-collapse + Chebyshev surrogate (0 disables)
+surrogate_dim_threshold: 30
+surrogate_k: 4
+surrogate_degree: 6
+
+# Finite-precision experiments
+exp_samples: 200000
+exp_trajectory_seeds: 32

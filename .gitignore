@@ -1,0 +1,20 @@
+# Cloned upstream source (rebuilt by `pixi run build-anneal`)
+/anneal/
+
+# Generated outputs
+/results/
+*.tar.xz
+*.tar.xz.sha256
+
+# pixi / snakemake / python
+.pixi/
+.snakemake/
+__pycache__/
+*.py[cod]
+
+# Rust
+target/
+
+# Editor / OS
+*.swp
+.DS_Store

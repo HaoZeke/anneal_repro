@@ -1,0 +1,60 @@
+#+TITLE: anneal_repro
+#+AUTHOR: Rohit Goswami
+#+OPTIONS: toc:nil
+
+Snakemake + pixi reproducibility harness for the typed simulated-annealing
+paper ("Typed Component Algebras for Simulated Annealing: Mechanized
+Equivalences, a Safety-Liveness Specification, and Finite-Precision Effects").
+
+It follows the shape of the other repro entries in this collection (e.g.
+=rsx_bmc_repro=): pixi envs, a Snakemake workflow, smoke vs full configs,
+=results/=, and an archive tarball for deposition. The harness clones the
+=anneal= source at a pinned ref and drives its in-tree scripts; nothing here
+needs a system install of anneal or CUTEst.
+
+* What this reproduces
+- *Mechanized equivalences* (Section 4): the four SymPy theorem witnesses and
+  the negative sign-convention witness, via =proofs/= and its pytest suite.
+- *TLA+ specification* (Section 5): the four safety invariants on the finite
+  TLC instance.
+- *Finite precision* (Section 6): the underflow grid (exp1), the cancellation
+  table referenced against the exact energy difference (exp2), and the paired
+  32-seed trajectory shift with and without compensated update + log-domain
+  acceptance (exp3/exp4, summarized).
+- *CUTEst benchmark* (Section 7): the full unconstrained + bound-constrained
+  suite at native sizes, summarized as a driver table plus Dolan--More
+  performance, More--Wild data, and accuracy--cost Pareto profiles. High-
+  dimensional problems are wrapped by the dimension-collapse + Chebyshev
+  surrogate (the typed =Obj=-transform shared by the SA and MCMC drivers).
+
+Every number and figure in the paper comes from =results/= after a full run.
+
+* Quick start (heavy builder)
+#+begin_src bash
+cd /path/to/anneal_repro
+export ANNEAL_REF=main          # pin to a release tag at deposit time
+pixi install
+# smoke: tiny matrix, validates the whole harness in a few minutes
+pixi run smoke
+# full paper reproduction (long; runs the CUTEst suite)
+pixi run bench
+#+end_src
+
+All build and run logic lives in =pixi.toml= tasks (no helper shell scripts):
+- =build-anneal= clones =HaoZeke/anneal= at =ANNEAL_REF= and installs the
+  extension;
+- =bootstrap-cutest= builds SIFDecode + CUTEst + MASTSIF into the cloned tree's
+  =.bench/= so =pycutest= can decode problems (first run compiles the Fortran
+  stack, ~5-10 min);
+- =smoke= / =bench= run the Snakemake workflow against the =smoke= / full config;
+- =package-archive= writes =anneal_repro_archive_<date>.tar.xz= plus its sha256
+  for the Zenodo deposit.
+
+* Layout
+- =workflow/Snakefile= -- the rules (proofs, tla, exp1-4, cutest_*, manifest).
+- =config/config.yaml= -- full run; =config/smoke.yaml= -- tiny smoke.
+- =profiles/builder/= -- the Snakemake profile for a single builder.
+- =results/= -- generated CSVs, figures, and =MANIFEST.txt= (sha256 of all).
+
+* Citation
+See =CITATION.cff=. The deposited archive carries the Zenodo DOI.
