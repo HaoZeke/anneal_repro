@@ -151,7 +151,7 @@ rule cutest_shard:
             --out {ROOT}/{output} --seeds {SEEDS} --dim-cap {DIM_CAP} \
             --per-problem-timeout {PER_PROBLEM_TIMEOUT} --n-epochs {N_EPOCHS} \
             --k-fixed {K_FIXED} --shard-count {SHARDS} --shard-index {wildcards.i} \
-            {params.maxp} {params.surrogate}
+            --evict-cache {params.maxp} {params.surrogate}
         """
 
 
