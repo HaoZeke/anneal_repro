@@ -10,7 +10,9 @@
 
 use ndarray::{Array1, ArrayView1};
 use numpy::{PyArray1, PyReadonlyArray1};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 use eindir_core::{Bounds, Objective};
 
@@ -249,9 +251,8 @@ impl crate::grad::Gradient<f64> for CallablePyGradient {
 
 /// Runs HMC-driven SA with a user-supplied gradient and returns a `History`.
 ///
-/// The trajectory kernel uses the Omelyan minimum-norm integrator
-/// (doi:10.1016/S0010-4655(02)00754-3). q-Gaussian momentum follows
-/// the Tsallis/GSA construction (doi:10.1016/S0378-4371(96)00271-3).
+/// The trajectory kernel uses the Omelyan minimum-norm integrator.
+/// q-Gaussian momentum follows the Tsallis/GSA construction.
 ///
 /// Args:
 ///   obj_fn: Python callable `f(numpy.ndarray) -> float`.
@@ -349,6 +350,134 @@ fn run_hmc(
     Ok(PyHistory::from(history))
 }
 
+/// Refines a supplied starting point with bounded projected-gradient polish.
+#[pyfunction]
+#[pyo3(signature = (obj_fn, grad_fn, low, high, x0, max_fevals = 200, step0 = 1.0, grad_tol = 1e-8))]
+fn polish(
+    py: Python<'_>,
+    obj_fn: Py<PyAny>,
+    grad_fn: Py<PyAny>,
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+    x0: PyReadonlyArray1<'_, f64>,
+    max_fevals: usize,
+    step0: f64,
+    grad_tol: f64,
+) -> PyResult<Py<PyDict>> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    let x0_vec = x0.as_slice()?.to_vec();
+    if low_vec.len() != high_vec.len() || low_vec.len() != x0_vec.len() {
+        return Err(PyValueError::new_err(
+            "low, high, and x0 must have the same length",
+        ));
+    }
+    if max_fevals < 1 {
+        return Err(PyValueError::new_err("max_fevals must be positive"));
+    }
+    if step0 <= 0.0 {
+        return Err(PyValueError::new_err("step0 must be positive"));
+    }
+    if grad_tol < 0.0 {
+        return Err(PyValueError::new_err("grad_tol must be non-negative"));
+    }
+
+    let dim = low_vec.len();
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
+    let obj = CallableObjective {
+        fn_: obj_fn,
+        bounds,
+    };
+    let grad = CallablePyGradient { fn_: grad_fn, dim };
+    let result = crate::projected_gradient_polish(
+        &obj,
+        &grad,
+        Array1::from_vec(x0_vec),
+        max_fevals,
+        step0,
+        grad_tol,
+    );
+
+    let out = PyDict::new(py);
+    out.set_item(
+        "best_pos",
+        PyArray1::from_vec(py, result.best_pos.iter().copied().collect()),
+    )?;
+    out.set_item("best_val", result.best_val)?;
+    out.set_item("n_evals", result.n_evals)?;
+    out.set_item("n_grads", result.n_grads)?;
+    Ok(out.into())
+}
+
+/// Refines QMC starts with bounded projected-gradient polish.
+#[pyfunction]
+#[pyo3(signature = (obj_fn, grad_fn, low, high, n_starts, max_fevals_per_start, seed = 0, step0 = 1.0, grad_tol = 1e-8, top_k = 0))]
+fn qmc_polish(
+    py: Python<'_>,
+    obj_fn: Py<PyAny>,
+    grad_fn: Py<PyAny>,
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+    n_starts: usize,
+    max_fevals_per_start: usize,
+    seed: u64,
+    step0: f64,
+    grad_tol: f64,
+    top_k: usize,
+) -> PyResult<Py<PyDict>> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    if low_vec.len() != high_vec.len() {
+        return Err(PyValueError::new_err(
+            "low and high must have the same length",
+        ));
+    }
+    if n_starts < 1 {
+        return Err(PyValueError::new_err("n_starts must be positive"));
+    }
+    if max_fevals_per_start < 1 {
+        return Err(PyValueError::new_err(
+            "max_fevals_per_start must be positive",
+        ));
+    }
+    if step0 <= 0.0 {
+        return Err(PyValueError::new_err("step0 must be positive"));
+    }
+    if grad_tol < 0.0 {
+        return Err(PyValueError::new_err("grad_tol must be non-negative"));
+    }
+
+    let dim = low_vec.len();
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
+    let obj = CallableObjective {
+        fn_: obj_fn,
+        bounds,
+    };
+    let grad = CallablePyGradient { fn_: grad_fn, dim };
+    let result = crate::qmc_projected_gradient_polish(
+        &obj,
+        &grad,
+        n_starts,
+        max_fevals_per_start,
+        seed,
+        step0,
+        grad_tol,
+        top_k,
+    );
+
+    let out = PyDict::new(py);
+    out.set_item(
+        "best_pos",
+        PyArray1::from_vec(py, result.best_pos.iter().copied().collect()),
+    )?;
+    out.set_item("best_val", result.best_val)?;
+    out.set_item("n_evals", result.n_evals)?;
+    out.set_item("n_grads", result.n_grads)?;
+    out.set_item("n_starts", result.n_starts)?;
+    out.set_item("n_polished", result.n_polished)?;
+    Ok(out.into())
+}
+
 // ---------------------------------------------------------------------------
 // Preset enum + dispatch.
 // ---------------------------------------------------------------------------
@@ -419,6 +548,112 @@ fn run(
     Ok(PyHistory::from(history))
 }
 
+/// Low-discrepancy points scaled to the supplied box bounds.
+#[pyfunction]
+#[pyo3(signature = (low, high, n, skip = 1))]
+fn low_discrepancy_points(
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+    n: usize,
+    skip: u64,
+) -> PyResult<Vec<Vec<f64>>> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    if low_vec.len() != high_vec.len() {
+        return Err(PyValueError::new_err(
+            "low and high must have the same length",
+        ));
+    }
+    if low_vec.is_empty() {
+        return Err(PyValueError::new_err(
+            "bounds must have at least one dimension",
+        ));
+    }
+    if low_vec
+        .iter()
+        .zip(high_vec.iter())
+        .any(|(&lo, &hi)| hi < lo)
+    {
+        return Err(PyValueError::new_err(
+            "each upper bound must be greater than or equal to the lower bound",
+        ));
+    }
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 0.0);
+    let points = eindir_core::low_discrepancy_points(&bounds, n, skip);
+    Ok(points.outer_iter().map(|row| row.to_vec()).collect())
+}
+
+/// Low-discrepancy BGSA pilot draws `(T_0, sigma, q_v)`.
+#[pyfunction]
+#[pyo3(signature = (n, seed = 42))]
+fn pilot_draws_qmc(n: usize, seed: u64) -> PyResult<Vec<Vec<f64>>> {
+    let prior = crate::methods::PilotPrior::default();
+    let draws = crate::methods::pilot_draws_qmc(&prior, n, seed);
+    Ok(draws
+        .into_iter()
+        .map(|(t_init, sigma, q_v)| vec![t_init, sigma, q_v])
+        .collect())
+}
+
+/// Runs the SA driver from a low-discrepancy multistart design.
+#[pyfunction]
+#[pyo3(signature = (obj_fn, low, high, preset, n_starts = 8, n_epochs = 100, steps_per_epoch = 200, seed = 42))]
+fn run_qmc(
+    obj_fn: Py<PyAny>,
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+    preset: Preset,
+    n_starts: usize,
+    n_epochs: usize,
+    steps_per_epoch: usize,
+    seed: u64,
+) -> PyResult<PyHistory> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    if low_vec.len() != high_vec.len() {
+        return Err(PyValueError::new_err(
+            "low and high must have the same length",
+        ));
+    }
+    if low_vec.is_empty() {
+        return Err(PyValueError::new_err(
+            "bounds must have at least one dimension",
+        ));
+    }
+    if low_vec
+        .iter()
+        .zip(high_vec.iter())
+        .any(|(&lo, &hi)| hi < lo)
+    {
+        return Err(PyValueError::new_err(
+            "each upper bound must be greater than or equal to the lower bound",
+        ));
+    }
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
+    let obj = CallableObjective {
+        fn_: obj_fn,
+        bounds,
+    };
+    let history = match preset {
+        Preset::Boltzmann(p) => {
+            let v = boltzmann(obj, p.t_init, p.sigma)
+                .map_err(|e| PyValueError::new_err(format!("{e}")))?;
+            crate::runner::run_rs_qmc_variant(v, n_starts, n_epochs, steps_per_epoch, seed)
+        }
+        Preset::Fast(p) => {
+            let v =
+                fast(obj, p.t_init, p.gamma).map_err(|e| PyValueError::new_err(format!("{e}")))?;
+            crate::runner::run_rs_qmc_variant(v, n_starts, n_epochs, steps_per_epoch, seed)
+        }
+        Preset::Gsa(p) => {
+            let v = gsa(obj, p.t_init, p.q_v, p.q_a)
+                .map_err(|e| PyValueError::new_err(format!("{e}")))?;
+            crate::runner::run_rs_qmc_variant(v, n_starts, n_epochs, steps_per_epoch, seed)
+        }
+    };
+    Ok(PyHistory::from(history))
+}
+
 // ---------------------------------------------------------------------------
 // Module entry point.
 // ---------------------------------------------------------------------------
@@ -432,7 +667,12 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGsa>()?;
     m.add_class::<PyEpochLine>()?;
     m.add_class::<PyHistory>()?;
+    m.add_function(wrap_pyfunction!(low_discrepancy_points, m)?)?;
+    m.add_function(wrap_pyfunction!(pilot_draws_qmc, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(run_hmc, m)?)?;
+    m.add_function(wrap_pyfunction!(polish, m)?)?;
+    m.add_function(wrap_pyfunction!(qmc_polish, m)?)?;
+    m.add_function(wrap_pyfunction!(run_qmc, m)?)?;
     Ok(())
 }

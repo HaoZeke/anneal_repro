@@ -5,7 +5,19 @@ test_funcs / test_mcsamplers / test_quench suites."""
 import numpy as np
 import pytest
 
-from anneal import Boltzmann, Fast, Gsa, History, run, run_hmc
+from anneal import (
+    Boltzmann,
+    Fast,
+    Gsa,
+    History,
+    low_discrepancy_points,
+    pilot_draws_qmc,
+    polish,
+    qmc_polish,
+    run,
+    run_hmc,
+    run_qmc,
+)
 
 
 def styb_tang_2d(x: np.ndarray) -> float:
@@ -15,6 +27,14 @@ def styb_tang_2d(x: np.ndarray) -> float:
 
 def styb_tang_grad_2d(x: np.ndarray) -> np.ndarray:
     return 0.5 * (4 * x**3 - 32 * x + 5)
+
+
+def shifted_quadratic(x: np.ndarray) -> float:
+    return float((x[0] - 0.25) ** 2 + (x[1] + 0.4) ** 2)
+
+
+def shifted_quadratic_grad(x: np.ndarray) -> np.ndarray:
+    return np.array([2.0 * (x[0] - 0.25), 2.0 * (x[1] + 0.4)])
 
 
 LOW = np.array([-5.0, -5.0])
@@ -99,6 +119,95 @@ def test_run_hmc_accepts_initial_position():
     )
     assert h.best_pos == pytest.approx(x0)
     assert h.best_val == pytest.approx(GLOBAL_MIN, abs=1e-2)
+
+
+def test_polish_refines_shifted_quadratic():
+    result = polish(
+        shifted_quadratic,
+        shifted_quadratic_grad,
+        np.array([-1.0, -1.0]),
+        np.array([1.0, 1.0]),
+        np.array([0.9, 0.9]),
+        max_fevals=64,
+    )
+
+    assert result["best_val"] < 1e-10
+    assert result["n_evals"] <= 64
+    assert result["best_pos"] == pytest.approx([0.25, -0.4], abs=1e-5)
+
+
+def test_qmc_polish_refines_best_low_discrepancy_basin():
+    def deceptive_basin(x: np.ndarray) -> float:
+        shallow = np.sum((x - 0.35) ** 2)
+        deep = 0.03 * np.sum((x - np.array([-0.5, 1.0 / 3.0])) ** 2) - 0.75
+        return float(min(shallow, deep))
+
+    def deceptive_basin_grad(x: np.ndarray) -> np.ndarray:
+        x = np.asarray(x, dtype=np.float64)
+        shallow = np.sum((x - 0.35) ** 2)
+        deep = 0.03 * np.sum((x - np.array([-0.5, 1.0 / 3.0])) ** 2) - 0.75
+        if deep < shallow:
+            return 0.06 * (x - np.array([-0.5, 1.0 / 3.0]))
+        return 2.0 * (x - 0.35)
+
+    result = qmc_polish(
+        deceptive_basin,
+        deceptive_basin_grad,
+        np.array([-1.0, -1.0]),
+        np.array([1.0, 1.0]),
+        n_starts=8,
+        max_fevals_per_start=32,
+        seed=7,
+    )
+
+    assert result["best_val"] < -0.74
+    assert result["n_polished"] == 8
+    assert result["n_evals"] <= 8 * (32 + 1)
+    assert result["best_pos"] == pytest.approx([-0.5, 1.0 / 3.0], abs=1e-4)
+
+
+def test_low_discrepancy_points_are_bounded_and_deterministic():
+    first = low_discrepancy_points(LOW, HIGH, 8)
+    second = low_discrepancy_points(LOW, HIGH, 8)
+
+    assert first.shape == (8, 2)
+    assert np.all(first >= LOW)
+    assert np.all(first <= HIGH)
+    assert np.allclose(first, second)
+
+
+def test_pilot_draws_qmc_are_seeded_and_bounded():
+    first = pilot_draws_qmc(8, seed=3)
+    second = pilot_draws_qmc(8, seed=3)
+    third = pilot_draws_qmc(8, seed=4)
+
+    assert first.shape == (8, 3)
+    assert np.all(first[:, 0] > 0.0)
+    assert np.all(first[:, 1] > 0.0)
+    assert np.all(first[:, 2] > 1.05)
+    assert np.all(first[:, 2] < 2.95)
+    assert np.allclose(first, second)
+    assert not np.allclose(first, third)
+
+
+def test_run_qmc_sees_deceptive_basin():
+    def deceptive_basin(x: np.ndarray) -> float:
+        shallow = np.sum((x - 0.35) ** 2)
+        deep = 0.03 * np.sum((x - np.array([-0.5, 1.0 / 3.0])) ** 2) - 0.75
+        return float(min(shallow, deep))
+
+    h = run_qmc(
+        deceptive_basin,
+        np.array([-1.0, -1.0]),
+        np.array([1.0, 1.0]),
+        Gsa(t_init=1.0, q_v=2.2, q_a=1.5),
+        n_starts=8,
+        n_epochs=2,
+        steps_per_epoch=2,
+        seed=7,
+    )
+
+    assert h.best_val < -0.7
 
 
 def test_run_is_deterministic():

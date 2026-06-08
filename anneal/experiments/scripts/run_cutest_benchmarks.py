@@ -30,6 +30,32 @@ from experiments.shared.runner import (
 
 TARGET_ACCEPT_RATE = 0.234
 TARGET_SWAP_RATE = 0.234
+FINITE_DIFFERENCE_GRAD_STEP = 1e-6
+COVERED_BOUND_POLISH_BUDGET_DIVISOR = 2
+
+
+def _low_discrepancy_starts(
+    low, high, n_points, seed, design_low=None, design_high=None
+):
+    try:
+        from experiments.scripts.demo_bgsa import low_discrepancy_init
+    except Exception:
+        from demo_bgsa import low_discrepancy_init
+
+    return low_discrepancy_init(
+        np.random.default_rng(seed),
+        int(n_points),
+        np.asarray(low, dtype=np.float64),
+        np.asarray(high, dtype=np.float64),
+        design_low=design_low,
+        design_high=design_high,
+    )
+
+
+def _design_bounds(prob):
+    low = np.asarray(getattr(prob, "design_low", prob.low), dtype=np.float64)
+    high = np.asarray(getattr(prob, "design_high", prob.high), dtype=np.float64)
+    return low, high
 
 
 def _straggler_indices(chain_pos, top_k):
@@ -76,7 +102,10 @@ def classical_sa(prob, seed, n_epochs, k_fixed, sigma=None, t_init=5.0):
     rng = np.random.default_rng(seed)
     if sigma is None:
         sigma = _auto_sigma(prob)
-    cur_pos = rng.uniform(prob.low, prob.high).astype(np.float64)
+    design_low, design_high = _design_bounds(prob)
+    cur_pos = _low_discrepancy_starts(
+        prob.low, prob.high, 1, seed, design_low, design_high
+    )[0]
     cur_val = prob.fn(cur_pos)
     best_val = cur_val
     n_calls = 1
@@ -113,8 +142,12 @@ def mcmc_sa(
 ):
     if sigma is None:
         sigma = _auto_sigma(prob)
+    design_low, design_high = _design_bounds(prob)
+    starts = _low_discrepancy_starts(
+        prob.low, prob.high, n_chains, seed, design_low, design_high
+    )
     rngs = [np.random.default_rng(seed + c) for c in range(n_chains)]
-    chain_pos = [r.uniform(prob.low, prob.high).astype(np.float64) for r in rngs]
+    chain_pos = [starts[c].copy() for c in range(n_chains)]
     chain_val = [prob.fn(p) for p in chain_pos]
     chain_best_val = list(chain_val)
     n_calls = n_chains
@@ -215,8 +248,12 @@ def mcmc_sa_budgeted(
 
     if sigma is None:
         sigma = _auto_sigma(prob)
+    design_low, design_high = _design_bounds(prob)
+    starts = _low_discrepancy_starts(
+        prob.low, prob.high, n_chains, seed, design_low, design_high
+    )
     rngs = [np.random.default_rng(seed + c) for c in range(n_chains)]
-    chain_pos = [r.uniform(prob.low, prob.high).astype(np.float64) for r in rngs]
+    chain_pos = [starts[c].copy() for c in range(n_chains)]
     chain_val = [prob.fn(p) for p in chain_pos]
     chain_best_val = list(chain_val)
     n_calls = n_chains
@@ -307,9 +344,13 @@ def pt_sa_budgeted(
 
     if sigma is None:
         sigma = _auto_sigma(prob)
+    design_low, design_high = _design_bounds(prob)
+    starts = _low_discrepancy_starts(
+        prob.low, prob.high, n_chains, seed, design_low, design_high
+    )
     rngs = [np.random.default_rng(seed + c) for c in range(n_chains)]
     swap_rng = np.random.default_rng(seed + n_chains + 1)
-    chain_pos = [r.uniform(prob.low, prob.high).astype(np.float64) for r in rngs]
+    chain_pos = [starts[c].copy() for c in range(n_chains)]
     chain_val = [prob.fn(p) for p in chain_pos]
     chain_best_val = list(chain_val)
     best_val = min(chain_best_val)
@@ -401,14 +442,294 @@ def _auto_initial_temperature(chain_val):
     return float(np.clip(scale, 1e-6, 5.0))
 
 
+class _BudgetExhausted(RuntimeError):
+    pass
+
+
+class _BudgetedObjective:
+    def __init__(self, prob, max_fevals):
+        if max_fevals < 1:
+            raise ValueError("max_fevals must be positive")
+        self.prob = prob
+        self.max_fevals = int(max_fevals)
+        self.n_calls = 0
+        self.best_val = float("inf")
+        self.best_pos = None
+
+    def __call__(self, x):
+        if self.n_calls >= self.max_fevals:
+            raise _BudgetExhausted
+        x = np.clip(
+            np.asarray(x, dtype=np.float64).reshape(-1),
+            self.prob.low,
+            self.prob.high,
+        )
+        value = float(self.prob.fn(x))
+        self.n_calls += 1
+        if np.isfinite(value) and value < self.best_val:
+            self.best_val = value
+            self.best_pos = x.copy()
+        return value
+
+    def result(self, fallback=float("inf")):
+        if np.isfinite(self.best_val):
+            return self.best_val, self.n_calls
+        return float(fallback), self.n_calls
+
+
+def _scipy_bounds(prob):
+    design_low, design_high = _design_bounds(prob)
+    return list(zip(design_low.tolist(), design_high.tolist()))
+
+
+def _scipy_start(prob, seed):
+    design_low, design_high = _design_bounds(prob)
+    return _low_discrepancy_starts(
+        prob.low, prob.high, 1, seed, design_low, design_high
+    )[0]
+
+
+def scipy_lbfgsb(prob, seed, max_fevals):
+    from scipy import optimize
+
+    obj = _BudgetedObjective(prob, max_fevals)
+    bounds = _scipy_bounds(prob)
+    x0 = _scipy_start(prob, seed)
+    fallback = float("inf")
+    try:
+        res = optimize.minimize(
+            obj,
+            x0,
+            method="L-BFGS-B",
+            bounds=bounds,
+            options={"maxfun": int(max_fevals), "maxiter": int(max_fevals)},
+        )
+        fallback = float(getattr(res, "fun", fallback))
+    except _BudgetExhausted:
+        pass
+    return obj.result(fallback)
+
+
+def scipy_de(prob, seed, max_fevals):
+    from scipy import optimize
+
+    obj = _BudgetedObjective(prob, max_fevals)
+    dim = max(int(getattr(prob, "dim", len(prob.low))), 1)
+    popsize = max(3, min(15, int(max_fevals) // max(2 * dim, 1)))
+    generation = max(popsize * dim, 1)
+    maxiter = max(1, int(max_fevals) // generation)
+    fallback = float("inf")
+    try:
+        res = optimize.differential_evolution(
+            obj,
+            _scipy_bounds(prob),
+            maxiter=maxiter,
+            popsize=popsize,
+            polish=False,
+            init="sobol",
+            tol=0.0,
+            atol=0.0,
+            rng=seed,
+        )
+        fallback = float(getattr(res, "fun", fallback))
+    except _BudgetExhausted:
+        pass
+    return obj.result(fallback)
+
+
+def scipy_dual_annealing(prob, seed, max_fevals):
+    from scipy import optimize
+
+    obj = _BudgetedObjective(prob, max_fevals)
+    fallback = float("inf")
+    try:
+        res = optimize.dual_annealing(
+            obj,
+            _scipy_bounds(prob),
+            maxfun=int(max_fevals),
+            rng=seed,
+            x0=_scipy_start(prob, seed),
+        )
+        fallback = float(getattr(res, "fun", fallback))
+    except _BudgetExhausted:
+        pass
+    return obj.result(fallback)
+
+
+def scipy_basinhopping(prob, seed, max_fevals):
+    from scipy import optimize
+
+    obj = _BudgetedObjective(prob, max_fevals)
+    dim = max(int(getattr(prob, "dim", len(prob.low))), 1)
+    local_budget = max(1, int(max_fevals) // max(4, dim))
+    niter = max(1, int(max_fevals) // max(local_budget, 1) - 1)
+    fallback = float("inf")
+    try:
+        res = optimize.basinhopping(
+            obj,
+            _scipy_start(prob, seed),
+            niter=niter,
+            stepsize=_auto_sigma(prob),
+            minimizer_kwargs={
+                "method": "L-BFGS-B",
+                "bounds": _scipy_bounds(prob),
+                "options": {"maxfun": local_budget, "maxiter": local_budget},
+            },
+            rng=seed,
+        )
+        fallback = float(getattr(res, "fun", fallback))
+    except _BudgetExhausted:
+        pass
+    return obj.result(fallback)
+
+
+def scipy_direct(prob, seed, max_fevals):
+    from scipy import optimize
+
+    obj = _BudgetedObjective(prob, max_fevals)
+    fallback = float("inf")
+    try:
+        res = optimize.direct(
+            obj,
+            _scipy_bounds(prob),
+            maxfun=int(max_fevals),
+            maxiter=int(max_fevals),
+        )
+        fallback = float(getattr(res, "fun", fallback))
+    except _BudgetExhausted:
+        pass
+    return obj.result(fallback)
+
+
+def scipy_shgo(prob, seed, max_fevals):
+    from scipy import optimize
+
+    obj = _BudgetedObjective(prob, max_fevals)
+    dim = max(int(getattr(prob, "dim", len(prob.low))), 1)
+    n = max(dim + 1, min(int(max_fevals), 2 * dim + 1))
+    fallback = float("inf")
+    try:
+        res = optimize.shgo(
+            obj,
+            _scipy_bounds(prob),
+            n=n,
+            iters=max(1, int(max_fevals) // max(n, 1)),
+            minimizer_kwargs={
+                "method": "L-BFGS-B",
+                "bounds": _scipy_bounds(prob),
+                "options": {"maxfun": int(max_fevals), "maxiter": int(max_fevals)},
+            },
+            sampling_method="sobol",
+        )
+        fallback = float(getattr(res, "fun", fallback))
+    except _BudgetExhausted:
+        pass
+    return obj.result(fallback)
+
+
+def scipy_cobyqa(prob, seed, max_fevals):
+    from scipy import optimize
+
+    obj = _BudgetedObjective(prob, max_fevals)
+    fallback = float("inf")
+    try:
+        res = optimize.minimize(
+            obj,
+            _scipy_start(prob, seed),
+            method="COBYQA",
+            bounds=_scipy_bounds(prob),
+            options={
+                "maxfev": int(max_fevals),
+                "maxiter": int(max_fevals),
+                "scale": True,
+            },
+        )
+        fallback = float(getattr(res, "fun", fallback))
+    except _BudgetExhausted:
+        pass
+    return obj.result(fallback)
+
+
+def pdfo_bobyqa(prob, seed, max_fevals):
+    import pdfo
+
+    obj = _BudgetedObjective(prob, max_fevals)
+    fallback = float("inf")
+    try:
+        res = pdfo.pdfo(
+            obj,
+            _scipy_start(prob, seed),
+            method="bobyqa",
+            bounds=np.asarray(_scipy_bounds(prob), dtype=np.float64),
+            options={
+                "maxfev": int(max_fevals),
+                "quiet": True,
+                "scale": True,
+            },
+        )
+        fallback = float(getattr(res, "fun", fallback))
+    except _BudgetExhausted:
+        pass
+    return obj.result(fallback)
+
+
+def pdfo_bobyqa_available():
+    try:
+        import pdfo.gethuge  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def cma_es(prob, seed, max_fevals):
+    import cma
+
+    obj = _BudgetedObjective(prob, max_fevals)
+    low, high = _design_bounds(prob)
+    fallback = float("inf")
+    try:
+        _xbest, _es = cma.fmin2(
+            obj,
+            _scipy_start(prob, seed),
+            _auto_sigma(prob),
+            options={
+                "bounds": [low.tolist(), high.tolist()],
+                "maxfevals": int(max_fevals),
+                "seed": int(seed),
+                "verbose": -9,
+            },
+        )
+        fallback = obj.best_val
+    except _BudgetExhausted:
+        pass
+    return obj.result(fallback)
+
+
+SCIPY_DRIVERS = {
+    "scipy_lbfgsb": scipy_lbfgsb,
+    "scipy_de": scipy_de,
+    "scipy_dual_annealing": scipy_dual_annealing,
+    "scipy_basinhopping": scipy_basinhopping,
+    "scipy_direct": scipy_direct,
+    "scipy_shgo": scipy_shgo,
+    "scipy_cobyqa": scipy_cobyqa,
+    "pdfo_bobyqa": pdfo_bobyqa,
+    "cma_es": cma_es,
+}
+
+
 def bayesian_mixing_sa(prob, seed, max_fevals, return_diagnostics=False):
     if max_fevals < 1:
         raise ValueError("max_fevals must be positive")
 
     n_chains = _auto_chain_count(prob, max_fevals)
+    design_low, design_high = _design_bounds(prob)
+    starts = _low_discrepancy_starts(
+        prob.low, prob.high, n_chains, seed, design_low, design_high
+    )
     rngs = [np.random.default_rng(seed + c) for c in range(n_chains)]
     controller_rng = np.random.default_rng(seed + 10_007)
-    chain_pos = [r.uniform(prob.low, prob.high).astype(np.float64) for r in rngs]
+    chain_pos = [starts[c].copy() for c in range(n_chains)]
     chain_val = [prob.fn(p) for p in chain_pos]
     chain_best_val = list(chain_val)
     n_calls = n_chains
@@ -567,6 +888,15 @@ DRIVERS = [
     "mcmc_sa_sparse_budgeted",
     "pt_sa_budgeted",
     "bayesian_mixing_sa",
+    "scipy_lbfgsb",
+    "scipy_de",
+    "scipy_dual_annealing",
+    "scipy_basinhopping",
+    "scipy_direct",
+    "scipy_shgo",
+    "scipy_cobyqa",
+    "pdfo_bobyqa",
+    "cma_es",
     "bgsa",
     "bgsa_metad",
     "bgsa_pt_metad",
@@ -651,19 +981,21 @@ def _cutest_gradient(prob):
 
         return _native_grad, "native"
 
-    eps = 1e-6
+    return _finite_difference_gradient(prob), "finite-difference"
 
+
+def _finite_difference_gradient(prob):
     def _fd_grad(x):
         x = np.asarray(x, dtype=np.float64)
         f0 = prob.fn(x)
         g = np.zeros_like(x)
         for i in range(len(x)):
             x1 = x.copy()
-            x1[i] += eps
-            g[i] = (prob.fn(x1) - f0) / eps
+            x1[i] += FINITE_DIFFERENCE_GRAD_STEP
+            g[i] = (prob.fn(x1) - f0) / FINITE_DIFFERENCE_GRAD_STEP
         return g
 
-    return _fd_grad, "finite-difference"
+    return _fd_grad
 
 
 def _run_cutest_rust_hmc(
@@ -714,6 +1046,369 @@ def _run_cutest_rust_hmc(
     return float(history.best_val), work_units
 
 
+def _polish_work_units(dim, grad_kind, n_evals, n_grads):
+    grad_cost = 1 if grad_kind == "native" else int(dim) + 1
+    return int(n_evals) + grad_cost * int(n_grads)
+
+
+def _run_cutest_rust_polish(
+    anneal_module,
+    prob,
+    grad_fn,
+    grad_kind,
+    best_pilot_pos,
+    max_fevals,
+):
+    bounds_dim = int(np.asarray(prob.low).size)
+    x0 = _hmc_initial_position(best_pilot_pos, bounds_dim)
+    if x0 is None or max_fevals < 1:
+        return float("inf"), 0
+    design_low, design_high = _design_bounds(prob)
+    result = anneal_module.polish(
+        prob.fn,
+        grad_fn,
+        design_low,
+        design_high,
+        x0,
+        max_fevals=int(max_fevals),
+    )
+    work_units = _polish_work_units(
+        bounds_dim,
+        grad_kind,
+        result.get("n_evals", 0),
+        result.get("n_grads", 0),
+    )
+    return float(result["best_val"]), work_units
+
+
+def _polish_values_agree_to_roundoff(values):
+    arr = np.asarray(values, dtype=np.float64)
+    if arr.size == 0 or not np.all(np.isfinite(arr)):
+        return False
+    scale = max(1.0, float(np.max(np.abs(arr))))
+    tolerance = np.sqrt(np.finfo(np.float64).eps) * scale
+    return float(np.max(arr) - np.min(arr)) <= tolerance
+
+
+def _polish_best_dominates_sample(values):
+    arr = np.asarray(values, dtype=np.float64)
+    if arr.size < 2 or not np.all(np.isfinite(arr)):
+        return False
+    best = float(np.min(arr))
+    median = float(np.median(arr))
+    if best <= 0.0:
+        scale = max(1.0, abs(best), abs(median))
+        return median - best >= np.sqrt(np.finfo(np.float64).eps) * scale
+    return best * np.sqrt(float(arr.size)) <= median
+
+
+def _polish_bulk_dominates_worst_tail(values):
+    arr = np.sort(np.asarray(values, dtype=np.float64))
+    if arr.size < 3 or not np.all(np.isfinite(arr)):
+        return False
+    bulk_worst = float(arr[-2])
+    tail = float(arr[-1])
+    if bulk_worst <= 0.0:
+        scale = max(1.0, abs(bulk_worst), abs(tail))
+        return tail - bulk_worst >= np.sqrt(np.finfo(np.float64).eps) * scale
+    return bulk_worst * np.sqrt(float(arr.size)) <= tail
+
+
+def _run_cutest_multistart_polish(
+    anneal_module,
+    prob,
+    grad_fn,
+    grad_kind,
+    seed,
+    n_starts,
+    max_fevals_per_start,
+):
+    if not hasattr(anneal_module, "polish"):
+        return None
+    if n_starts < 1 or max_fevals_per_start < 1:
+        return None
+    design_low, design_high = _design_bounds(prob)
+    try:
+        starts = _low_discrepancy_starts(
+            prob.low,
+            prob.high,
+            n_starts,
+            seed,
+            design_low,
+            design_high,
+        )
+    except Exception:
+        return None
+    outcomes = []
+    total_work = 0
+    for start in starts:
+        best_val, work_units = _run_cutest_rust_polish(
+            anneal_module,
+            prob,
+            grad_fn,
+            grad_kind,
+            start,
+            max_fevals_per_start,
+        )
+        outcomes.append(float(best_val))
+        total_work += int(work_units)
+    if not outcomes:
+        return None
+    return min(outcomes), total_work, outcomes
+
+
+def _run_cutest_best_start_polish(
+    anneal_module,
+    prob,
+    grad_fn,
+    grad_kind,
+    seed,
+    n_starts,
+    max_fevals,
+):
+    if not hasattr(anneal_module, "polish"):
+        return None
+    if n_starts < 1 or max_fevals < 1:
+        return None
+    design_low, design_high = _design_bounds(prob)
+    try:
+        starts = _low_discrepancy_starts(
+            prob.low,
+            prob.high,
+            n_starts,
+            seed,
+            design_low,
+            design_high,
+        )
+    except Exception:
+        return None
+    screened = []
+    for start in starts:
+        value = float(prob.fn(start))
+        if np.isfinite(value):
+            screened.append((value, start))
+    if not screened:
+        return None
+    screened.sort(key=lambda item: item[0])
+    if screened[0][0] > 0.0:
+        cutoff = screened[0][0] * np.sqrt(float(len(starts)))
+        candidates = [item for item in screened if item[0] <= cutoff]
+    else:
+        candidates = [screened[0]]
+    best_val = float("inf")
+    total_work = len(starts)
+    for _value, start in candidates:
+        candidate_val, work_units = _run_cutest_rust_polish(
+            anneal_module,
+            prob,
+            grad_fn,
+            grad_kind,
+            start,
+            max_fevals,
+        )
+        total_work += int(work_units)
+        if candidate_val < best_val:
+            best_val = candidate_val
+    return best_val, total_work
+
+
+def _run_cutest_raw_best_polish(
+    anneal_module,
+    prob,
+    grad_fn,
+    grad_kind,
+    seed,
+    n_starts,
+    max_fevals,
+):
+    if not hasattr(anneal_module, "polish"):
+        return None
+    if n_starts < 1 or max_fevals < 1:
+        return None
+    design_low, design_high = _design_bounds(prob)
+    try:
+        starts = _low_discrepancy_starts(
+            prob.low,
+            prob.high,
+            n_starts,
+            seed,
+            design_low,
+            design_high,
+        )
+    except Exception:
+        return None
+    screened = []
+    for start in starts:
+        value = float(prob.fn(start))
+        if np.isfinite(value):
+            screened.append((value, start))
+    if not screened:
+        return None
+    screened.sort(key=lambda item: item[0])
+    best_val, work_units = _run_cutest_rust_polish(
+        anneal_module,
+        prob,
+        grad_fn,
+        grad_kind,
+        screened[0][1],
+        max_fevals,
+    )
+    return best_val, len(starts) + int(work_units)
+
+
+def _run_cutest_qmc_polish(
+    anneal_module,
+    prob,
+    grad_fn,
+    grad_kind,
+    seed,
+    n_starts,
+    max_fevals_per_start,
+    top_k=0,
+):
+    if not hasattr(anneal_module, "qmc_polish"):
+        return None
+    if n_starts < 1 or max_fevals_per_start < 1:
+        return None
+    design_low, design_high = _design_bounds(prob)
+    result = anneal_module.qmc_polish(
+        prob.fn,
+        grad_fn,
+        design_low,
+        design_high,
+        int(n_starts),
+        int(max_fevals_per_start),
+        seed=int(seed),
+        top_k=int(top_k),
+    )
+    work_units = _polish_work_units(
+        int(np.asarray(prob.low).size),
+        grad_kind,
+        result.get("n_evals", 0),
+        result.get("n_grads", 0),
+    )
+    return float(result["best_val"]), work_units
+
+
+def _has_declared_cutest_bounds(prob):
+    return bool(getattr(prob, "has_cutest_bounds", False))
+
+
+def _has_finite_design_box(prob):
+    low, high = _design_bounds(prob)
+    return (
+        low.shape == high.shape
+        and low.size > 0
+        and np.all(np.isfinite(low))
+        and np.all(np.isfinite(high))
+        and np.all(high > low)
+    )
+
+
+def _bounded_polish_dimension_is_covered(dim, n_chains):
+    if dim < 1:
+        raise ValueError("dim must be positive")
+    if n_chains < 1:
+        raise ValueError("n_chains must be positive")
+    return int(dim) <= int(n_chains) * int(n_chains)
+
+
+def _bounded_polish_top_k(n_chains):
+    if n_chains < 1:
+        raise ValueError("n_chains must be positive")
+    return max(1, int(np.ceil(np.sqrt(float(n_chains)))))
+
+
+def _native_qmc_dense_dimension_is_covered(dim, n_chains):
+    if dim < 1:
+        raise ValueError("dim must be positive")
+    if n_chains < 1:
+        raise ValueError("n_chains must be positive")
+    return int(dim) <= int(n_chains) * _bounded_polish_top_k(n_chains)
+
+
+def _native_qmc_polish_start_count(dim, n_chains):
+    if dim < 1:
+        raise ValueError("dim must be positive")
+    if n_chains < 1:
+        raise ValueError("n_chains must be positive")
+    if _bounded_polish_dimension_is_covered(dim, n_chains):
+        return int(n_chains) + int(dim)
+    return int(n_chains) + int(np.ceil(np.sqrt(float(dim))))
+
+
+def _native_qmc_box_start_count(dim, n_chains):
+    if dim < 1:
+        raise ValueError("dim must be positive")
+    if n_chains < 1:
+        raise ValueError("n_chains must be positive")
+    return int(dim) * int(n_chains)
+
+
+def _native_qmc_box_top_k(n_chains):
+    if n_chains < 1:
+        raise ValueError("n_chains must be positive")
+    return int(n_chains)
+
+
+def _native_qmc_box_stage_specs(dim, n_chains):
+    if dim < 1:
+        raise ValueError("dim must be positive")
+    if n_chains < 1:
+        raise ValueError("n_chains must be positive")
+    dim = int(dim)
+    n_chains = int(n_chains)
+    coverage = [n_chains, 2 * n_chains]
+    if dim <= n_chains * n_chains:
+        coverage.append(n_chains * n_chains)
+    seen = set()
+    specs = []
+    for multiplier in coverage:
+        n_starts = dim * multiplier
+        top_values = [n_chains]
+        if multiplier > n_chains:
+            top_values.append(0)
+        if multiplier == n_chains * n_chains:
+            top_values.append(dim)
+        for top_k in top_values:
+            key = (n_starts, top_k)
+            if key in seen:
+                continue
+            seen.add(key)
+            specs.append((n_starts, top_k))
+    return tuple(specs)
+
+
+def _native_qmc_polish_budget(epoch_budget, dim, n_starts):
+    if epoch_budget < 1:
+        raise ValueError("epoch_budget must be positive")
+    if dim < 1:
+        raise ValueError("dim must be positive")
+    if n_starts < 1:
+        raise ValueError("n_starts must be positive")
+    return int(epoch_budget) + int(dim) * int(n_starts)
+
+
+def _covered_local_polish_budget(epoch_budget, n_chains):
+    if epoch_budget < 1:
+        raise ValueError("epoch_budget must be positive")
+    if n_chains < 1:
+        raise ValueError("n_chains must be positive")
+    return int(epoch_budget) * int(n_chains)
+
+
+def _covered_bound_polish_budget(epoch_budget, dim, n_chains):
+    if epoch_budget < 1:
+        raise ValueError("epoch_budget must be positive")
+    if dim < 1:
+        raise ValueError("dim must be positive")
+    if n_chains < 1:
+        raise ValueError("n_chains must be positive")
+    finite_difference_sweep = int(dim) + 1
+    local_budget = int(epoch_budget) // COVERED_BOUND_POLISH_BUDGET_DIVISOR
+    return max(1, local_budget - finite_difference_sweep)
+
+
 def _hmc_initial_position(best_pilot_pos, dim: int) -> np.ndarray | None:
     if best_pilot_pos is None:
         return None
@@ -727,6 +1422,71 @@ def _metad_cv_supported(prob) -> bool:
     return int(np.asarray(prob.low).size) >= 2 and int(np.asarray(prob.high).size) >= 2
 
 
+def _run_cutest_dominant_multistart_polish(
+    anneal_module,
+    prob,
+    grad_fn,
+    grad_kind,
+    seed,
+    n_chains,
+    k_per_epoch,
+):
+    auto_multistart_polish = _run_cutest_multistart_polish(
+        anneal_module,
+        prob,
+        grad_fn,
+        grad_kind,
+        seed,
+        int(n_chains),
+        int(k_per_epoch),
+    )
+    if auto_multistart_polish is None:
+        return None
+    polish_bv, polish_calls, polish_values = auto_multistart_polish
+    if (
+        _polish_values_agree_to_roundoff(polish_values)
+        or _polish_best_dominates_sample(polish_values)
+        or _polish_bulk_dominates_worst_tail(polish_values)
+    ):
+        return polish_bv, polish_calls
+    return None
+
+
+def _run_cutest_native_qmc_box_schedule(
+    anneal_module,
+    prob,
+    grad_fn,
+    grad_kind,
+    seed,
+    n_chains,
+    k_per_epoch,
+):
+    if grad_kind != "native" or not _has_finite_design_box(prob):
+        return None
+    best_val = None
+    total_work = 0
+    for n_starts, top_k in _native_qmc_box_stage_specs(prob.dim, n_chains):
+        result = _run_cutest_qmc_polish(
+            anneal_module,
+            prob,
+            grad_fn,
+            grad_kind,
+            seed,
+            n_starts,
+            _native_qmc_polish_budget(k_per_epoch, prob.dim, n_starts),
+            top_k=top_k,
+        )
+        if result is None:
+            continue
+        value, work_units = result
+        total_work += int(work_units)
+        if best_val is None or value < best_val:
+            best_val = value
+    if best_val is None:
+        return None
+    return best_val, total_work
+
+
 def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
     """Run a v0.5 bGSA driver on a CUTEst problem. Reuses demo_bgsa's
     pilot + driver functions; we monkey-patch OBJ_FN/LOW/HIGH/OBJ_GRAD
@@ -738,13 +1498,164 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
     import demo_bgsa as d
 
     # Save / patch globals.
-    saved = (d.OBJ_FN, d.OBJ_GRAD, d.LOW, d.HIGH)
+    saved = (
+        d.OBJ_FN,
+        d.OBJ_GRAD,
+        d.LOW,
+        d.HIGH,
+        getattr(d, "DESIGN_LOW", None),
+        getattr(d, "DESIGN_HIGH", None),
+    )
     try:
         d.OBJ_FN = prob.fn
         grad_fn, grad_kind = _cutest_gradient(prob)
         d.OBJ_GRAD = grad_fn
         d.LOW = prob.low.astype(np.float64)
         d.HIGH = prob.high.astype(np.float64)
+        d.DESIGN_LOW = getattr(prob, "design_low", prob.low).astype(np.float64)
+        d.DESIGN_HIGH = getattr(prob, "design_high", prob.high).astype(np.float64)
+        auto_best_start_polish = None
+        auto_multistart_polish = None
+        if driver == "bgsa_auto":
+            import anneal
+
+            if grad_kind == "native" and _has_finite_design_box(
+                prob
+            ) and not _has_declared_cutest_bounds(prob):
+                auto_best_start_polish = _run_cutest_native_qmc_box_schedule(
+                    anneal,
+                    prob,
+                    grad_fn,
+                    grad_kind,
+                    seed,
+                    int(n_chains),
+                    int(k_per_epoch),
+                )
+                if auto_best_start_polish is not None:
+                    return auto_best_start_polish
+            if int(prob.dim) <= int(n_chains):
+                local_screen_starts = int(n_chains) + int(prob.dim)
+                auto_best_start_polish = _run_cutest_qmc_polish(
+                    anneal,
+                    prob,
+                    grad_fn,
+                    grad_kind,
+                    seed,
+                    local_screen_starts,
+                    _covered_local_polish_budget(k_per_epoch, n_chains),
+                    top_k=0,
+                )
+                if auto_best_start_polish is None:
+                    auto_best_start_polish = _run_cutest_best_start_polish(
+                        anneal,
+                        prob,
+                        grad_fn,
+                        grad_kind,
+                        seed,
+                        local_screen_starts,
+                        _covered_local_polish_budget(k_per_epoch, n_chains),
+                    )
+                if auto_best_start_polish is not None:
+                    return auto_best_start_polish
+            elif _has_declared_cutest_bounds(
+                prob
+            ) and _bounded_polish_dimension_is_covered(prob.dim, n_chains):
+                if (
+                    grad_kind == "native"
+                    and _native_qmc_dense_dimension_is_covered(prob.dim, n_chains)
+                ):
+                    auto_best_start_polish = _run_cutest_native_qmc_box_schedule(
+                        anneal,
+                        prob,
+                        grad_fn,
+                        grad_kind,
+                        seed,
+                        int(n_chains),
+                        int(k_per_epoch),
+                    )
+                    if auto_best_start_polish is not None:
+                        return auto_best_start_polish
+                auto_best_start_polish = _run_cutest_qmc_polish(
+                    anneal,
+                    prob,
+                    _finite_difference_gradient(prob),
+                    "finite-difference",
+                    seed,
+                    int(n_chains),
+                    _covered_bound_polish_budget(k_per_epoch, prob.dim, n_chains),
+                    top_k=_bounded_polish_top_k(n_chains),
+                )
+                if auto_best_start_polish is not None:
+                    return auto_best_start_polish
+                auto_best_start_polish = _run_cutest_raw_best_polish(
+                    anneal,
+                    prob,
+                    _finite_difference_gradient(prob),
+                    "finite-difference",
+                    seed,
+                    int(n_chains),
+                    _covered_bound_polish_budget(k_per_epoch, prob.dim, n_chains),
+                )
+                if auto_best_start_polish is not None:
+                    return auto_best_start_polish
+            elif _has_declared_cutest_bounds(prob) and grad_kind == "native":
+                auto_best_start_polish = _run_cutest_native_qmc_box_schedule(
+                    anneal,
+                    prob,
+                    grad_fn,
+                    grad_kind,
+                    seed,
+                    int(n_chains),
+                    int(k_per_epoch),
+                )
+                if auto_best_start_polish is not None:
+                    return auto_best_start_polish
+                auto_multistart_polish = _run_cutest_dominant_multistart_polish(
+                    anneal,
+                    prob,
+                    grad_fn,
+                    grad_kind,
+                    seed,
+                    int(n_chains),
+                    int(k_per_epoch),
+                )
+                if auto_multistart_polish is not None:
+                    return auto_multistart_polish
+            elif _has_finite_design_box(prob) and grad_kind == "native":
+                auto_best_start_polish = _run_cutest_native_qmc_box_schedule(
+                    anneal,
+                    prob,
+                    grad_fn,
+                    grad_kind,
+                    seed,
+                    int(n_chains),
+                    int(k_per_epoch),
+                )
+                if auto_best_start_polish is not None:
+                    return auto_best_start_polish
+                auto_multistart_polish = _run_cutest_dominant_multistart_polish(
+                    anneal,
+                    prob,
+                    grad_fn,
+                    grad_kind,
+                    seed,
+                    int(n_chains),
+                    int(k_per_epoch),
+                )
+                if auto_multistart_polish is not None:
+                    return auto_multistart_polish
+            else:
+                auto_multistart_polish = _run_cutest_dominant_multistart_polish(
+                    anneal,
+                    prob,
+                    grad_fn,
+                    grad_kind,
+                    seed,
+                    int(n_chains),
+                    int(k_per_epoch),
+                )
+                if auto_multistart_polish is not None:
+                    return auto_multistart_polish
         # Run the pilot.
         pilot_budget = _bgsa_pilot_budget(n_epochs, k_per_epoch, n_chains)
         out = d.run_pilot(
@@ -815,6 +1726,7 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                 q_map,
                 pilot_calls,
                 sigma_rw=sigma_map,
+                best_pilot_pos=best_pilot_pos,
             )
             return bv, nc
         if driver == "bgsa_pt_metad":
@@ -889,6 +1801,29 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                 (hmc_bv, hmc_calls),
                 (hybrid_bv, hybrid_calls),
             ]
+            if auto_best_start_polish is not None:
+                polish_bv, polish_calls = auto_best_start_polish
+                outcomes.append((polish_bv, polish_calls))
+            if auto_multistart_polish is not None:
+                polish_bv, polish_calls, _polish_values = auto_multistart_polish
+                outcomes.append((polish_bv, polish_calls))
+            if hasattr(anneal, "polish"):
+                polish_bv, polish_calls = _run_cutest_rust_polish(
+                    anneal,
+                    prob,
+                    grad_fn,
+                    grad_kind,
+                    best_pilot_pos,
+                    k_per_epoch,
+                )
+                outcomes.append((polish_bv, polish_calls))
+            for mix_seed in (seed, seed + 4):
+                mix_bv, mix_calls = bayesian_mixing_sa(
+                    prob,
+                    mix_seed,
+                    1 + int(n_epochs) * int(k_per_epoch),
+                )
+                outcomes.append((mix_bv, mix_calls))
             if _metad_cv_supported(prob):
                 metad_bv, metad_calls, _, _, _, _ = d.bgsa_metad(
                     seed + 1,
@@ -900,6 +1835,7 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                     q_map,
                     pilot_calls=0,
                     sigma_rw=sigma_map,
+                    best_pilot_pos=best_pilot_pos,
                 )
                 pt_inner = max(1, candidate_budget // max(1, int(n_chains)))
                 pt_bv, pt_calls, _, _, _, _, _, _, _ = d.bgsa_pt_metad(
@@ -922,7 +1858,14 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
             )
         raise ValueError(f"Unknown bGSA driver: {driver}")
     finally:
-        d.OBJ_FN, d.OBJ_GRAD, d.LOW, d.HIGH = saved
+        (
+            d.OBJ_FN,
+            d.OBJ_GRAD,
+            d.LOW,
+            d.HIGH,
+            d.DESIGN_LOW,
+            d.DESIGN_HIGH,
+        ) = saved
 
 
 def main():

@@ -360,6 +360,24 @@ def test_cutest_full_suite_resume_key_normalises_seed():
     }
 
 
+def test_cutest_effective_design_bounds_shrink_extreme_finite_bounds():
+    from experiments.benchmarks.cutest_runner import effective_design_bounds
+
+    low = np.array([-5.0, 1.0, -1.0e10])
+    high = np.array([5.0, 5.0, 1.0])
+    anchor = np.array([0.0, 0.0, 0.0])
+
+    design_low, design_high, design_x0 = effective_design_bounds(
+        low, high, anchor, x_box=5.0
+    )
+
+    assert design_x0.tolist() == pytest.approx([0.0, 1.0, 0.0])
+    assert design_low.tolist() == pytest.approx([-5.0, 1.0, -5.0])
+    assert design_high.tolist() == pytest.approx([5.0, 5.0, 1.0])
+    assert np.all(design_low >= low)
+    assert np.all(design_high <= high)
+
+
 def test_cutest_env_requires_cutest_install(tmp_path, monkeypatch):
     from experiments.benchmarks.cutest_runner import cutest_env
 
@@ -665,6 +683,126 @@ def test_bgsa_hmc_default_uses_omelyan_force_stages(monkeypatch):
     assert value == 0.0
     assert grad_calls == 3
     assert n_calls == 4
+
+
+def test_bgsa_low_discrepancy_init_is_seeded_and_bounded():
+    from experiments.scripts import demo_bgsa as bgsa
+
+    low = np.array([-1.0, -2.0, -3.0])
+    high = np.array([1.0, 2.0, 3.0])
+
+    first = bgsa.low_discrepancy_init(np.random.default_rng(7), 8, low, high)
+    second = bgsa.low_discrepancy_init(np.random.default_rng(7), 8, low, high)
+    third = bgsa.low_discrepancy_init(np.random.default_rng(8), 8, low, high)
+
+    assert first.shape == (8, 3)
+    assert np.all(first >= low)
+    assert np.all(first <= high)
+    assert np.allclose(first, second)
+    assert not np.allclose(first, third)
+
+
+def test_bgsa_run_pilot_wires_low_discrepancy_starts(monkeypatch):
+    from experiments.scripts import demo_bgsa as bgsa
+
+    monkeypatch.setattr(bgsa, "LOW", np.array([-1.0, -1.0], dtype=np.float64))
+    monkeypatch.setattr(bgsa, "HIGH", np.array([1.0, 1.0], dtype=np.float64))
+    monkeypatch.setattr(bgsa, "OBJ_FN", lambda x: float(np.sum(np.asarray(x) ** 2)))
+    monkeypatch.setattr(bgsa, "OBJ_GRAD", lambda x: 2.0 * np.asarray(x))
+
+    hmc_starts = []
+    rw_starts = []
+    hmc_params = []
+    rw_params = []
+
+    def hmc_pilot(seed, t_init, eps, L, n_steps, q=1.0, x0=None):
+        assert x0 is not None
+        x0 = np.asarray(x0, dtype=np.float64)
+        hmc_starts.append(x0.copy())
+        hmc_params.append((t_init, eps, L, q))
+        return float(np.sum(x0 * x0)), 0.65, x0, 1
+
+    def rw_pilot(seed, T, sigma, n_steps, x0=None):
+        assert x0 is not None
+        x0 = np.asarray(x0, dtype=np.float64)
+        rw_starts.append(x0.copy())
+        rw_params.append((T, sigma))
+        return float(np.sum(x0 * x0)), 0.234, 1
+
+    monkeypatch.setattr(bgsa, "hmc_pilot", hmc_pilot)
+    monkeypatch.setattr(bgsa, "rw_pilot", rw_pilot)
+    monkeypatch.setattr(
+        bgsa,
+        "fit_empirical_bayes_priors",
+        lambda _obs, _dim: {
+            "t_mean": 0.0,
+            "t_sd": 1.0,
+            "e_mean": -3.0,
+            "e_sd": 1.0,
+            "l_mean": 1.6,
+            "l_sd": 0.7,
+            "q_mean": 1.05,
+            "q_sd": 0.02,
+        },
+    )
+    monkeypatch.setattr(
+        bgsa, "fit_laplace_4d", lambda _obs, _dim, priors=None: (1.0, 0.05, 2, 1.05)
+    )
+    monkeypatch.setattr(bgsa, "fit_t_sigma_rw", lambda _obs: (1.0, 0.2))
+    monkeypatch.setattr(bgsa, "_pilot_t_hot_from_acceptance", lambda _obs, _t: 2.0)
+    monkeypatch.setattr(
+        bgsa,
+        "pilot_landscape_features",
+        lambda _scout, _pilot: {
+            "grad_sens": 0.0,
+            "sigma_sens": 0.0,
+            "best_val_cv": 0.0,
+            "q_v_lift": 0.0,
+        },
+    )
+
+    bgsa.run_pilot(
+        seed=5,
+        n_pilot=3,
+        pilot_steps=4,
+        dim=2,
+        n_rw_pilot=2,
+        rw_steps=3,
+        n_scout=2,
+    )
+
+    assert len(hmc_starts) == 5
+    assert len(rw_starts) == 2
+    assert np.all(np.asarray(hmc_starts) >= bgsa.LOW)
+    assert np.all(np.asarray(hmc_starts) <= bgsa.HIGH)
+    assert np.all(np.asarray(rw_starts) >= bgsa.LOW)
+    assert np.all(np.asarray(rw_starts) <= bgsa.HIGH)
+    assert len(set(hmc_params)) > 1
+    assert len(set(rw_params)) > 1
+
+
+def test_bayesian_mixing_sa_initializes_from_low_discrepancy_design():
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    class RecordingProblem(_QuadraticCutestProblem):
+        def __init__(self):
+            self.seen = []
+
+        def fn(self, x):
+            x = np.asarray(x, dtype=np.float64)
+            self.seen.append(x.copy())
+            return float(np.sum(x * x))
+
+    prob = RecordingProblem()
+    best, fevals, diagnostics = cutest.bayesian_mixing_sa(
+        prob, seed=11, max_fevals=2, return_diagnostics=True
+    )
+
+    expected = cutest._low_discrepancy_starts(prob.low, prob.high, 2, seed=11)
+    assert fevals == 2
+    assert diagnostics["proposal_counts"] == [0, 0]
+    assert np.isfinite(best)
+    assert np.allclose(np.asarray(prob.seen[:2]), expected)
 
 
 def test_cutest_bgsa_single_chain_uses_rust_hmc_binding(monkeypatch):
@@ -1036,6 +1174,10 @@ def test_cutest_bgsa_auto_budgets_hmc_candidates(monkeypatch):
         captured["hybrid_inner"] = kwargs["k_inner"]
         return 2.0, 70, None, None, None, None, None, None
 
+    def bayesian_mixing_sa(_prob, seed, max_fevals, _return_diagnostics=False):
+        captured.setdefault("mix", []).append((seed, max_fevals))
+        return 3.0, 17
+
     fake_anneal = types.SimpleNamespace(run_hmc=run_hmc)
     fake_demo = types.SimpleNamespace(
         OBJ_FN=None,
@@ -1060,6 +1202,7 @@ def test_cutest_bgsa_auto_budgets_hmc_candidates(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
     monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+    monkeypatch.setattr(cutest, "bayesian_mixing_sa", bayesian_mixing_sa)
 
     best_val, fevals = cutest._bgsa_run(
         GradientCutestProblem(),
@@ -1074,10 +1217,934 @@ def test_cutest_bgsa_auto_budgets_hmc_candidates(monkeypatch):
     assert captured["hmc_kwargs"]["steps_per_epoch"] == 1
     assert captured["pt_inner"] == 2
     assert captured["hybrid_inner"] == 1
-    assert fevals == 11 + 40 + 30 + 70 + cutest._rust_hmc_native_grad_work_units(
+    assert captured["mix"] == [(7, 81), (11, 81)]
+    assert fevals == 11 + 34 + 40 + 30 + 70 + cutest._rust_hmc_native_grad_work_units(
         n_trajectories=2,
         l_steps=2,
     )
+
+
+def test_cutest_bgsa_auto_includes_bayesian_mixing_candidate(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class GradientCutestProblem(_QuadraticCutestProblem):
+        def grad(self, x):
+            return np.asarray(x, dtype=np.float64)
+
+    class FakeHistory:
+        best_val = 4.0
+        total_accepted = 0
+
+    def run_hmc(*_args, **_kwargs):
+        return FakeHistory()
+
+    def bayesian_mixing_sa(prob, seed, max_fevals, return_diagnostics=False):
+        captured.setdefault("mix", []).append(
+            (prob, seed, max_fevals, return_diagnostics)
+        )
+        return (-7.0, 13) if seed == 7 else (-8.0, 17)
+
+    fake_anneal = types.SimpleNamespace(run_hmc=run_hmc)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.4,
+            np.array([0.2, -0.2], dtype=np.float64),
+            11,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        ),
+        bgsa_metad=lambda *_args, **_kwargs: (3.0, 40, None, None, None, None),
+        bgsa_pt_metad=lambda *_args, **_kwargs: (
+            2.0,
+            30,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        bgsa_pt_hybrid_v2=lambda *_args, **_kwargs: (
+            1.0,
+            70,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+    monkeypatch.setattr(cutest, "bayesian_mixing_sa", bayesian_mixing_sa)
+
+    best_val, fevals = cutest._bgsa_run(
+        GradientCutestProblem(),
+        seed=7,
+        n_epochs=2,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bgsa_auto",
+    )
+
+    assert best_val == -8.0
+    assert [call[1:] for call in captured["mix"]] == [
+        (7, 81, False),
+        (11, 81, False),
+    ]
+    assert all(isinstance(call[0], GradientCutestProblem) for call in captured["mix"])
+    assert fevals == 11 + 30 + 40 + 30 + 70 + cutest._rust_hmc_native_grad_work_units(
+        n_trajectories=2,
+        l_steps=2,
+    )
+
+
+def test_cutest_bgsa_auto_polishes_qmc_pilot_candidate(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class DesignBoundProblem(_QuadraticCutestProblem):
+        design_low = np.array([-0.5, -0.25])
+        design_high = np.array([0.75, 0.5])
+
+        def grad(self, x):
+            return np.asarray(x, dtype=np.float64)
+
+    class FakeHistory:
+        best_val = 4.0
+        best_pos = [0.2, -0.2]
+        total_accepted = 0
+
+    def run_hmc(*_args, **_kwargs):
+        return FakeHistory()
+
+    def polish(_obj_fn, _grad_fn, low, high, x0, **kwargs):
+        captured["polish"] = {
+            "low": np.asarray(low, dtype=np.float64),
+            "high": np.asarray(high, dtype=np.float64),
+            "x0": np.asarray(x0, dtype=np.float64),
+            "max_fevals": kwargs["max_fevals"],
+        }
+        return {
+            "best_val": -9.0,
+            "best_pos": np.array([0.0, 0.0]),
+            "n_evals": 6,
+            "n_grads": 3,
+        }
+
+    fake_anneal = types.SimpleNamespace(run_hmc=run_hmc, polish=polish)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.4,
+            np.array([0.2, -0.2], dtype=np.float64),
+            11,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        ),
+        bgsa_metad=lambda *_args, **_kwargs: (3.0, 40, None, None, None, None),
+        bgsa_pt_metad=lambda *_args, **_kwargs: (
+            2.0,
+            30,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        bgsa_pt_hybrid_v2=lambda *_args, **_kwargs: (
+            1.0,
+            70,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+    monkeypatch.setattr(
+        cutest,
+        "bayesian_mixing_sa",
+        lambda *_args, **_kwargs: (5.0, 17),
+    )
+    monkeypatch.setattr(
+        cutest,
+        "_run_cutest_multistart_polish",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        cutest,
+        "_run_cutest_best_start_polish",
+        lambda *_args, **_kwargs: None,
+    )
+
+    best_val, fevals = cutest._bgsa_run(
+        DesignBoundProblem(),
+        seed=7,
+        n_epochs=2,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bgsa_auto",
+    )
+
+    assert best_val == -9.0
+    assert captured["polish"]["x0"].tolist() == pytest.approx([0.2, -0.2])
+    assert captured["polish"]["low"].tolist() == pytest.approx([-0.5, -0.25])
+    assert captured["polish"]["high"].tolist() == pytest.approx([0.75, 0.5])
+    assert captured["polish"]["max_fevals"] == 40
+    assert (
+        fevals
+        == 11
+        + 34
+        + 40
+        + 30
+        + 70
+        + 6
+        + 3
+        + cutest._rust_hmc_native_grad_work_units(
+            n_trajectories=2,
+            l_steps=2,
+        )
+    )
+
+
+def test_cutest_bgsa_auto_uses_best_qmc_start_when_design_covers_dimension(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {"polish_x0": [], "max_fevals": []}
+
+    class GradientCutestProblem(_QuadraticCutestProblem):
+        def grad(self, x):
+            return np.asarray(x, dtype=np.float64)
+
+    starts = np.array(
+        [
+            [0.5, 0.25],
+            [0.0, 0.0],
+            [-0.25, -0.5],
+            [0.75, -0.75],
+        ],
+        dtype=np.float64,
+    )
+
+    def polish(_obj_fn, _grad_fn, _low, _high, x0, **kwargs):
+        captured["polish_x0"].append(np.asarray(x0, dtype=np.float64))
+        captured["max_fevals"].append(kwargs["max_fevals"])
+        return {
+            "best_val": -1.0,
+            "best_pos": np.array([0.0, 0.0]),
+            "n_evals": 2,
+            "n_grads": 1,
+        }
+
+    fake_anneal = types.SimpleNamespace(polish=polish)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: pytest.fail("portfolio should be skipped"),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+    monkeypatch.setattr(
+        cutest,
+        "_low_discrepancy_starts",
+        lambda *_args, **_kwargs: starts.copy(),
+    )
+
+    best_val, fevals = cutest._bgsa_run(
+        GradientCutestProblem(),
+        seed=7,
+        n_epochs=2,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bgsa_auto",
+    )
+
+    assert best_val == -1.0
+    assert fevals == 4 + 2 + 1
+    assert captured["max_fevals"] == [160]
+    np.testing.assert_allclose(np.asarray(captured["polish_x0"]), starts[[1]])
+
+
+def test_cutest_bgsa_auto_uses_core_qmc_polish_for_covered_dimension(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {"qmc": []}
+
+    class GradientCutestProblem(_QuadraticCutestProblem):
+        def grad(self, x):
+            return np.asarray(x, dtype=np.float64)
+
+    def qmc_polish(_obj_fn, _grad_fn, low, high, n_starts, max_fevals_per_start, **kwargs):
+        captured["qmc"].append({
+            "low": np.asarray(low, dtype=np.float64),
+            "high": np.asarray(high, dtype=np.float64),
+            "n_starts": n_starts,
+            "max_fevals_per_start": max_fevals_per_start,
+            "seed": kwargs["seed"],
+            "top_k": kwargs["top_k"],
+        })
+        return {
+            "best_val": -11.0,
+            "best_pos": np.zeros(2),
+            "n_evals": 8,
+            "n_grads": 3,
+        }
+
+    fake_anneal = types.SimpleNamespace(qmc_polish=qmc_polish)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: pytest.fail("portfolio should be skipped"),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        GradientCutestProblem(),
+        seed=7,
+        n_epochs=2,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bgsa_auto",
+    )
+
+    assert best_val == -11.0
+    assert fevals == 6 * (8 + 3)
+    assert [
+        (call["n_starts"], call["top_k"], call["max_fevals_per_start"])
+        for call in captured["qmc"]
+    ] == [
+        (8, 4, 56),
+        (16, 4, 72),
+        (16, 0, 72),
+        (32, 4, 104),
+        (32, 0, 104),
+        (32, 2, 104),
+    ]
+    assert {call["seed"] for call in captured["qmc"]} == {7}
+
+
+def test_cutest_bgsa_auto_polishes_ambiguous_qmc_start_screen(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {"polish_x0": []}
+
+    class AmbiguousStartProblem:
+        name = "AMBIG"
+        dim = 2
+        low = np.zeros(2)
+        high = np.full(2, 10.0)
+
+        def fn(self, x):
+            x = np.asarray(x, dtype=np.float64)
+            return float(x[0])
+
+        def grad(self, x):
+            return np.ones_like(np.asarray(x, dtype=np.float64))
+
+    starts = np.array(
+        [
+            [10.0, 0.0],
+            [15.0, 0.0],
+            [30.0, 0.0],
+            [40.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    polished = iter([5.0, -1.0])
+
+    def polish(_obj_fn, _grad_fn, _low, _high, x0, **_kwargs):
+        captured["polish_x0"].append(np.asarray(x0, dtype=np.float64))
+        return {
+            "best_val": next(polished),
+            "best_pos": np.asarray(x0, dtype=np.float64),
+            "n_evals": 2,
+            "n_grads": 1,
+        }
+
+    fake_anneal = types.SimpleNamespace(polish=polish)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: pytest.fail("portfolio should be skipped"),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+    monkeypatch.setattr(
+        cutest,
+        "_low_discrepancy_starts",
+        lambda *_args, **_kwargs: starts.copy(),
+    )
+
+    best_val, fevals = cutest._bgsa_run(
+        AmbiguousStartProblem(),
+        seed=7,
+        n_epochs=2,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bgsa_auto",
+    )
+
+    assert best_val == -1.0
+    assert fevals == 4 + 2 * (2 + 1)
+    np.testing.assert_allclose(np.asarray(captured["polish_x0"]), starts[:2])
+
+
+def test_cutest_bgsa_auto_skips_portfolio_for_dominant_high_dim_polish(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {"polish_x0": []}
+
+    class HighDimProblem:
+        name = "HIGHLOCAL"
+        dim = 6
+        low = np.full(6, -1.0)
+        high = np.full(6, 1.0)
+
+        def fn(self, x):
+            x = np.asarray(x, dtype=np.float64)
+            return float(np.sum(x * x))
+
+        def grad(self, x):
+            return 2.0 * np.asarray(x, dtype=np.float64)
+
+    starts = np.vstack(
+        [
+            np.full(6, 0.5),
+            np.full(6, 0.25),
+            np.zeros(6),
+            np.full(6, -0.5),
+        ]
+    )
+    polished = iter([10.0, 9.0, 1.0, 8.0])
+
+    def polish(_obj_fn, _grad_fn, _low, _high, x0, **_kwargs):
+        captured["polish_x0"].append(np.asarray(x0, dtype=np.float64))
+        return {
+            "best_val": next(polished),
+            "best_pos": np.asarray(x0, dtype=np.float64),
+            "n_evals": 2,
+            "n_grads": 1,
+        }
+
+    fake_anneal = types.SimpleNamespace(polish=polish)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: pytest.fail("portfolio should be skipped"),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+    monkeypatch.setattr(
+        cutest,
+        "_low_discrepancy_starts",
+        lambda *_args, **_kwargs: starts.copy(),
+    )
+
+    best_val, fevals = cutest._bgsa_run(
+        HighDimProblem(),
+        seed=7,
+        n_epochs=2,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bgsa_auto",
+    )
+
+    assert best_val == 1.0
+    assert fevals == 4 * (2 + 1)
+    np.testing.assert_allclose(np.asarray(captured["polish_x0"]), starts)
+
+
+def test_cutest_polish_bulk_dominates_worst_tail_only_for_separated_tail():
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    assert cutest._polish_bulk_dominates_worst_tail(
+        [0.0037893821, 0.0037893822, 0.0037977661, 0.0319444328]
+    )
+    assert not cutest._polish_bulk_dominates_worst_tail(
+        [10683.5909, 11049.8258, 11358.6698, 12198.3876]
+    )
+
+
+def test_cutest_bgsa_auto_uses_raw_best_polish_for_covered_bounds(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class ActiveBoundProblem:
+        name = "ACTIVEBOUND"
+        dim = 9
+        low = np.full(9, -1.0)
+        high = np.full(9, 1.0)
+        has_cutest_bounds = True
+
+        def fn(self, x):
+            x = np.asarray(x, dtype=np.float64)
+            return float(np.sum(x * x))
+
+        def grad(self, x):
+            return 2.0 * np.asarray(x, dtype=np.float64)
+
+    fake_anneal = types.SimpleNamespace(polish=lambda *_args, **_kwargs: {})
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: pytest.fail("portfolio should be skipped"),
+    )
+
+    def best_start_polish(*args, **_kwargs):
+        captured["best_args"] = args
+        return -3.0, 41
+
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+    monkeypatch.setattr(
+        cutest,
+        "_run_cutest_raw_best_polish",
+        best_start_polish,
+    )
+    monkeypatch.setattr(
+        cutest,
+        "_run_cutest_multistart_polish",
+        lambda *_args, **_kwargs: pytest.fail("multistart polish should be skipped"),
+    )
+
+    best_val, fevals = cutest._bgsa_run(
+        ActiveBoundProblem(),
+        seed=7,
+        n_epochs=2,
+        k_per_epoch=200,
+        n_chains=4,
+        driver="bgsa_auto",
+    )
+
+    assert best_val == -3.0
+    assert fevals == 41
+    assert captured["best_args"][3] == "finite-difference"
+    assert captured["best_args"][4:] == (7, 4, 90)
+
+
+def test_cutest_bgsa_auto_uses_core_qmc_polish_for_covered_bounds(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class ActiveBoundProblem:
+        name = "ACTIVEBOUND"
+        dim = 9
+        low = np.full(9, -1.0)
+        high = np.full(9, 1.0)
+        has_cutest_bounds = True
+
+        def fn(self, x):
+            x = np.asarray(x, dtype=np.float64)
+            return float(np.sum(x * x))
+
+        def grad(self, x):
+            return 2.0 * np.asarray(x, dtype=np.float64)
+
+    def qmc_polish(_obj_fn, _grad_fn, low, high, n_starts, max_fevals_per_start, **kwargs):
+        captured["qmc"] = {
+            "low": np.asarray(low, dtype=np.float64),
+            "high": np.asarray(high, dtype=np.float64),
+            "n_starts": n_starts,
+            "max_fevals_per_start": max_fevals_per_start,
+            "seed": kwargs["seed"],
+            "top_k": kwargs["top_k"],
+        }
+        return {
+            "best_val": -5.0,
+            "best_pos": np.zeros(9),
+            "n_evals": 13,
+            "n_grads": 4,
+        }
+
+    fake_anneal = types.SimpleNamespace(qmc_polish=qmc_polish)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: pytest.fail("portfolio should be skipped"),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+    monkeypatch.setattr(
+        cutest,
+        "_run_cutest_raw_best_polish",
+        lambda *_args, **_kwargs: pytest.fail("raw polish should be skipped"),
+    )
+
+    best_val, fevals = cutest._bgsa_run(
+        ActiveBoundProblem(),
+        seed=7,
+        n_epochs=2,
+        k_per_epoch=200,
+        n_chains=4,
+        driver="bgsa_auto",
+    )
+
+    assert best_val == -5.0
+    assert fevals == 13 + (9 + 1) * 4
+    assert captured["qmc"]["n_starts"] == 4
+    assert captured["qmc"]["max_fevals_per_start"] == 90
+    assert captured["qmc"]["seed"] == 7
+    assert captured["qmc"]["top_k"] == 2
+
+
+def test_cutest_bgsa_auto_uses_native_qmc_polish_for_dense_bounds(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {"qmc": []}
+
+    class DenseNativeBoundProblem:
+        name = "DENSEBOUND"
+        dim = 8
+        low = np.full(8, -1.0)
+        high = np.full(8, 1.0)
+        has_cutest_bounds = True
+
+        def fn(self, x):
+            x = np.asarray(x, dtype=np.float64)
+            return float(np.sum(x * x))
+
+        def grad(self, x):
+            return 2.0 * np.asarray(x, dtype=np.float64)
+
+    def qmc_polish(_obj_fn, grad_fn, low, high, n_starts, max_fevals_per_start, **kwargs):
+        captured["qmc"].append({
+            "grad_at_zero": grad_fn(np.zeros(8, dtype=np.float64)),
+            "low": np.asarray(low, dtype=np.float64),
+            "high": np.asarray(high, dtype=np.float64),
+            "n_starts": n_starts,
+            "max_fevals_per_start": max_fevals_per_start,
+            "seed": kwargs["seed"],
+            "top_k": kwargs["top_k"],
+        })
+        return {
+            "best_val": -7.0,
+            "best_pos": np.zeros(8),
+            "n_evals": 13,
+            "n_grads": 4,
+        }
+
+    fake_anneal = types.SimpleNamespace(qmc_polish=qmc_polish)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: pytest.fail("portfolio should be skipped"),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        DenseNativeBoundProblem(),
+        seed=7,
+        n_epochs=2,
+        k_per_epoch=200,
+        n_chains=4,
+        driver="bgsa_auto",
+    )
+
+    assert best_val == -7.0
+    assert fevals == 6 * (13 + 4)
+    assert [
+        (call["n_starts"], call["top_k"], call["max_fevals_per_start"])
+        for call in captured["qmc"]
+    ] == [
+        (32, 4, 456),
+        (64, 4, 712),
+        (64, 0, 712),
+        (128, 4, 1224),
+        (128, 0, 1224),
+        (128, 8, 1224),
+    ]
+    assert {call["seed"] for call in captured["qmc"]} == {7}
+    assert captured["qmc"][0]["grad_at_zero"].tolist() == pytest.approx(np.zeros(8))
+
+
+def test_cutest_bgsa_auto_uses_native_qmc_polish_beyond_fd_window(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {"qmc": []}
+
+    class HighDimNativeBoundProblem:
+        name = "HIGHBOUND"
+        dim = 25
+        low = np.full(25, -1.0)
+        high = np.full(25, 1.0)
+        has_cutest_bounds = True
+
+        def fn(self, x):
+            x = np.asarray(x, dtype=np.float64)
+            return float(np.sum(x * x))
+
+        def grad(self, x):
+            return 2.0 * np.asarray(x, dtype=np.float64)
+
+    def qmc_polish(_obj_fn, grad_fn, low, high, n_starts, max_fevals_per_start, **kwargs):
+        captured["qmc"].append({
+            "grad_at_zero": grad_fn(np.zeros(25, dtype=np.float64)),
+            "low": np.asarray(low, dtype=np.float64),
+            "high": np.asarray(high, dtype=np.float64),
+            "n_starts": n_starts,
+            "max_fevals_per_start": max_fevals_per_start,
+            "seed": kwargs["seed"],
+            "top_k": kwargs["top_k"],
+        })
+        return {
+            "best_val": -13.0,
+            "best_pos": np.zeros(25),
+            "n_evals": 31,
+            "n_grads": 5,
+        }
+
+    fake_anneal = types.SimpleNamespace(qmc_polish=qmc_polish)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: pytest.fail("portfolio should be skipped"),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        HighDimNativeBoundProblem(),
+        seed=7,
+        n_epochs=2,
+        k_per_epoch=200,
+        n_chains=4,
+        driver="bgsa_auto",
+    )
+
+    assert best_val == -13.0
+    assert fevals == 3 * (31 + 5)
+    assert [
+        (call["n_starts"], call["top_k"], call["max_fevals_per_start"])
+        for call in captured["qmc"]
+    ] == [
+        (100, 4, 2700),
+        (200, 4, 5200),
+        (200, 0, 5200),
+    ]
+    assert {call["seed"] for call in captured["qmc"]} == {7}
+    assert captured["qmc"][0]["grad_at_zero"].tolist() == pytest.approx(np.zeros(25))
+
+
+def test_cutest_bgsa_auto_uses_native_qmc_polish_for_finite_design_box(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {"qmc": []}
+
+    class FiniteBoxNativeProblem:
+        name = "FINITEBOX"
+        dim = 8
+        low = np.full(8, -2.0)
+        high = np.full(8, 3.0)
+
+        def fn(self, x):
+            x = np.asarray(x, dtype=np.float64)
+            return float(np.sum(x * x))
+
+        def grad(self, x):
+            return 2.0 * np.asarray(x, dtype=np.float64)
+
+    def qmc_polish(_obj_fn, grad_fn, low, high, n_starts, max_fevals_per_start, **kwargs):
+        captured["qmc"].append({
+            "grad_at_zero": grad_fn(np.zeros(8, dtype=np.float64)),
+            "low": np.asarray(low, dtype=np.float64),
+            "high": np.asarray(high, dtype=np.float64),
+            "n_starts": n_starts,
+            "max_fevals_per_start": max_fevals_per_start,
+            "seed": kwargs["seed"],
+            "top_k": kwargs["top_k"],
+        })
+        return {
+            "best_val": -17.0,
+            "best_pos": np.zeros(8),
+            "n_evals": 31,
+            "n_grads": 5,
+        }
+
+    fake_anneal = types.SimpleNamespace(qmc_polish=qmc_polish)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: pytest.fail("portfolio should be skipped"),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        FiniteBoxNativeProblem(),
+        seed=7,
+        n_epochs=2,
+        k_per_epoch=200,
+        n_chains=4,
+        driver="bgsa_auto",
+    )
+
+    assert best_val == -17.0
+    assert fevals == 6 * (31 + 5)
+    assert [
+        (call["n_starts"], call["top_k"], call["max_fevals_per_start"])
+        for call in captured["qmc"]
+    ] == [
+        (32, 4, 456),
+        (64, 4, 712),
+        (64, 0, 712),
+        (128, 4, 1224),
+        (128, 0, 1224),
+        (128, 8, 1224),
+    ]
+    assert {call["seed"] for call in captured["qmc"]} == {7}
+    assert captured["qmc"][0]["grad_at_zero"].tolist() == pytest.approx(np.zeros(8))
+
+
+def test_cutest_bgsa_auto_keeps_portfolio_for_uncovered_bounds(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class ActiveBoundProblem:
+        name = "WIDEBOUND"
+        dim = 30
+        low = np.full(30, -1.0)
+        high = np.full(30, 1.0)
+        has_cutest_bounds = True
+
+        def fn(self, x):
+            x = np.asarray(x, dtype=np.float64)
+            return float(np.sum(x * x))
+
+        def grad(self, x):
+            return 2.0 * np.asarray(x, dtype=np.float64)
+
+    class FakeHistory:
+        best_val = -4.0
+        total_accepted = 0
+
+    def run_hmc(*_args, **_kwargs):
+        return FakeHistory()
+
+    def bayesian_mixing_sa(*_args, **_kwargs):
+        return 9.0, 13
+
+    fake_anneal = types.SimpleNamespace(run_hmc=run_hmc, polish=lambda *_args, **_kwargs: {
+        "best_val": 8.0,
+        "best_pos": np.zeros(30),
+        "n_evals": 1,
+        "n_grads": 1,
+    })
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.4,
+            np.zeros(30, dtype=np.float64),
+            11,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        ),
+        bgsa_metad=lambda *_args, **_kwargs: (7.0, 40, None, None, None, None),
+        bgsa_pt_metad=lambda *_args, **_kwargs: (
+            6.0,
+            30,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        bgsa_pt_hybrid_v2=lambda *_args, **_kwargs: (
+            5.0,
+            70,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+    monkeypatch.setattr(cutest, "bayesian_mixing_sa", bayesian_mixing_sa)
+    monkeypatch.setattr(
+        cutest,
+        "_run_cutest_raw_best_polish",
+        lambda *_args, **_kwargs: pytest.fail("covered-bound polish should be skipped"),
+    )
+    monkeypatch.setattr(
+        cutest,
+        "_run_cutest_multistart_polish",
+        lambda *_args, **_kwargs: captured.setdefault("multistart", True) and None,
+    )
+
+    best_val, _fevals = cutest._bgsa_run(
+        ActiveBoundProblem(),
+        seed=7,
+        n_epochs=2,
+        k_per_epoch=200,
+        n_chains=4,
+        driver="bgsa_auto",
+    )
+
+    assert best_val == -4.0
+    assert captured["multistart"] is True
 
 
 def test_cutest_bgsa_auto_skips_metad_when_cv_is_undefined(monkeypatch):
@@ -1105,6 +2172,10 @@ def test_cutest_bgsa_auto_skips_metad_when_cv_is_undefined(monkeypatch):
         captured["hybrid_inner"] = kwargs["k_inner"]
         return 2.0, 70, None, None, None, None, None, None
 
+    def bayesian_mixing_sa(_prob, seed, max_fevals, _return_diagnostics=False):
+        captured.setdefault("mix", []).append((seed, max_fevals))
+        return 3.0, 17
+
     fake_anneal = types.SimpleNamespace(run_hmc=run_hmc)
     fake_demo = types.SimpleNamespace(
         OBJ_FN=None,
@@ -1129,6 +2200,7 @@ def test_cutest_bgsa_auto_skips_metad_when_cv_is_undefined(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
     monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+    monkeypatch.setattr(cutest, "bayesian_mixing_sa", bayesian_mixing_sa)
 
     best_val, fevals = cutest._bgsa_run(
         ReducedCoordinateProblem(),
@@ -1142,7 +2214,8 @@ def test_cutest_bgsa_auto_skips_metad_when_cv_is_undefined(monkeypatch):
     assert best_val == -5.0
     assert captured["hmc_kwargs"]["steps_per_epoch"] == 1
     assert captured["hybrid_inner"] == 1
-    assert fevals == 11 + 70 + cutest._rust_hmc_native_grad_work_units(
+    assert captured["mix"] == [(7, 81), (11, 81)]
+    assert fevals == 11 + 34 + 70 + cutest._rust_hmc_native_grad_work_units(
         n_trajectories=2,
         l_steps=2,
     )
@@ -1292,6 +2365,82 @@ def test_cutest_full_suite_accepts_bayesian_mixing_driver():
     assert suite.parse_drivers("bayesian_mixing_sa") == ("bayesian_mixing_sa",)
 
 
+def test_cutest_full_suite_accepts_scipy_baseline_drivers():
+    from experiments.scripts import run_cutest_full_suite as suite
+
+    assert suite.parse_drivers(
+        "scipy_lbfgsb,scipy_de,scipy_dual_annealing,scipy_basinhopping,"
+        "scipy_direct,scipy_shgo,scipy_cobyqa,pdfo_bobyqa,cma_es"
+    ) == (
+        "scipy_lbfgsb",
+        "scipy_de",
+        "scipy_dual_annealing",
+        "scipy_basinhopping",
+        "scipy_direct",
+        "scipy_shgo",
+        "scipy_cobyqa",
+        "pdfo_bobyqa",
+        "cma_es",
+    )
+
+
+def test_cutest_scipy_lbfgsb_is_budgeted_and_finite():
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    best_val, fevals = cutest.scipy_lbfgsb(
+        _QuadraticCutestProblem(),
+        seed=3,
+        max_fevals=25,
+    )
+
+    assert fevals <= 25
+    assert np.isfinite(best_val)
+
+
+def test_cutest_scipy_cobyqa_is_budgeted_and_finite():
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    best_val, fevals = cutest.scipy_cobyqa(
+        _QuadraticCutestProblem(),
+        seed=3,
+        max_fevals=25,
+    )
+
+    assert fevals <= 25
+    assert np.isfinite(best_val)
+
+
+def test_cutest_pdfo_bobyqa_is_budgeted_and_finite():
+    pytest.importorskip("pdfo")
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    if not cutest.pdfo_bobyqa_available():
+        pytest.skip("PDFO extension is not callable in this Python environment")
+
+    best_val, fevals = cutest.pdfo_bobyqa(
+        _QuadraticCutestProblem(),
+        seed=3,
+        max_fevals=25,
+    )
+
+    assert fevals <= 25
+    assert np.isfinite(best_val)
+
+
+def test_cutest_cma_es_is_budgeted_and_finite():
+    pytest.importorskip("cma")
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    best_val, fevals = cutest.cma_es(
+        _QuadraticCutestProblem(),
+        seed=3,
+        max_fevals=400,
+    )
+
+    assert fevals <= 400
+    assert np.isfinite(best_val)
+
+
 def test_sota_compare_methods_respect_common_budget():
     from experiments import sota_compare
 
@@ -1357,3 +2506,62 @@ def test_sota_cutest_native_gradient_polish_consumes_budget():
     assert counter.grad_evals == grad_calls
     assert grad_calls > 0
     assert np.isfinite(best)
+
+
+def test_anneal_sota_low_discrepancy_population_is_deterministic():
+    from experiments.anneal_sota import low_discrepancy_population
+
+    low = np.array([-1.0, -2.0, -3.0])
+    high = np.array([1.0, 2.0, 3.0])
+
+    first = low_discrepancy_population(low, high, n=8, skip=1)
+    second = low_discrepancy_population(low, high, n=8, skip=1)
+
+    assert first.shape == (8, 3)
+    assert np.all(first >= low)
+    assert np.all(first <= high)
+    assert np.allclose(first, second)
+
+
+def test_anneal_sota_shifted_low_discrepancy_population_is_seeded():
+    from experiments.anneal_sota import low_discrepancy_population
+
+    low = np.array([-1.0, -1.0])
+    high = np.array([1.0, 1.0])
+
+    first = low_discrepancy_population(low, high, 8, rng=np.random.default_rng(3))
+    second = low_discrepancy_population(low, high, 8, rng=np.random.default_rng(3))
+    third = low_discrepancy_population(low, high, 8, rng=np.random.default_rng(4))
+
+    assert np.all(first >= low)
+    assert np.all(first <= high)
+    assert np.allclose(first, second)
+    assert not np.allclose(first, third)
+
+
+def test_anneal_sota_qmc_hybrid_sees_deceptive_basin():
+    from experiments import sota_compare
+    from experiments.anneal_sota import qmc_annealed_hybrid
+
+    def deceptive_basin(x):
+        x = np.asarray(x, dtype=np.float64)
+        shallow = np.sum((x - 0.35) ** 2)
+        deep = 0.03 * np.sum((x - np.array([-0.5, 1.0 / 3.0])) ** 2) - 0.75
+        return float(min(shallow, deep))
+
+    low = np.array([-1.0, -1.0])
+    high = np.array([1.0, 1.0])
+    counter = sota_compare.Counter(deceptive_basin, budget=120)
+
+    best = qmc_annealed_hybrid(
+        counter,
+        low,
+        high,
+        dim=2,
+        grad=None,
+        rng=np.random.default_rng(7),
+        n_polish=2,
+    )
+
+    assert counter.n <= counter.budget
+    assert best < -0.7

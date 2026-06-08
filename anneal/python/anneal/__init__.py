@@ -11,6 +11,8 @@ The IISE-manuscript composition laws L1-L4 are enforced inside the Rust
 SaVariant::checked constructor; preset constructors call it under the hood.
 """
 
+import numpy as np
+
 from anneal._core import (
     Boltzmann,
     EpochLine,
@@ -18,8 +20,13 @@ from anneal._core import (
     Gsa,
     History,
     __version__,
+    low_discrepancy_points as _core_low_discrepancy_points,
+    pilot_draws_qmc as _core_pilot_draws_qmc,
+    polish as _core_polish,
+    qmc_polish as _core_qmc_polish,
     run,
     run_hmc,
+    run_qmc,
 )
 from anneal.device import DeviceHistory, EnsembleHistory, run_device, run_ensemble
 from anneal.tvm_ffi import (
@@ -28,6 +35,76 @@ from anneal.tvm_ffi import (
     tvm_ffi_tensor_metadata,
     tvm_ffi_tensors_from_history,
 )
+
+
+def low_discrepancy_points(low, high, n: int, skip: int = 1):
+    """Return bounded low-discrepancy points as a NumPy array."""
+    low_arr = np.asarray(low, dtype=np.float64)
+    high_arr = np.asarray(high, dtype=np.float64)
+    return np.asarray(
+        _core_low_discrepancy_points(low_arr, high_arr, int(n), int(skip)),
+        dtype=np.float64,
+    )
+
+
+def pilot_draws_qmc(n: int, seed: int = 42):
+    """Return BGSA pilot draws ``(T_0, sigma, q_v)`` as a NumPy array."""
+    return np.asarray(_core_pilot_draws_qmc(int(n), int(seed)), dtype=np.float64)
+
+
+def polish(
+    obj_fn,
+    grad_fn,
+    low,
+    high,
+    x0,
+    max_fevals: int = 200,
+    step0: float = 1.0,
+    grad_tol: float = 1e-8,
+):
+    """Refine ``x0`` with bounded projected-gradient polish."""
+    out = _core_polish(
+        obj_fn,
+        grad_fn,
+        np.asarray(low, dtype=np.float64),
+        np.asarray(high, dtype=np.float64),
+        np.asarray(x0, dtype=np.float64),
+        int(max_fevals),
+        float(step0),
+        float(grad_tol),
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    return out
+
+
+def qmc_polish(
+    obj_fn,
+    grad_fn,
+    low,
+    high,
+    n_starts: int,
+    max_fevals_per_start: int,
+    seed: int = 0,
+    step0: float = 1.0,
+    grad_tol: float = 1e-8,
+    top_k: int = 0,
+):
+    """Refine low-discrepancy starts with bounded projected-gradient polish."""
+    out = _core_qmc_polish(
+        obj_fn,
+        grad_fn,
+        np.asarray(low, dtype=np.float64),
+        np.asarray(high, dtype=np.float64),
+        int(n_starts),
+        int(max_fevals_per_start),
+        int(seed),
+        float(step0),
+        float(grad_tol),
+        int(top_k),
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    return out
+
 
 __all__ = [
     "Boltzmann",
@@ -39,10 +116,15 @@ __all__ = [
     "History",
     "TvmFfiTensorMetadata",
     "__version__",
+    "low_discrepancy_points",
+    "pilot_draws_qmc",
+    "polish",
+    "qmc_polish",
     "run",
     "run_device",
     "run_ensemble",
     "run_hmc",
+    "run_qmc",
     "tvm_ffi_tensor",
     "tvm_ffi_tensor_metadata",
     "tvm_ffi_tensors_from_history",
