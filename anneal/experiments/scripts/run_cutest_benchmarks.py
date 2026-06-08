@@ -61,6 +61,20 @@ def _design_bounds(prob):
     return low, high
 
 
+_CUTEST_FIELDNAMES = [
+    "problem", "dim", "driver", "seed", "fevals",
+    "best_val", "wall_time_s", "f_x0", "solved",
+]
+
+
+def _write_cutest_rows(path, rows):
+    """Write all rows to `path` (checkpoint-safe; called after each problem)."""
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=_CUTEST_FIELDNAMES)
+        w.writeheader()
+        w.writerows(rows)
+
+
 def _straggler_indices(chain_pos, top_k):
     if top_k <= 0 or top_k >= len(chain_pos):
         return list(range(len(chain_pos)))
@@ -892,6 +906,7 @@ DRIVERS = [
     "pt_sa_budgeted",
     "bayesian_mixing_sa",
     "additive_indep",
+    "gle_langevin",
     "scipy_lbfgsb",
     "scipy_de",
     "scipy_dual_annealing",
@@ -1583,6 +1598,81 @@ def _run_cutest_qmc_differential_search(
     return best_val, total_calls
 
 
+def _shifted_qmc_start_count(dim, n_chains):
+    if dim < 1:
+        raise ValueError("dim must be positive")
+    if n_chains < 1:
+        raise ValueError("n_chains must be positive")
+    return int(dim) * int(n_chains) * int(n_chains) * int(n_chains)
+
+
+def _shifted_qmc_top_k(n_chains):
+    if n_chains < 1:
+        raise ValueError("n_chains must be positive")
+    return int(n_chains) * int(n_chains)
+
+
+def _run_cutest_shifted_qmc_polish(
+    anneal_module,
+    prob,
+    grad_fn,
+    grad_kind,
+    seed,
+    n_chains,
+    k_per_epoch,
+):
+    if not hasattr(anneal_module, "polish"):
+        return None
+    dim = int(prob.dim)
+    if dim < 1 or n_chains < 1 or k_per_epoch < 1:
+        return None
+    design_low, design_high = _design_bounds(prob)
+    width = design_high - design_low
+    if not np.all(np.isfinite(width)) or np.any(width <= 0.0):
+        return None
+    n_points = _shifted_qmc_start_count(dim, n_chains)
+    starts = _low_discrepancy_starts(
+        prob.low,
+        prob.high,
+        n_points,
+        0,
+        design_low,
+        design_high,
+    )
+    unit = (starts - design_low) / width
+    shift = np.random.default_rng(int(seed)).random(dim)
+    shifted = design_low + width * np.mod(unit + shift, 1.0)
+    screened = []
+    for start in shifted:
+        value = float(prob.fn(start))
+        if np.isfinite(value):
+            screened.append((value, np.ascontiguousarray(start, dtype=np.float64)))
+    if not screened:
+        return None
+    screened.sort(key=lambda item: item[0])
+    best_val = screened[0][0]
+    total_work = int(n_points)
+    for _value, start in screened[: _shifted_qmc_top_k(n_chains)]:
+        result = anneal_module.polish(
+            prob.fn,
+            grad_fn,
+            design_low,
+            design_high,
+            start,
+            max_fevals=int(k_per_epoch) * int(n_chains),
+        )
+        total_work += _polish_work_units(
+            dim,
+            grad_kind,
+            result.get("n_evals", 0),
+            result.get("n_grads", 0),
+        )
+        value = float(result["best_val"])
+        if np.isfinite(value) and value < best_val:
+            best_val = value
+    return best_val, total_work
+
+
 def _combine_candidate_results(*candidates):
     valid = [candidate for candidate in candidates if candidate is not None]
     if not valid:
@@ -1639,17 +1729,26 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                 )
                 if auto_best_start_polish is not None:
                     if int(prob.dim) <= int(n_chains):
+                        auto_shifted_qmc_polish = _run_cutest_shifted_qmc_polish(
+                            anneal,
+                            prob,
+                            grad_fn,
+                            grad_kind,
+                            seed,
+                            int(n_chains),
+                            int(k_per_epoch),
+                        )
                         auto_differential_search = _run_cutest_qmc_differential_search(
                             prob,
                             seed,
                             int(n_chains),
                             1 + int(n_epochs) * int(k_per_epoch),
                         )
-                        return _combine_candidate_results(
+                        auto_best_start_polish = _combine_candidate_results(
                             auto_best_start_polish,
+                            auto_shifted_qmc_polish,
                             auto_differential_search,
-                        )
-                    return auto_best_start_polish
+                        ) or auto_best_start_polish
             if int(prob.dim) <= int(n_chains) and not (
                 core_qmc_available
                 and grad_kind == "native"
@@ -1694,8 +1793,6 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                         int(n_chains),
                         int(k_per_epoch),
                     )
-                    if auto_best_start_polish is not None:
-                        return auto_best_start_polish
                 elif grad_kind == "native" and _native_qmc_middle_bound_supported(
                     prob
                 ):
@@ -1708,31 +1805,27 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                         int(n_chains),
                         int(k_per_epoch),
                     )
-                    if auto_best_start_polish is not None:
-                        return auto_best_start_polish
-                auto_best_start_polish = _run_cutest_qmc_polish(
-                    anneal,
-                    prob,
-                    _finite_difference_gradient(prob),
-                    "finite-difference",
-                    seed,
-                    int(n_chains),
-                    _covered_bound_polish_budget(k_per_epoch, prob.dim, n_chains),
-                    top_k=_bounded_polish_top_k(n_chains),
-                )
-                if auto_best_start_polish is not None:
-                    return auto_best_start_polish
-                auto_best_start_polish = _run_cutest_raw_best_polish(
-                    anneal,
-                    prob,
-                    _finite_difference_gradient(prob),
-                    "finite-difference",
-                    seed,
-                    int(n_chains),
-                    _covered_bound_polish_budget(k_per_epoch, prob.dim, n_chains),
-                )
-                if auto_best_start_polish is not None:
-                    return auto_best_start_polish
+                if auto_best_start_polish is None:
+                    auto_best_start_polish = _run_cutest_qmc_polish(
+                        anneal,
+                        prob,
+                        _finite_difference_gradient(prob),
+                        "finite-difference",
+                        seed,
+                        int(n_chains),
+                        _covered_bound_polish_budget(k_per_epoch, prob.dim, n_chains),
+                        top_k=_bounded_polish_top_k(n_chains),
+                    )
+                if auto_best_start_polish is None:
+                    auto_best_start_polish = _run_cutest_raw_best_polish(
+                        anneal,
+                        prob,
+                        _finite_difference_gradient(prob),
+                        "finite-difference",
+                        seed,
+                        int(n_chains),
+                        _covered_bound_polish_budget(k_per_epoch, prob.dim, n_chains),
+                    )
             elif _has_declared_cutest_bounds(prob) and grad_kind == "native":
                 auto_best_start_polish = _run_cutest_native_qmc_box_schedule(
                     anneal,
@@ -1743,20 +1836,23 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                     int(n_chains),
                     int(k_per_epoch),
                 )
-                if auto_best_start_polish is not None:
-                    return auto_best_start_polish
-                auto_multistart_polish = _run_cutest_dominant_multistart_polish(
-                    anneal,
-                    prob,
-                    grad_fn,
-                    grad_kind,
-                    seed,
-                    int(n_chains),
-                    int(k_per_epoch),
-                )
-                if auto_multistart_polish is not None:
-                    return auto_multistart_polish
-            elif _has_finite_design_box(prob) and grad_kind == "native":
+                if auto_best_start_polish is None:
+                    auto_multistart_polish = _run_cutest_dominant_multistart_polish(
+                        anneal,
+                        prob,
+                        grad_fn,
+                        grad_kind,
+                        seed,
+                        int(n_chains),
+                        int(k_per_epoch),
+                    )
+                    if auto_multistart_polish is not None:
+                        return auto_multistart_polish
+            elif (
+                _has_finite_design_box(prob)
+                and grad_kind == "native"
+                and auto_best_start_polish is None
+            ):
                 auto_best_start_polish = _run_cutest_native_qmc_box_schedule(
                     anneal,
                     prob,
@@ -1766,19 +1862,18 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                     int(n_chains),
                     int(k_per_epoch),
                 )
-                if auto_best_start_polish is not None:
-                    return auto_best_start_polish
-                auto_multistart_polish = _run_cutest_dominant_multistart_polish(
-                    anneal,
-                    prob,
-                    grad_fn,
-                    grad_kind,
-                    seed,
-                    int(n_chains),
-                    int(k_per_epoch),
-                )
-                if auto_multistart_polish is not None:
-                    return auto_multistart_polish
+                if auto_best_start_polish is None:
+                    auto_multistart_polish = _run_cutest_dominant_multistart_polish(
+                        anneal,
+                        prob,
+                        grad_fn,
+                        grad_kind,
+                        seed,
+                        int(n_chains),
+                        int(k_per_epoch),
+                    )
+                    if auto_multistart_polish is not None:
+                        return auto_multistart_polish
             else:
                 auto_multistart_polish = _run_cutest_dominant_multistart_polish(
                     anneal,
@@ -2199,10 +2294,15 @@ def main():
                 import anneal as _anneal_mod
 
                 add_budget = 1 + args.n_epochs * args.k_fixed
+                # Use the finite design box, not the raw CUTEst bounds: an
+                # unconstrained problem reports +/-1e20, and sampling the
+                # surrogate over that span would feed extreme points to the
+                # Fortran objective.
+                add_low, add_high = _design_bounds(prob)
                 add_out = _anneal_mod.additive_independence(
                     prob.fn,
-                    np.asarray(prob.low, dtype=np.float64),
-                    np.asarray(prob.high, dtype=np.float64),
+                    np.asarray(add_low, dtype=np.float64),
+                    np.asarray(add_high, dtype=np.float64),
                     int(add_budget),
                     seed=int(seed),
                 )
@@ -2219,6 +2319,49 @@ def main():
                     problem=prob.name,
                     dim=prob.dim,
                     driver="additive_indep",
+                    seed=seed,
+                    fevals=nc,
+                    best_val=bv,
+                    wall_time_s=wt,
+                    f_x0=f0,
+                    solved=int(
+                        math.isfinite(bv)
+                        and (bv < 0.95 * f0 if f0 > 0 else bv < 1.05 * f0)
+                    ),
+                )
+            )
+
+            # GLE-thermostatted Langevin: colored-noise dynamics in the Rust
+            # core. Gradient-driven; uses the native CUTEst gradient when
+            # available, else finite differences.
+            t0 = time.perf_counter()
+            try:
+                import anneal as _anneal_mod
+
+                gle_budget = 1 + args.n_epochs * args.k_fixed
+                gle_grad_fn, _gk = _cutest_gradient(prob)
+                gle_low, gle_high = _design_bounds(prob)
+                gle_out = _anneal_mod.gle_langevin(
+                    prob.fn,
+                    gle_grad_fn,
+                    np.asarray(gle_low, dtype=np.float64),
+                    np.asarray(gle_high, dtype=np.float64),
+                    int(gle_budget),
+                    seed=int(seed),
+                )
+                bv, nc = float(gle_out["best_val"]), int(gle_out["n_evals"])
+            except Exception as exc:
+                print(
+                    f"    gle_langevin failed on {prob.name} seed {seed}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                bv, nc = float("nan"), 0
+            wt = time.perf_counter() - t0
+            rows.append(
+                dict(
+                    problem=prob.name,
+                    dim=prob.dim,
+                    driver="gle_langevin",
                     seed=seed,
                     fevals=nc,
                     best_val=bv,
@@ -2309,24 +2452,11 @@ def main():
                     )
         elapsed = time.perf_counter() - t_start
         print(f"  done {prob.name:<10} (n={prob.dim:>3}) -- elapsed {elapsed:.1f}s")
+        # Checkpoint after every problem so a later hard crash (e.g. a C-level
+        # segfault in an external solver) never discards the completed rows.
+        _write_cutest_rows(args.out, rows)
 
-    with open(args.out, "w", newline="") as f:
-        w = csv.DictWriter(
-            f,
-            fieldnames=[
-                "problem",
-                "dim",
-                "driver",
-                "seed",
-                "fevals",
-                "best_val",
-                "wall_time_s",
-                "f_x0",
-                "solved",
-            ],
-        )
-        w.writeheader()
-        w.writerows(rows)
+    _write_cutest_rows(args.out, rows)
     print(f"\nWrote {len(rows)} rows to {args.out}")
     for driver in DRIVERS:
         sub = [r for r in rows if r["driver"] == driver]

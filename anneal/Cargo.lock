@@ -291,8 +291,8 @@ dependencies = [
 
 [[package]]
 name = "eindir-core"
-version = "0.4.1"
-source = "git+https://github.com/HaoZeke/eindir.git?rev=f52c36787b47bc872e0388b31adcffe06f68a0fa#f52c36787b47bc872e0388b31adcffe06f68a0fa"
+version = "0.4.3"
+source = "git+https://github.com/HaoZeke/eindir.git?tag=v0.4.3#00e6af83d86ecb9b71e28d4848881c232c4157c4"
 dependencies = [
  "cbindgen",
  "dlpk",
