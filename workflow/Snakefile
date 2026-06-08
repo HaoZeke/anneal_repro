@@ -52,6 +52,7 @@ def _maybe(flag, value):
 rule all:
     input:
         RESULTS / "proofs.txt",
+        RESULTS / "derivations.txt",
         RESULTS / "tla.txt",
         RESULTS / "exp1_underflow.csv",
         RESULTS / "exp2_cancellation.csv",
@@ -76,6 +77,21 @@ rule proofs:
         PYTHONPATH=. pytest proofs/tests/ -q | tee {ROOT}/{output}
         for t in thm1_bsa_visit thm2_fsa_visit thm3_metropolis thm4_log_cool; do
           PYTHONPATH=. python proofs/$t.py | tee -a {ROOT}/{output}
+        done
+        """
+
+
+# --- Executable derivations for the SA+MCMC unification and colored noise ---
+rule derivations:
+    output:
+        RESULTS / "derivations.txt",
+    shell:
+        """
+        mkdir -p {RESULTS}
+        cd {ANNEAL}
+        for d in tensor_surrogate_derivation tensor_surrogate_theory colored_noise_sampling; do
+          echo "=== $d ===" | tee -a {ROOT}/{output}
+          PYTHONPATH=. python experiments/$d.py | tee -a {ROOT}/{output}
         done
         """
 
@@ -201,6 +217,7 @@ rule cutest_figures:
 rule manifest:
     input:
         RESULTS / "proofs.txt",
+        RESULTS / "derivations.txt",
         RESULTS / "tla.txt",
         RESULTS / "exp1_underflow.csv",
         RESULTS / "exp2_cancellation.csv",
