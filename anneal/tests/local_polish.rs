@@ -1,9 +1,9 @@
 use anneal_core::{
-    projected_gradient_polish, qmc_projected_gradient_polish,
-    shifted_qmc_projected_gradient_polish, AnalyticGradient,
+    AnalyticGradient, projected_gradient_polish, qmc_projected_gradient_polish,
+    shifted_qmc_projected_gradient_polish,
 };
 use eindir_core::{Bounds, Objective};
-use ndarray::{array, Array1, ArrayView1};
+use ndarray::{Array1, ArrayView1, array};
 
 struct ShiftedQuadratic {
     bounds: Bounds<f64>,
@@ -130,6 +130,43 @@ fn qmc_polish_screens_center_anchor() {
 
     assert!(result.best_val <= 1e-12);
     assert_eq!(result.best_pos.to_vec(), vec![0.0, 0.0]);
+}
+
+#[test]
+fn qmc_polish_reports_polished_values() {
+    let obj = CenterQuadratic::new();
+    let grad = AnalyticGradient::new(2, |x: ArrayView1<f64>| {
+        Array1::from_vec(vec![2.0 * x[0], 2.0 * x[1]])
+    });
+
+    let result = qmc_projected_gradient_polish(&obj, &grad, 5, 8, 0, 1.0, 1e-10, 3);
+
+    assert_eq!(result.polished_values.len(), result.n_polished);
+    assert_eq!(result.polished_values.len(), 3);
+    assert!(result.polished_values.iter().all(|v| v.is_finite()));
+    assert!(result.polished_values.iter().any(|v| *v == result.best_val));
+}
+
+#[test]
+fn qmc_polish_reports_projected_stationarity() {
+    let obj = CenterQuadratic::new();
+    let grad = AnalyticGradient::new(2, |x: ArrayView1<f64>| {
+        Array1::from_vec(vec![2.0 * x[0], 2.0 * x[1]])
+    });
+
+    let result = qmc_projected_gradient_polish(&obj, &grad, 5, 8, 0, 1.0, 1e-10, 3);
+
+    assert_eq!(
+        result.polished_projected_grad_norms.len(),
+        result.n_polished
+    );
+    assert_eq!(result.polished_projected_grad_norms.len(), 3);
+    assert!(
+        result
+            .polished_projected_grad_norms
+            .iter()
+            .all(|norm| norm.is_finite() && *norm <= 1e-8)
+    );
 }
 
 #[test]

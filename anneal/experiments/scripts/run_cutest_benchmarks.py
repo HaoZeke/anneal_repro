@@ -38,6 +38,8 @@ FINITE_DIFFERENCE_GRAD_STEP = 1e-6
 COVERED_BOUND_POLISH_BUDGET_DIVISOR = 2
 QMC_DIFFERENTIAL_MUTATION_WEIGHT = 0.5
 QMC_DIFFERENTIAL_CROSSOVER_RATE = 0.9
+# A moving projected-gradient step needs the start value and one trial value.
+PROJECTED_POLISH_MIN_FEVALS_FOR_STEP = 2
 
 
 def _low_discrepancy_starts(
@@ -1072,6 +1074,7 @@ def _run_cutest_rust_polish(
     grad_kind,
     best_pilot_pos,
     max_fevals,
+    return_stationarity=False,
 ):
     bounds_dim = int(np.asarray(prob.low).size)
     x0 = _hmc_initial_position(best_pilot_pos, bounds_dim)
@@ -1092,7 +1095,10 @@ def _run_cutest_rust_polish(
         result.get("n_evals", 0),
         result.get("n_grads", 0),
     )
-    return float(result["best_val"]), work_units
+    best_val = float(result["best_val"])
+    if return_stationarity:
+        return best_val, work_units, bool(result.get("projected_stationary", False))
+    return best_val, work_units
 
 
 def _polish_values_agree_to_roundoff(values):
@@ -1102,6 +1108,40 @@ def _polish_values_agree_to_roundoff(values):
     scale = max(1.0, float(np.max(np.abs(arr))))
     tolerance = np.sqrt(np.finfo(np.float64).eps) * scale
     return float(np.max(arr) - np.min(arr)) <= tolerance
+
+
+def _values_match_to_roundoff(left, right):
+    if not np.isfinite(left) or not np.isfinite(right):
+        return False
+    scale = max(1.0, abs(float(left)), abs(float(right)))
+    tolerance = np.sqrt(np.finfo(np.float64).eps) * scale
+    return abs(float(left) - float(right)) <= tolerance
+
+
+def _polished_values_from_result(result):
+    raw_values = result.get("polished_values", ())
+    try:
+        values = np.asarray(raw_values, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return tuple()
+    return tuple(float(value) for value in values)
+
+
+def _polished_stationary_from_result(result):
+    raw_values = result.get("polished_stationary", ())
+    try:
+        values = np.asarray(raw_values, dtype=np.bool_).reshape(-1)
+    except (TypeError, ValueError):
+        return tuple()
+    return tuple(bool(value) for value in values)
+
+
+def _polish_stationarity_supports_terminal(values, stationary):
+    value_arr = np.asarray(values, dtype=np.float64)
+    if value_arr.size == 0 or not np.all(np.isfinite(value_arr)):
+        return False
+    stationary_arr = np.asarray(stationary, dtype=np.bool_).reshape(-1)
+    return stationary_arr.size == value_arr.size and bool(np.all(stationary_arr))
 
 
 def _polish_best_dominates_sample(values):
@@ -1126,6 +1166,37 @@ def _polish_bulk_dominates_worst_tail(values):
         scale = max(1.0, abs(bulk_worst), abs(tail))
         return tail - bulk_worst >= np.sqrt(np.finfo(np.float64).eps) * scale
     return bulk_worst * np.sqrt(float(arr.size)) <= tail
+
+
+def _polish_values_have_terminal_shape(values):
+    return (
+        _polish_values_agree_to_roundoff(values)
+        or _polish_best_dominates_sample(values)
+        or _polish_bulk_dominates_worst_tail(values)
+    )
+
+
+def _polish_values_are_terminal(values, stationary):
+    if not _polish_stationarity_supports_terminal(values, stationary):
+        return False
+    return _polish_values_have_terminal_shape(values)
+
+
+def _polish_values_replicate_terminal(previous_values, values):
+    previous_arr = np.asarray(previous_values, dtype=np.float64)
+    arr = np.asarray(values, dtype=np.float64)
+    if (
+        previous_arr.size == 0
+        or arr.size == 0
+        or not np.all(np.isfinite(previous_arr))
+        or not np.all(np.isfinite(arr))
+    ):
+        return False
+    if not _polish_values_have_terminal_shape(previous_arr):
+        return False
+    if not _polish_values_have_terminal_shape(arr):
+        return False
+    return _values_match_to_roundoff(float(np.min(previous_arr)), float(np.min(arr)))
 
 
 def _run_cutest_multistart_polish(
@@ -1154,21 +1225,24 @@ def _run_cutest_multistart_polish(
     except Exception:
         return None
     outcomes = []
+    stationary_values = []
     total_work = 0
     for start in starts:
-        best_val, work_units = _run_cutest_rust_polish(
+        best_val, work_units, stationary = _run_cutest_rust_polish(
             anneal_module,
             prob,
             grad_fn,
             grad_kind,
             start,
             max_fevals_per_start,
+            return_stationarity=True,
         )
         outcomes.append(float(best_val))
+        stationary_values.append(bool(stationary))
         total_work += int(work_units)
     if not outcomes:
         return None
-    return min(outcomes), total_work, outcomes
+    return min(outcomes), total_work, outcomes, stationary_values
 
 
 def _run_cutest_best_start_polish(
@@ -1279,29 +1353,62 @@ def _run_cutest_qmc_polish(
     n_starts,
     max_fevals_per_start,
     top_k=0,
+    return_polished_values=False,
 ):
-    if not hasattr(anneal_module, "qmc_polish"):
+    has_objective_api = all(
+        hasattr(anneal_module, name)
+        for name in ("Bounds", "PyObjective", "qmc_polish_objective")
+    )
+    has_callable_api = hasattr(anneal_module, "qmc_polish")
+    if not has_objective_api and not has_callable_api:
         return None
     if n_starts < 1 or max_fevals_per_start < 1:
         return None
     design_low, design_high = _design_bounds(prob)
-    result = anneal_module.qmc_polish(
-        prob.fn,
-        grad_fn,
-        design_low,
-        design_high,
-        int(n_starts),
-        int(max_fevals_per_start),
-        seed=int(seed),
-        top_k=int(top_k),
-    )
+    result = None
+    if grad_kind == "native" and has_objective_api:
+        try:
+            bounds = anneal_module.Bounds(design_low, design_high, 1e-9)
+            objective = anneal_module.PyObjective(prob.fn, bounds, grad_fn=grad_fn)
+            result = anneal_module.qmc_polish_objective(
+                objective,
+                int(n_starts),
+                int(max_fevals_per_start),
+                seed=int(seed),
+                top_k=int(top_k),
+            )
+        except Exception:
+            result = None
+    if result is None:
+        if not has_callable_api:
+            return None
+        result = anneal_module.qmc_polish(
+            prob.fn,
+            grad_fn,
+            design_low,
+            design_high,
+            int(n_starts),
+            int(max_fevals_per_start),
+            seed=int(seed),
+            top_k=int(top_k),
+        )
     work_units = _polish_work_units(
         int(np.asarray(prob.low).size),
         grad_kind,
         result.get("n_evals", 0),
         result.get("n_grads", 0),
     )
-    return float(result["best_val"]), work_units
+    best_val = float(result["best_val"])
+    if not np.isfinite(best_val):
+        return None
+    if return_polished_values:
+        return (
+            best_val,
+            work_units,
+            _polished_values_from_result(result),
+            _polished_stationary_from_result(result),
+        )
+    return best_val, work_units
 
 
 def _has_declared_cutest_bounds(prob):
@@ -1365,22 +1472,7 @@ def _native_qmc_box_top_k(n_chains):
     return int(n_chains)
 
 
-def _cutest_objective_degree(prob):
-    raw = getattr(prob, "objective_degree", None)
-    if raw is None:
-        return None
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return None
-
-
-def _native_qmc_middle_bound_supported(prob):
-    degree = _cutest_objective_degree(prob)
-    return degree is not None and degree > 1
-
-
-def _native_qmc_box_stage_specs(dim, n_chains):
+def _native_qmc_box_stage_specs(dim, n_chains, include_full_polish=True):
     if dim < 1:
         raise ValueError("dim must be positive")
     if n_chains < 1:
@@ -1395,7 +1487,7 @@ def _native_qmc_box_stage_specs(dim, n_chains):
     for multiplier in coverage:
         n_starts = dim * multiplier
         top_values = [n_chains]
-        if multiplier > n_chains:
+        if multiplier > n_chains and include_full_polish:
             top_values.append(0)
         if multiplier == n_chains * n_chains:
             top_values.append(dim)
@@ -1408,14 +1500,26 @@ def _native_qmc_box_stage_specs(dim, n_chains):
     return tuple(specs)
 
 
-def _native_qmc_polish_budget(epoch_budget, dim, n_starts):
+def _qmc_polish_count(n_starts, top_k):
+    if n_starts < 1:
+        raise ValueError("n_starts must be positive")
+    if top_k < 0:
+        raise ValueError("top_k must be non-negative")
+    return int(n_starts) if int(top_k) == 0 else min(int(top_k), int(n_starts))
+
+
+def _native_qmc_polish_budget(epoch_budget, dim, n_starts, top_k=0):
     if epoch_budget < 1:
         raise ValueError("epoch_budget must be positive")
     if dim < 1:
         raise ValueError("dim must be positive")
     if n_starts < 1:
         raise ValueError("n_starts must be positive")
-    return int(epoch_budget) + int(dim) * int(n_starts)
+    polish_count = _qmc_polish_count(n_starts, top_k)
+    screening_work = int(n_starts)
+    remaining_work = max(1, int(epoch_budget) - screening_work)
+    per_step_work = _polish_work_units(int(dim), "native", 1, 1)
+    return max(1, remaining_work // max(1, per_step_work * polish_count))
 
 
 def _covered_local_polish_budget(epoch_budget, n_chains):
@@ -1471,12 +1575,8 @@ def _run_cutest_dominant_multistart_polish(
     )
     if auto_multistart_polish is None:
         return None
-    polish_bv, polish_calls, polish_values = auto_multistart_polish
-    if (
-        _polish_values_agree_to_roundoff(polish_values)
-        or _polish_best_dominates_sample(polish_values)
-        or _polish_bulk_dominates_worst_tail(polish_values)
-    ):
+    polish_bv, polish_calls, polish_values, polish_stationary = auto_multistart_polish
+    if _polish_values_are_terminal(polish_values, polish_stationary):
         return polish_bv, polish_calls, polish_values
     return None
 
@@ -1489,12 +1589,32 @@ def _run_cutest_native_qmc_box_schedule(
     seed,
     n_chains,
     k_per_epoch,
+    include_full_polish=True,
+    return_terminal=False,
 ):
     if grad_kind != "native" or not _has_finite_design_box(prob):
         return None
     best_val = None
     total_work = 0
-    for n_starts, top_k in _native_qmc_box_stage_specs(prob.dim, n_chains):
+    skip_full_polish = False
+    terminal = False
+    previous_terminal_polished_values = None
+    for n_starts, top_k in _native_qmc_box_stage_specs(
+        prob.dim,
+        n_chains,
+        include_full_polish=include_full_polish,
+    ):
+        if top_k == 0 and skip_full_polish:
+            continue
+        max_fevals_per_start = _native_qmc_polish_budget(
+            k_per_epoch,
+            prob.dim,
+            n_starts,
+            top_k=top_k,
+        )
+        # Full lanes need a moving step; top-k lanes can certify screened starts.
+        if top_k == 0 and max_fevals_per_start < PROJECTED_POLISH_MIN_FEVALS_FOR_STEP:
+            continue
         result = _run_cutest_qmc_polish(
             anneal_module,
             prob,
@@ -1502,18 +1622,60 @@ def _run_cutest_native_qmc_box_schedule(
             grad_kind,
             seed,
             n_starts,
-            _native_qmc_polish_budget(k_per_epoch, prob.dim, n_starts),
+            max_fevals_per_start,
             top_k=top_k,
+            return_polished_values=True,
         )
         if result is None:
             continue
-        value, work_units = result
+        value, work_units, polished_values, polished_stationary = result
         total_work += int(work_units)
         if best_val is None or value < best_val:
             best_val = value
+        if top_k != 0:
+            if _polish_values_are_terminal(polished_values, polished_stationary):
+                terminal = True
+                skip_full_polish = True
+                break
+            if _polish_values_replicate_terminal(
+                previous_terminal_polished_values,
+                polished_values,
+            ):
+                terminal = True
+                skip_full_polish = True
+                break
+            if _polish_values_have_terminal_shape(polished_values):
+                previous_terminal_polished_values = polished_values
+            else:
+                previous_terminal_polished_values = None
     if best_val is None:
         return None
+    if return_terminal:
+        return best_val, total_work, terminal
     return best_val, total_work
+
+
+def _run_cutest_native_qmc_bounded_screen(
+    anneal_module,
+    prob,
+    grad_fn,
+    grad_kind,
+    seed,
+    n_chains,
+    k_per_epoch,
+):
+    if grad_kind != "native" or not _has_finite_design_box(prob):
+        return None
+    return _run_cutest_qmc_polish(
+        anneal_module,
+        prob,
+        grad_fn,
+        grad_kind,
+        seed,
+        int(prob.dim) * int(n_chains),
+        _covered_bound_polish_budget(k_per_epoch, prob.dim, n_chains),
+        top_k=_bounded_polish_top_k(n_chains),
+    )
 
 
 def _qmc_differential_population_size(dim, n_chains):
@@ -1648,7 +1810,10 @@ def _run_cutest_shifted_qmc_polish(
             result.get("n_evals", 0),
             result.get("n_grads", 0),
         )
-        return float(result["best_val"]), work_units
+        best_val = float(result["best_val"])
+        if not np.isfinite(best_val):
+            return None
+        return best_val, work_units
     if not hasattr(anneal_module, "polish"):
         return None
     starts = _low_discrepancy_starts(
@@ -1693,8 +1858,98 @@ def _run_cutest_shifted_qmc_polish(
     return best_val, total_work
 
 
+def _run_cutest_additive_independence(
+    anneal_module,
+    prob,
+    seed,
+    n_epochs,
+    k_per_epoch,
+):
+    if not hasattr(anneal_module, "additive_independence"):
+        return None
+    if n_epochs < 1 or k_per_epoch < 1 or not _has_finite_design_box(prob):
+        return None
+    design_low, design_high = _design_bounds(prob)
+    max_fevals = 1 + int(n_epochs) * int(k_per_epoch)
+    try:
+        result = anneal_module.additive_independence(
+            prob.fn,
+            design_low,
+            design_high,
+            int(max_fevals),
+            seed=int(seed),
+            n_epochs=int(n_epochs),
+        )
+    except Exception:
+        return None
+    best_val = float(result["best_val"])
+    if not np.isfinite(best_val):
+        return None
+    return best_val, int(result.get("n_evals", 0))
+
+
+def _gle_langevin_screen_budget(k_per_epoch):
+    if k_per_epoch < 1:
+        raise ValueError("k_per_epoch must be positive")
+    return 1 + int(k_per_epoch)
+
+
+def _run_cutest_gle_langevin(
+    anneal_module,
+    prob,
+    grad_fn,
+    grad_kind,
+    seed,
+    n_epochs,
+    k_per_epoch,
+):
+    if not hasattr(anneal_module, "gle_langevin"):
+        return None
+    if grad_kind != "native":
+        return None
+    if n_epochs < 1 or k_per_epoch < 1 or not _has_finite_design_box(prob):
+        return None
+    design_low, design_high = _design_bounds(prob)
+    max_fevals = _gle_langevin_screen_budget(k_per_epoch)
+    kwargs = {
+        "seed": int(seed),
+        "n_epochs": 1,
+    }
+    if hasattr(anneal_module, "estimate_gle_omega0"):
+        try:
+            omega0 = anneal_module.estimate_gle_omega0(
+                prob.fn,
+                grad_fn,
+                design_low,
+                design_high,
+            )
+            if np.isfinite(float(omega0)) and float(omega0) > 0.0:
+                kwargs["omega0"] = float(omega0)
+        except Exception:
+            pass
+    try:
+        result = anneal_module.gle_langevin(
+            prob.fn,
+            grad_fn,
+            design_low,
+            design_high,
+            int(max_fevals),
+            **kwargs,
+        )
+    except Exception:
+        return None
+    best_val = float(result["best_val"])
+    if not np.isfinite(best_val):
+        return None
+    return best_val, int(result.get("n_evals", 0))
+
+
 def _combine_candidate_results(*candidates):
-    valid = [candidate for candidate in candidates if candidate is not None]
+    valid = [
+        candidate
+        for candidate in candidates
+        if candidate is not None and np.isfinite(float(candidate[0]))
+    ]
     if not valid:
         return None
     best_val = min(value for value, _work in valid)
@@ -1724,10 +1979,11 @@ def _auto_portfolio_seed_offsets(seed, n_chains):
 
 
 def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
-    """Run a v0.5 bGSA driver on a CUTEst problem. Reuses demo_bgsa's
-    pilot + driver functions; we monkey-patch OBJ_FN/LOW/HIGH/OBJ_GRAD
-    to point at the CUTEst problem so the existing driver wrappers
-    work without modification."""
+    """Run a bGSA driver on a CUTEst problem.
+
+    The wrapper reuses demo_bgsa's pilot and driver functions by binding
+    OBJ_FN/LOW/HIGH/OBJ_GRAD to the CUTEst problem.
+    """
     here = os.path.dirname(os.path.abspath(__file__))
     if here not in sys.path:
         sys.path.insert(0, here)
@@ -1767,7 +2023,14 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                     seed,
                     int(n_chains),
                     int(k_per_epoch),
+                    include_full_polish=False,
+                    return_terminal=True,
                 )
+                if auto_best_start_polish is not None:
+                    polish_bv, polish_calls, qmc_terminal = auto_best_start_polish
+                    auto_best_start_polish = (polish_bv, polish_calls)
+                    if qmc_terminal and np.isfinite(float(polish_bv)):
+                        return auto_best_start_polish
             if int(prob.dim) <= int(n_chains) and not (
                 core_qmc_available
                 and grad_kind == "native"
@@ -1797,22 +2060,7 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
             elif _has_declared_cutest_bounds(
                 prob
             ) and _bounded_polish_dimension_is_covered(prob.dim, n_chains):
-                if (
-                    grad_kind == "native"
-                    and _native_qmc_dense_dimension_is_covered(prob.dim, n_chains)
-                ):
-                    auto_best_start_polish = _run_cutest_native_qmc_box_schedule(
-                        anneal,
-                        prob,
-                        grad_fn,
-                        grad_kind,
-                        seed,
-                        int(n_chains),
-                        int(k_per_epoch),
-                    )
-                elif grad_kind == "native" and _native_qmc_middle_bound_supported(
-                    prob
-                ):
+                if grad_kind == "native":
                     auto_best_start_polish = _run_cutest_native_qmc_box_schedule(
                         anneal,
                         prob,
@@ -1876,6 +2124,7 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                     seed,
                     int(n_chains),
                     int(k_per_epoch),
+                    include_full_polish=False,
                 )
                 if auto_best_start_polish is None:
                     auto_multistart_polish = _run_cutest_dominant_multistart_polish(
@@ -2097,6 +2346,41 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                 )
                 mix_results.append((mix_seed, mix_bv, mix_calls))
                 outcomes.append((mix_bv, mix_calls))
+            tensor_results = []
+            gle_results = []
+            tensor_gle_covered = _bounded_polish_dimension_is_covered(
+                prob.dim,
+                n_chains,
+            )
+            if tensor_gle_covered:
+                for tensor_seed in primary_mix_seeds:
+                    tensor_result = _run_cutest_additive_independence(
+                        anneal,
+                        prob,
+                        tensor_seed,
+                        n_epochs,
+                        k_per_epoch,
+                    )
+                    if tensor_result is None:
+                        continue
+                    tensor_bv, tensor_calls = tensor_result
+                    tensor_results.append((tensor_seed, tensor_bv, tensor_calls))
+                    outcomes.append((tensor_bv, tensor_calls))
+                for gle_seed in primary_mix_seeds:
+                    gle_result = _run_cutest_gle_langevin(
+                        anneal,
+                        prob,
+                        grad_fn,
+                        grad_kind,
+                        gle_seed,
+                        n_epochs,
+                        k_per_epoch,
+                    )
+                    if gle_result is None:
+                        break
+                    gle_bv, gle_calls = gle_result
+                    gle_results.append((gle_seed, gle_bv, gle_calls))
+                    outcomes.append((gle_bv, gle_calls))
             metad_results = []
             if _metad_cv_supported(prob):
                 metad_bv, metad_calls, _, _, _, _ = d.bgsa_metad(
@@ -2140,6 +2424,43 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                         1 + int(n_epochs) * int(k_per_epoch),
                     )
                     outcomes.append((mix_bv, mix_calls))
+            if _candidate_family_matches_best(tensor_results, initial_best):
+                seen_tensor_seeds = {
+                    tensor_seed
+                    for tensor_seed, _value, _calls in tensor_results
+                }
+                for tensor_seed in _auto_portfolio_seed_offsets(seed, n_chains):
+                    if tensor_seed in seen_tensor_seeds:
+                        continue
+                    tensor_result = _run_cutest_additive_independence(
+                        anneal,
+                        prob,
+                        tensor_seed,
+                        n_epochs,
+                        k_per_epoch,
+                    )
+                    if tensor_result is not None:
+                        outcomes.append(tensor_result)
+            if _candidate_family_matches_best(gle_results, initial_best):
+                seen_gle_seeds = {
+                    gle_seed for gle_seed, _value, _calls in gle_results
+                }
+                for gle_seed in _auto_portfolio_seed_offsets(seed, n_chains):
+                    if gle_seed in seen_gle_seeds:
+                        continue
+                    gle_result = _run_cutest_gle_langevin(
+                        anneal,
+                        prob,
+                        grad_fn,
+                        grad_kind,
+                        gle_seed,
+                        n_epochs,
+                        k_per_epoch,
+                    )
+                    if gle_result is not None:
+                        outcomes.append(gle_result)
+                    else:
+                        break
             if _candidate_family_matches_best(metad_results, initial_best):
                 seen_metad_seeds = {
                     metad_seed for metad_seed, _value, _calls in metad_results
@@ -2160,7 +2481,13 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                         best_pilot_pos=best_pilot_pos,
                     )
                     outcomes.append((metad_bv, metad_calls))
-            return min(value for value, _calls in outcomes), pilot_calls + sum(
+            finite_outcomes = [
+                (float(value), calls)
+                for value, calls in outcomes
+                if np.isfinite(float(value))
+            ]
+            best_outcomes = finite_outcomes if finite_outcomes else outcomes
+            return min(value for value, _calls in best_outcomes), pilot_calls + sum(
                 calls for _value, calls in outcomes
             )
         raise ValueError(f"Unknown bGSA driver: {driver}")
@@ -2468,10 +2795,20 @@ def main():
             # solver error is recorded as a non-improving cell so the sweep
             # never dies on one driver.
             field_budget = 1 + args.n_epochs * args.k_fixed
-            # DIRECT is exponential in dimension and SHGO builds a simplicial
-            # complex, so neither is feasible past low dimension; skip them once
-            # the problem is large enough that they would dominate wall time.
-            _nonscalable = {"scipy_direct", "scipy_shgo"}
+            # DIRECT is exponential in dimension, SHGO builds a simplicial
+            # complex, and basin-hopping / dual annealing / COBYQA run inner
+            # restart or trust-region loops that overrun the work-unit budget by
+            # orders of magnitude at high dimension. Skip them once the problem
+            # is large enough that they would dominate wall time; the scalable,
+            # budget-respecting field (L-BFGS-B, DE, CMA-ES) remains the
+            # high-dimensional comparison.
+            _nonscalable = {
+                "scipy_direct",
+                "scipy_shgo",
+                "scipy_basinhopping",
+                "scipy_dual_annealing",
+                "scipy_cobyqa",
+            }
             for ext_name, ext_fn in SCIPY_DRIVERS.items():
                 if prob.dim > 30 and ext_name in _nonscalable:
                     continue
@@ -2503,7 +2840,7 @@ def main():
                     )
                 )
 
-            # v0.5 bGSA stack on the same CUTEst problem.
+            # bGSA stack on the same CUTEst problem.
             for bgsa_drv in ["bgsa", "bgsa_metad", "bgsa_pt_metad", "bgsa_auto"]:
                 try:
                     t0 = time.perf_counter()

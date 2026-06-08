@@ -30,7 +30,12 @@ from queue import Empty
 
 import numpy as np
 
-from experiments.benchmarks.cutest_runner import cutest_env, load, setup_cutest_env
+from experiments.benchmarks.cutest_runner import (
+    CutestConfig,
+    configured_pycutest,
+    default_cutest_config,
+    load,
+)
 from experiments.scripts.run_cutest_benchmarks import (
     DRIVERS as MANIFEST_DRIVERS,
     SCIPY_DRIVERS,
@@ -114,11 +119,23 @@ def _collect_kind(pycutest, kind: str, dim_cap: int, exclude_names: set[str]) ->
     return selected
 
 
-def list_target_problems(dim_cap: int, exclude_names: Iterable[str] | None = None) -> list[TargetProblem]:
+def cutest_config_from_args(args=None) -> CutestConfig:
+    if args is None:
+        return default_cutest_config()
+    return default_cutest_config(
+        getattr(args, "bench_root", None),
+        cache_dir=getattr(args, "pycutest_cache", None),
+    )
+
+
+def list_target_problems(
+    dim_cap: int,
+    exclude_names: Iterable[str] | None = None,
+    config: CutestConfig | None = None,
+) -> list[TargetProblem]:
     """Enumerate unique unconstrained and bound-constrained CUTEst targets."""
 
-    setup_cutest_env()
-    import pycutest
+    pycutest = configured_pycutest(config)
 
     excluded = set(exclude_names or ())
     by_name: dict[str, TargetProblem] = {}
@@ -154,8 +171,8 @@ def parse_drivers(raw: str | None) -> tuple[str, ...]:
     return drivers
 
 
-def evict_pycutest_cache() -> None:
-    cache_root = Path(cutest_env()["PYCUTEST_CACHE"])
+def evict_pycutest_cache(config: CutestConfig | None = None) -> None:
+    cache_root = (default_cutest_config() if config is None else config.validate()).cache_dir
     cache_root.mkdir(parents=True, exist_ok=True)
     for child in cache_root.iterdir():
         if child.is_dir():
@@ -219,6 +236,37 @@ def append_target_timeout_rows(
     return appended
 
 
+def append_target_error_rows(
+    rows: list[dict],
+    seen: set[tuple[str, str, str]],
+    target: TargetProblem,
+    cells: Iterable[tuple[int, str]],
+    status: str,
+    f0: float,
+) -> int:
+    appended = 0
+    for seed, driver in cells:
+        key = (target.name, driver, str(seed))
+        if key in seen:
+            continue
+        rows.append({
+            "problem": target.name,
+            "kind": target.kind,
+            "dim": target.dim,
+            "driver": driver,
+            "seed": seed,
+            "fevals": 0,
+            "best_val": float("nan"),
+            "wall_time_s": "0.000",
+            "f_x0": f0,
+            "solved": 0,
+            "status": status,
+        })
+        seen.add(key)
+        appended += 1
+    return appended
+
+
 # Pilot work units spent fitting each problem's reduction, charged into the
 # reported fevals of every cell that runs in the reduced space. Keyed by name;
 # read back in the same process that fit it (the forked cell worker).
@@ -274,10 +322,19 @@ def maybe_reduce(prob, args):
 
 
 def load_problem(name: str, args=None):
-    prob = load(name, sif_params=None)
+    prob = load(name, sif_params=None, config=cutest_config_from_args(args))
     if args is not None:
         prob = maybe_reduce(prob, args)
     return prob
+
+
+def load_target_problem(target: TargetProblem, args):
+    """Load a CUTEst target outside the per-driver timer."""
+    seconds = int(getattr(args, "load_timeout", 0) or 0)
+    if seconds > 0:
+        with per_problem_timeout(seconds):
+            return load_problem(target.name, args)
+    return load_problem(target.name, args)
 
 
 def _evict_problem_cache(name: str, args) -> None:
@@ -289,17 +346,14 @@ def _evict_problem_cache(name: str, args) -> None:
     """
     if not getattr(args, "evict_cache", False):
         return
-    import os
-    import shutil
     try:
-        import pycutest
+        pycutest = configured_pycutest(cutest_config_from_args(args))
         pycutest.clear_cache(name)
     except Exception:
         pass
-    cache = os.environ.get("PYCUTEST_CACHE")
-    if cache:
-        for sub in (os.path.join(cache, "pycutest_cache", name), os.path.join(cache, name)):
-            shutil.rmtree(sub, ignore_errors=True)
+    cache = cutest_config_from_args(args).cache_dir
+    for sub in (cache / "pycutest_cache" / name, cache / name):
+        shutil.rmtree(sub, ignore_errors=True)
 
 
 def centre_value(prob) -> float:
@@ -460,13 +514,18 @@ def run_driver_cell(problem_ref, driver: str, seed: int, args) -> tuple[float, i
 
 def run_suite(args) -> list[dict]:
     drivers = parse_drivers(args.drivers)
+    config = cutest_config_from_args(args)
     rows = load_existing_rows(args.out, resume=not args.no_resume)
     seen = resume_keys(rows)
 
     if args.evict_cache:
-        evict_pycutest_cache()
+        evict_pycutest_cache(config)
 
-    targets = list_target_problems(args.dim_cap, exclude_names=args.exclude_problem)
+    targets = list_target_problems(
+        args.dim_cap,
+        exclude_names=args.exclude_problem,
+        config=config,
+    )
     if args.max_problems is not None:
         targets = targets[: args.max_problems]
     targets = shard_targets(targets, args.shard_index, args.shard_count)
@@ -505,6 +564,27 @@ def run_suite(args) -> list[dict]:
             if appended:
                 write_rows(args.out, rows)
             continue
+        try:
+            target_problem = load_target_problem(target, args)
+        except TimeoutError:
+            appended = append_target_timeout_rows(rows, seen, target, cells, target_f0)
+            if appended:
+                write_rows(args.out, rows)
+            _evict_problem_cache(target.name, args)
+            continue
+        except Exception as exc:
+            appended = append_target_error_rows(
+                rows,
+                seen,
+                target,
+                cells,
+                f"err:{type(exc).__name__}",
+                target_f0,
+            )
+            if appended:
+                write_rows(args.out, rows)
+            _evict_problem_cache(target.name, args)
+            continue
 
         for idx, (seed, driver) in enumerate(cells):
             key = (target.name, driver, str(seed))
@@ -512,7 +592,7 @@ def run_suite(args) -> list[dict]:
                 continue
 
             start = time.perf_counter()
-            best_val, fevals, f0, status = run_driver_cell(target.name, driver, seed, args)
+            best_val, fevals, f0, status = run_driver_cell(target_problem, driver, seed, args)
             if np.isfinite(float(f0)):
                 target_f0 = float(f0)
 
@@ -557,6 +637,10 @@ def run_suite(args) -> list[dict]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default="data/cutest_full.csv")
+    parser.add_argument("--bench-root", default=None,
+                        help="Project root containing .bench/ with CUTEst, SIFDecode, and sif.")
+    parser.add_argument("--pycutest-cache", default=None,
+                        help="Explicit PyCUTEst cache directory; defaults to .bench/cache.")
     parser.add_argument("--seeds", type=int, default=3)
     parser.add_argument("--dim-cap", type=int, default=50)
     parser.add_argument("--reduce", action="store_true",
@@ -574,7 +658,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Stream the suite: drop each problem's compiled pycutest "
                              "cache once its cells finish, bounding peak disk to one "
                              "problem (one per shard) instead of the whole catalogue.")
-    parser.add_argument("--load-timeout", type=int, default=30)
+    parser.add_argument(
+        "--load-timeout",
+        type=int,
+        default=0,
+        help="Maximum seconds for CUTEst load/setup; 0 disables this setup bound.",
+    )
     parser.add_argument("--per-problem-timeout", type=int, default=180)
     parser.add_argument("--n-epochs", type=int, default=30)
     parser.add_argument("--k-fixed", type=int, default=200)

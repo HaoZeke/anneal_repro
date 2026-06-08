@@ -14,6 +14,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use eindir_core::py_objective::{PyBounds as EindirPyBounds, PyObjective};
 use eindir_core::{Bounds, Objective};
 
 use crate::history::History;
@@ -228,7 +229,7 @@ struct CallablePyGradient {
     dim: usize,
 }
 
-impl crate::grad::Gradient<f64> for CallablePyGradient {
+impl eindir_core::Gradient<f64> for CallablePyGradient {
     fn grad(&self, x: ArrayView1<f64>) -> Array1<f64> {
         Python::attach(|py| {
             let owned: Vec<f64> = x.iter().copied().collect();
@@ -406,6 +407,8 @@ fn polish(
     out.set_item("best_val", result.best_val)?;
     out.set_item("n_evals", result.n_evals)?;
     out.set_item("n_grads", result.n_grads)?;
+    out.set_item("projected_grad_norm", result.projected_grad_norm)?;
+    out.set_item("projected_stationary", result.projected_stationary)?;
     Ok(out.into())
 }
 
@@ -475,7 +478,77 @@ fn qmc_polish(
     out.set_item("n_grads", result.n_grads)?;
     out.set_item("n_starts", result.n_starts)?;
     out.set_item("n_polished", result.n_polished)?;
+    out.set_item("polished_values", result.polished_values)?;
+    out.set_item(
+        "polished_projected_grad_norms",
+        result.polished_projected_grad_norms,
+    )?;
+    out.set_item("polished_stationary", result.polished_stationary)?;
     Ok(out.into())
+}
+
+fn qmc_polish_result_to_dict(
+    py: Python<'_>,
+    result: crate::QmcPolishResult,
+) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item(
+        "best_pos",
+        PyArray1::from_vec(py, result.best_pos.iter().copied().collect()),
+    )?;
+    out.set_item("best_val", result.best_val)?;
+    out.set_item("n_evals", result.n_evals)?;
+    out.set_item("n_grads", result.n_grads)?;
+    out.set_item("n_starts", result.n_starts)?;
+    out.set_item("n_polished", result.n_polished)?;
+    out.set_item("polished_values", result.polished_values)?;
+    out.set_item(
+        "polished_projected_grad_norms",
+        result.polished_projected_grad_norms,
+    )?;
+    out.set_item("polished_stationary", result.polished_stationary)?;
+    Ok(out.into())
+}
+
+/// Refines QMC starts using an `eindir` native objective/gradient handle.
+#[pyfunction]
+#[pyo3(signature = (objective, n_starts, max_fevals_per_start, seed = 0, step0 = 1.0, grad_tol = 1e-8, top_k = 0))]
+fn qmc_polish_objective(
+    py: Python<'_>,
+    objective: PyRef<'_, PyObjective>,
+    n_starts: usize,
+    max_fevals_per_start: usize,
+    seed: u64,
+    step0: f64,
+    grad_tol: f64,
+    top_k: usize,
+) -> PyResult<Py<PyDict>> {
+    if n_starts < 1 {
+        return Err(PyValueError::new_err("n_starts must be positive"));
+    }
+    if max_fevals_per_start < 1 {
+        return Err(PyValueError::new_err(
+            "max_fevals_per_start must be positive",
+        ));
+    }
+    if step0 <= 0.0 {
+        return Err(PyValueError::new_err("step0 must be positive"));
+    }
+    if grad_tol < 0.0 {
+        return Err(PyValueError::new_err("grad_tol must be non-negative"));
+    }
+
+    let result = crate::qmc_projected_gradient_polish(
+        &*objective,
+        &*objective,
+        n_starts,
+        max_fevals_per_start,
+        seed,
+        step0,
+        grad_tol,
+        top_k,
+    );
+    qmc_polish_result_to_dict(py, result)
 }
 
 /// Refines shifted QMC starts with bounded projected-gradient polish.
@@ -549,6 +622,12 @@ fn shifted_qmc_polish(
     out.set_item("n_grads", result.n_grads)?;
     out.set_item("n_starts", result.n_starts)?;
     out.set_item("n_polished", result.n_polished)?;
+    out.set_item("polished_values", result.polished_values)?;
+    out.set_item(
+        "polished_projected_grad_norms",
+        result.polished_projected_grad_norms,
+    )?;
+    out.set_item("polished_stationary", result.polished_stationary)?;
     Ok(out.into())
 }
 
@@ -613,12 +692,37 @@ fn additive_independence(
     Ok(out.into())
 }
 
+/// Estimate the characteristic frequency used to scale the GLE drift.
+#[pyfunction]
+fn estimate_gle_omega0(
+    obj_fn: Py<PyAny>,
+    grad_fn: Py<PyAny>,
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+) -> PyResult<f64> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    if low_vec.len() != high_vec.len() {
+        return Err(PyValueError::new_err(
+            "low and high must have the same length",
+        ));
+    }
+    let dim = low_vec.len();
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
+    let obj = CallableObjective {
+        fn_: obj_fn,
+        bounds,
+    };
+    let grad = CallablePyGradient { fn_: grad_fn, dim };
+    Ok(crate::methods::estimate_gle_omega0(&obj, &grad))
+}
+
 /// GLE-thermostatted Langevin annealing: gradient-driven BAB dynamics with a
 /// colored-noise (generalized Langevin) thermostat that flattens the sampling
 /// efficiency across the curvature band. Returns `{best_pos, best_val, n_evals}`.
 #[pyfunction]
 #[pyo3(signature = (obj_fn, grad_fn, low, high, max_fevals, seed=0,
-                    omega0=0.2, dt=0.2, n_epochs=40))]
+                    omega0=None, dt=0.2, n_epochs=40))]
 #[allow(clippy::too_many_arguments)]
 fn gle_langevin(
     py: Python<'_>,
@@ -628,7 +732,7 @@ fn gle_langevin(
     high: PyReadonlyArray1<'_, f64>,
     max_fevals: usize,
     seed: u64,
-    omega0: f64,
+    omega0: Option<f64>,
     dt: f64,
     n_epochs: usize,
 ) -> PyResult<Py<PyDict>> {
@@ -642,7 +746,7 @@ fn gle_langevin(
     if max_fevals < 1 {
         return Err(PyValueError::new_err("max_fevals must be positive"));
     }
-    if omega0 <= 0.0 {
+    if omega0.is_some_and(|omega| omega <= 0.0) {
         return Err(PyValueError::new_err("omega0 must be positive"));
     }
     let dim = low_vec.len();
@@ -652,9 +756,11 @@ fn gle_langevin(
         bounds,
     };
     let grad = CallablePyGradient { fn_: grad_fn, dim };
-    let result = crate::methods::gle_langevin_sa(
-        &obj, &grad, seed, max_fevals, omega0, dt, n_epochs,
-    );
+    let result = if let Some(omega0) = omega0 {
+        crate::methods::gle_langevin_sa(&obj, &grad, seed, max_fevals, omega0, dt, n_epochs)
+    } else {
+        crate::methods::gle_langevin_adaptive_sa(&obj, &grad, seed, max_fevals, dt, n_epochs)
+    };
     let out = PyDict::new(py);
     out.set_item(
         "best_pos",
@@ -662,6 +768,8 @@ fn gle_langevin(
     )?;
     out.set_item("best_val", result.best_val)?;
     out.set_item("n_evals", result.n_evals)?;
+    out.set_item("omega0", result.omega0)?;
+    out.set_item("dt", result.dt)?;
     Ok(out.into())
 }
 
@@ -848,20 +956,24 @@ fn run_qmc(
 /// pyo3 module initialiser. Exposed to Python as `anneal._core`.
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    m.add("__version__", crate::version::ANNEAL_VERSION)?;
     m.add_class::<PyBoltzmann>()?;
     m.add_class::<PyFast>()?;
     m.add_class::<PyGsa>()?;
     m.add_class::<PyEpochLine>()?;
     m.add_class::<PyHistory>()?;
+    m.add_class::<EindirPyBounds>()?;
+    m.add_class::<PyObjective>()?;
     m.add_function(wrap_pyfunction!(low_discrepancy_points, m)?)?;
     m.add_function(wrap_pyfunction!(pilot_draws_qmc, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(run_hmc, m)?)?;
     m.add_function(wrap_pyfunction!(polish, m)?)?;
     m.add_function(wrap_pyfunction!(qmc_polish, m)?)?;
+    m.add_function(wrap_pyfunction!(qmc_polish_objective, m)?)?;
     m.add_function(wrap_pyfunction!(shifted_qmc_polish, m)?)?;
     m.add_function(wrap_pyfunction!(additive_independence, m)?)?;
+    m.add_function(wrap_pyfunction!(estimate_gle_omega0, m)?)?;
     m.add_function(wrap_pyfunction!(gle_langevin, m)?)?;
     m.add_function(wrap_pyfunction!(run_qmc, m)?)?;
     Ok(())
