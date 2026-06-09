@@ -40,6 +40,12 @@ QMC_DIFFERENTIAL_MUTATION_WEIGHT = 0.5
 QMC_DIFFERENTIAL_CROSSOVER_RATE = 0.9
 # A moving projected-gradient step needs the start value and one trial value.
 PROJECTED_POLISH_MIN_FEVALS_FOR_STEP = 2
+CUTEST_NATIVE_BOUNDS_SLACK = 1e-9
+BAYESIAN_GLE_POLISH_BUDGET_DIVISOR = 2
+BAYESIAN_GLE_SCOUT_MAX_DIM = 4
+BAYESIAN_GLE_SCOUT_BUDGET_DIVISOR = 4
+BAYESIAN_GLE_SCOUT_DEFAULT_POPULATION = 30
+BAYESIAN_GLE_QMC_POLISH_WORK_PER_START_DIVISOR = 2
 
 
 def _low_discrepancy_starts(
@@ -902,6 +908,35 @@ def bayesian_mixing_sa(prob, seed, max_fevals, return_diagnostics=False):
     return best_val, n_calls
 
 
+def portfolio_sa(prob, seed, max_fevals):
+    """Native Thompson-portfolio driver under the shared work-unit budget.
+
+    Native gradients are charged at one work unit each inside the Rust
+    budget ledger, matching the suite convention. Problems without a
+    native gradient run the values-only arm set; finite-difference
+    gradients at ``dim + 1`` units per call are not worth the spend
+    inside the shared budget.
+    """
+    if max_fevals < 1:
+        raise ValueError("max_fevals must be positive")
+    import anneal
+
+    grad_fn, grad_kind = _cutest_gradient(prob)
+    if grad_kind != "native":
+        grad_fn = None
+    design_low, design_high = _design_bounds(prob)
+    out = anneal.global_optimize(
+        prob.fn,
+        design_low,
+        design_high,
+        budget=int(max_fevals),
+        seed=int(seed),
+        grad_fn=grad_fn,
+    )
+    work_units = int(out.get("n_evals", 0)) + int(out.get("n_grads", 0))
+    return float(out.get("best_val", float("inf"))), work_units
+
+
 DRIVERS = [
     "classical",
     "mcmc_sa",
@@ -910,8 +945,10 @@ DRIVERS = [
     "mcmc_sa_sparse_budgeted",
     "pt_sa_budgeted",
     "bayesian_mixing_sa",
+    "portfolio",
     "additive_indep",
     "gle_langevin",
+    "bayesian_adaptive_gle",
     "scipy_lbfgsb",
     "scipy_de",
     "scipy_dual_annealing",
@@ -985,6 +1022,16 @@ def _bgsa_pilot_budget(n_epochs, k_per_epoch, n_chains):
         "n_rw_pilot": max(4, min(6, int(n_chains))),
         "rw_steps": pilot_steps,
         "n_scout": 4,
+    }
+
+
+def _bayesian_adaptive_gle_pilot_budget():
+    return {
+        "n_pilot": 1,
+        "pilot_steps": 1,
+        "n_rw_pilot": 0,
+        "rw_steps": 1,
+        "n_scout": 0,
     }
 
 
@@ -1368,7 +1415,11 @@ def _run_cutest_qmc_polish(
     result = None
     if grad_kind == "native" and has_objective_api:
         try:
-            bounds = anneal_module.Bounds(design_low, design_high, 1e-9)
+            bounds = anneal_module.Bounds(
+                design_low,
+                design_high,
+                CUTEST_NATIVE_BOUNDS_SLACK,
+            )
             objective = anneal_module.PyObjective(prob.fn, bounds, grad_fn=grad_fn)
             result = anneal_module.qmc_polish_objective(
                 objective,
@@ -1894,6 +1945,27 @@ def _gle_langevin_screen_budget(k_per_epoch):
     return 1 + int(k_per_epoch)
 
 
+def _gle_core_budget(work_budget):
+    if work_budget < 1:
+        return 0
+    return max(1, int(work_budget) // 2)
+
+
+def _gle_preconditioner_probe_count(dim, gle_fevals):
+    full_sweep_grads = 2 * max(0, int(dim))
+    available = max(0, int(gle_fevals))
+    if full_sweep_grads > 0 and full_sweep_grads <= available - full_sweep_grads:
+        return int(dim)
+    return None
+
+
+def _gle_cutest_work_units(result):
+    gradient_units = max(0, int(result.get("n_evals", 0)))
+    preconditioner_grads = max(0, int(result.get("n_preconditioner_grads", 0)))
+    dynamics_grads = max(0, gradient_units - preconditioner_grads)
+    return int(gradient_units + dynamics_grads)
+
+
 def _run_cutest_gle_langevin(
     anneal_module,
     prob,
@@ -1903,7 +1975,22 @@ def _run_cutest_gle_langevin(
     n_epochs,
     k_per_epoch,
 ):
-    if not hasattr(anneal_module, "gle_langevin"):
+    has_native_preconditioned = all(
+        hasattr(anneal_module, name)
+        for name in ("Bounds", "PyObjective", "gle_langevin_preconditioned_objective")
+    )
+    has_native_scalar = all(
+        hasattr(anneal_module, name)
+        for name in ("Bounds", "PyObjective", "gle_langevin_objective")
+    )
+    has_callable_preconditioned = hasattr(anneal_module, "gle_langevin_preconditioned")
+    has_callable_scalar = hasattr(anneal_module, "gle_langevin")
+    if not (
+        has_native_preconditioned
+        or has_native_scalar
+        or has_callable_preconditioned
+        or has_callable_scalar
+    ):
         return None
     if grad_kind != "native":
         return None
@@ -1911,11 +1998,25 @@ def _run_cutest_gle_langevin(
         return None
     design_low, design_high = _design_bounds(prob)
     max_fevals = _gle_langevin_screen_budget(k_per_epoch)
+    gle_fevals = _gle_core_budget(max_fevals)
+    if gle_fevals < 1:
+        return None
     kwargs = {
         "seed": int(seed),
         "n_epochs": 1,
+        "x0": 0.5 * (design_low + design_high),
     }
-    if hasattr(anneal_module, "estimate_gle_omega0"):
+    preconditioned_kwargs = {
+        **kwargs,
+        "preconditioner_probes": _gle_preconditioner_probe_count(
+            prob.dim,
+            gle_fevals,
+        ),
+    }
+    if not has_native_preconditioned and not has_callable_preconditioned and hasattr(
+        anneal_module,
+        "estimate_gle_omega0",
+    ):
         try:
             omega0 = anneal_module.estimate_gle_omega0(
                 prob.fn,
@@ -1928,20 +2029,534 @@ def _run_cutest_gle_langevin(
         except Exception:
             pass
     try:
-        result = anneal_module.gle_langevin(
-            prob.fn,
-            grad_fn,
-            design_low,
-            design_high,
-            int(max_fevals),
-            **kwargs,
-        )
+        if has_native_preconditioned or has_native_scalar:
+            bounds = anneal_module.Bounds(
+                design_low,
+                design_high,
+                CUTEST_NATIVE_BOUNDS_SLACK,
+            )
+            objective = anneal_module.PyObjective(prob.fn, bounds, grad_fn=grad_fn)
+            if has_native_preconditioned:
+                result = anneal_module.gle_langevin_preconditioned_objective(
+                    objective,
+                    int(gle_fevals),
+                    **preconditioned_kwargs,
+                )
+            else:
+                result = anneal_module.gle_langevin_objective(
+                    objective,
+                    int(gle_fevals),
+                    **kwargs,
+                )
+        else:
+            gle_langevin = (
+                anneal_module.gle_langevin_preconditioned
+                if has_callable_preconditioned
+                else anneal_module.gle_langevin
+            )
+            result = gle_langevin(
+                prob.fn,
+                grad_fn,
+                design_low,
+                design_high,
+                int(gle_fevals),
+                **(preconditioned_kwargs if has_callable_preconditioned else kwargs),
+            )
     except Exception:
         return None
     best_val = float(result["best_val"])
     if not np.isfinite(best_val):
         return None
-    return best_val, int(result.get("n_evals", 0))
+    return best_val, _gle_cutest_work_units(result)
+
+
+def _bayesian_gle_dt(e_map):
+    try:
+        dt = float(e_map)
+    except (TypeError, ValueError):
+        dt = 0.2
+    if not np.isfinite(dt) or dt <= 0.0:
+        dt = 0.2
+    return float(np.clip(dt, 1e-4, 0.2))
+
+
+def _bayesian_gle_local_box(prob, t_map, sigma_map, best_pilot_pos, t_hot):
+    design_low, design_high = _design_bounds(prob)
+    width = design_high - design_low
+    dim = int(design_low.size)
+    midpoint = 0.5 * (design_low + design_high)
+    try:
+        center = np.asarray(best_pilot_pos, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        center = midpoint
+    if center.shape != design_low.shape or not np.all(np.isfinite(center)):
+        center = midpoint
+    center = np.clip(center, design_low, design_high)
+
+    try:
+        sigma = abs(float(sigma_map))
+    except (TypeError, ValueError):
+        sigma = _auto_sigma(prob)
+    if not np.isfinite(sigma) or sigma <= 0.0:
+        sigma = _auto_sigma(prob)
+
+    try:
+        cold = float(t_map)
+    except (TypeError, ValueError):
+        cold = 1.0
+    try:
+        hot = float(t_hot)
+    except (TypeError, ValueError):
+        hot = cold
+    cold = cold if np.isfinite(cold) and cold > 0.0 else 1.0
+    hot = hot if np.isfinite(hot) and hot > 0.0 else cold
+    temp_ratio = np.sqrt(max(hot, cold) / cold)
+
+    scalar_radius = sigma * temp_ratio * np.sqrt(max(dim, 1))
+    if not np.isfinite(scalar_radius) or scalar_radius <= 0.0:
+        scalar_radius = _auto_sigma(prob) * np.sqrt(max(dim, 1))
+    min_radius = 0.02 * width
+    max_radius = 0.5 * width
+    radius = np.clip(
+        np.full(dim, scalar_radius, dtype=np.float64),
+        min_radius,
+        max_radius,
+    )
+    low = np.maximum(design_low, center - radius)
+    high = np.minimum(design_high, center + radius)
+    bad = ~(np.isfinite(low) & np.isfinite(high) & (high > low))
+    if np.any(bad):
+        low = low.copy()
+        high = high.copy()
+        low[bad] = design_low[bad]
+        high[bad] = design_high[bad]
+    return low, high
+
+
+def _bayesian_gle_anchor(prob, best_pilot_pos):
+    design_low, design_high = _design_bounds(prob)
+    midpoint = 0.5 * (design_low + design_high)
+    candidates = []
+    try:
+        pilot_pos = np.asarray(best_pilot_pos, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        pilot_pos = None
+    if (
+        pilot_pos is not None
+        and pilot_pos.shape == midpoint.shape
+        and np.all(np.isfinite(pilot_pos))
+    ):
+        candidates.append(np.clip(pilot_pos, design_low, design_high))
+    candidates.append(midpoint)
+
+    unique = []
+    for candidate in candidates:
+        if any(np.array_equal(candidate, seen) for seen in unique):
+            continue
+        unique.append(candidate)
+
+    calls = 0
+    best_pos = unique[0]
+    best_val = float("inf")
+    for candidate in unique:
+        calls += 1
+        try:
+            value = float(prob.fn(candidate))
+        except Exception:
+            continue
+        if np.isfinite(value) and value < best_val:
+            best_val = value
+            best_pos = candidate
+    return best_pos, best_val, calls
+
+
+def _run_bayesian_gle_low_dimensional_scout(
+    anneal_module,
+    prob,
+    seed,
+    max_evals,
+):
+    dim = int(getattr(prob, "dim", np.asarray(prob.low).size))
+    if dim < 1 or dim > BAYESIAN_GLE_SCOUT_MAX_DIM or int(max_evals) < 4:
+        return None
+    if not _has_finite_design_box(prob):
+        return None
+    has_native_api = all(
+        hasattr(anneal_module, name)
+        for name in ("Bounds", "PyObjective", "qmc_best1bin_scout_objective")
+    )
+    has_callable_api = hasattr(anneal_module, "qmc_best1bin_scout")
+    if not (has_native_api or has_callable_api):
+        return None
+    design_low, design_high = _design_bounds(prob)
+    population_size = max(
+        4,
+        min(
+            BAYESIAN_GLE_SCOUT_DEFAULT_POPULATION,
+            int(max_evals),
+        ),
+    )
+    try:
+        if has_native_api:
+            bounds = anneal_module.Bounds(
+                design_low,
+                design_high,
+                CUTEST_NATIVE_BOUNDS_SLACK,
+            )
+            objective = anneal_module.PyObjective(prob.fn, bounds)
+            result = anneal_module.qmc_best1bin_scout_objective(
+                objective,
+                int(max_evals),
+                seed=int(seed),
+                population_size=int(population_size),
+            )
+        else:
+            result = anneal_module.qmc_best1bin_scout(
+                prob.fn,
+                design_low,
+                design_high,
+                int(max_evals),
+                seed=int(seed),
+                population_size=int(population_size),
+            )
+    except Exception:
+        return None
+    best_val = float(result.get("best_val", float("nan")))
+    if not np.isfinite(best_val):
+        return None
+    try:
+        best_pos = np.asarray(result.get("best_pos"), dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        best_pos = None
+    if (
+        best_pos is None
+        or best_pos.shape != design_low.shape
+        or not np.all(np.isfinite(best_pos))
+    ):
+        best_pos = None
+    return best_val, int(result.get("n_evals", 0)), best_pos
+
+
+def _bayesian_gle_scout_followup_budget(
+    scout_budget,
+    gle_fevals,
+    available_work,
+):
+    if available_work < 4:
+        return 0
+    return max(4, min(int(available_work), max(int(scout_budget), int(gle_fevals))))
+
+
+def _run_bayesian_gle_qmc_polish_arm(
+    anneal_module,
+    prob,
+    grad_fn,
+    grad_kind,
+    seed,
+    available_work,
+    n_chains,
+):
+    dim = int(getattr(prob, "dim", np.asarray(prob.low).size))
+    if dim < 1 or int(available_work) < 1:
+        return None
+    has_qmc_polish = hasattr(anneal_module, "qmc_polish") or all(
+        hasattr(anneal_module, name)
+        for name in ("Bounds", "PyObjective", "qmc_polish_objective")
+    )
+    if not has_qmc_polish:
+        return None
+    n_chains = max(1, int(n_chains))
+    top_k = _bounded_polish_top_k(n_chains)
+    start_ceiling = _native_qmc_polish_start_count(dim, n_chains)
+    work_scaled_starts = max(
+        n_chains,
+        int(available_work)
+        // max(
+            1,
+            BAYESIAN_GLE_QMC_POLISH_WORK_PER_START_DIVISOR * dim
+            + BAYESIAN_GLE_QMC_POLISH_WORK_PER_START_DIVISOR,
+        ),
+    )
+    n_starts = max(1, min(start_ceiling, work_scaled_starts))
+    top_k = min(top_k, n_starts)
+    screening_work = int(n_starts)
+    if int(available_work) <= screening_work:
+        return None
+    polish_count = _qmc_polish_count(n_starts, top_k)
+    per_step_work = _polish_work_units(dim, grad_kind, 1, 1)
+    max_fevals_per_start = max(
+        1,
+        (int(available_work) - screening_work)
+        // max(1, per_step_work * polish_count),
+    )
+    return _run_cutest_qmc_polish(
+        anneal_module,
+        prob,
+        grad_fn,
+        grad_kind,
+        int(seed),
+        int(n_starts),
+        int(max_fevals_per_start),
+        top_k=int(top_k),
+    )
+
+
+def _run_cutest_bayesian_adaptive_gle(
+    anneal_module,
+    prob,
+    grad_fn,
+    grad_kind,
+    seed,
+    max_fevals,
+    n_epochs,
+    t_map,
+    e_map,
+    sigma_map,
+    best_pilot_pos,
+    t_hot,
+    n_chains=1,
+):
+    has_native_preconditioned = all(
+        hasattr(anneal_module, name)
+        for name in ("Bounds", "PyObjective", "gle_langevin_preconditioned_objective")
+    )
+    has_native_scalar = all(
+        hasattr(anneal_module, name)
+        for name in ("Bounds", "PyObjective", "gle_langevin_objective")
+    )
+    has_callable_preconditioned = hasattr(anneal_module, "gle_langevin_preconditioned")
+    has_callable_scalar = hasattr(anneal_module, "gle_langevin")
+    if not (
+        has_native_preconditioned
+        or has_native_scalar
+        or has_callable_preconditioned
+        or has_callable_scalar
+    ):
+        return None
+    if grad_kind != "native":
+        return None
+    if n_epochs < 1 or max_fevals < 1 or not _has_finite_design_box(prob):
+        return None
+    anchor_pos, anchor_val, anchor_calls = _bayesian_gle_anchor(prob, best_pilot_pos)
+    remaining_fevals = int(max_fevals) - int(anchor_calls)
+    if remaining_fevals < 1:
+        if np.isfinite(anchor_val):
+            return anchor_val, int(anchor_calls)
+        return None
+    scout_budget = 0
+    scout_result = None
+    if int(prob.dim) <= BAYESIAN_GLE_SCOUT_MAX_DIM and remaining_fevals >= 8:
+        scout_budget = max(
+            4,
+            int(remaining_fevals) // BAYESIAN_GLE_SCOUT_BUDGET_DIVISOR,
+        )
+        scout_result = _run_bayesian_gle_low_dimensional_scout(
+            anneal_module,
+            prob,
+            int(seed) + 1,
+            int(scout_budget),
+        )
+        if scout_result is None:
+            scout_budget = 0
+    polish_budget = 0
+    gle_fevals = max(1, int(remaining_fevals) - int(scout_budget))
+    if hasattr(anneal_module, "polish") and remaining_fevals >= 4:
+        polish_budget = max(
+            1,
+            (int(remaining_fevals) - int(scout_budget))
+            // BAYESIAN_GLE_POLISH_BUDGET_DIVISOR,
+        )
+        gle_work_budget = max(
+            1,
+            int(remaining_fevals) - int(scout_budget) - int(polish_budget),
+        )
+    else:
+        gle_work_budget = int(gle_fevals)
+    gle_fevals = _gle_core_budget(gle_work_budget)
+    if gle_fevals < 1:
+        candidates = []
+        if np.isfinite(anchor_val):
+            candidates.append((float(anchor_val), int(anchor_calls)))
+        if scout_result is not None:
+            scout_val, scout_work, _scout_pos = scout_result
+            candidates.append((float(scout_val), int(anchor_calls) + int(scout_work)))
+        if candidates:
+            return min(candidates, key=lambda item: item[0])
+        return None
+    local_low, local_high = _bayesian_gle_local_box(
+        prob,
+        t_map,
+        sigma_map,
+        anchor_pos,
+        t_hot,
+    )
+    kwargs = {
+        "seed": int(seed),
+        "omega0": None,
+        "dt": _bayesian_gle_dt(e_map),
+        "n_epochs": max(1, min(int(n_epochs), int(max_fevals))),
+        "x0": np.clip(anchor_pos, local_low, local_high),
+    }
+    preconditioned_kwargs = {
+        **kwargs,
+        "preconditioner_probes": _gle_preconditioner_probe_count(
+            prob.dim,
+            gle_fevals,
+        ),
+    }
+    try:
+        result = None
+        if has_native_preconditioned or has_native_scalar:
+            bounds = anneal_module.Bounds(
+                local_low,
+                local_high,
+                CUTEST_NATIVE_BOUNDS_SLACK,
+            )
+            objective = anneal_module.PyObjective(prob.fn, bounds, grad_fn=grad_fn)
+            if has_native_preconditioned:
+                result = anneal_module.gle_langevin_preconditioned_objective(
+                    objective,
+                    int(gle_fevals),
+                    **preconditioned_kwargs,
+                )
+            else:
+                result = anneal_module.gle_langevin_objective(
+                    objective,
+                    int(gle_fevals),
+                    **kwargs,
+                )
+        if result is None:
+            gle_langevin = (
+                anneal_module.gle_langevin_preconditioned
+                if has_callable_preconditioned
+                else anneal_module.gle_langevin
+            )
+            result = gle_langevin(
+                prob.fn,
+                grad_fn,
+                local_low,
+                local_high,
+                int(gle_fevals),
+                **(preconditioned_kwargs if has_callable_preconditioned else kwargs),
+            )
+    except Exception:
+        candidates = []
+        if np.isfinite(anchor_val):
+            candidates.append((float(anchor_val), int(anchor_calls)))
+        if scout_result is not None:
+            scout_val, scout_work, _scout_pos = scout_result
+            candidates.append((float(scout_val), int(anchor_calls) + int(scout_work)))
+        if candidates:
+            return min(candidates, key=lambda item: item[0])
+        return None
+    best_val = float(result["best_val"])
+    if not np.isfinite(best_val):
+        candidates = []
+        if np.isfinite(anchor_val):
+            candidates.append((float(anchor_val), int(anchor_calls)))
+        if scout_result is not None:
+            scout_val, scout_work, _scout_pos = scout_result
+            candidates.append((float(scout_val), int(anchor_calls) + int(scout_work)))
+        if candidates:
+            return min(candidates, key=lambda item: item[0])
+        return None
+    work_units = int(anchor_calls)
+    best_pos = None
+    if scout_result is not None:
+        scout_val, scout_work, scout_pos = scout_result
+        work_units += int(scout_work)
+        if np.isfinite(scout_val) and scout_val < best_val:
+            best_val = float(scout_val)
+            best_pos = scout_pos
+    work_units += _gle_cutest_work_units(result)
+    if best_pos is None:
+        try:
+            best_pos = np.asarray(
+                result.get("best_pos", anchor_pos),
+                dtype=np.float64,
+            ).reshape(-1)
+        except (TypeError, ValueError):
+            best_pos = anchor_pos
+    if np.isfinite(anchor_val):
+        if anchor_val < best_val:
+            best_val = float(anchor_val)
+            best_pos = anchor_pos
+    if scout_result is not None:
+        scout_val, _scout_work, _scout_pos = scout_result
+        available_work = int(max_fevals) - int(work_units)
+        followup_budget = _bayesian_gle_scout_followup_budget(
+            scout_budget,
+            gle_fevals,
+            available_work,
+        )
+        if (
+            followup_budget > 0
+            and np.isfinite(scout_val)
+            and scout_val <= best_val
+        ):
+            followup_scout = _run_bayesian_gle_low_dimensional_scout(
+                anneal_module,
+                prob,
+                int(seed) + 2,
+                int(followup_budget),
+            )
+            if followup_scout is not None:
+                scout_val, scout_work, scout_pos = followup_scout
+                work_units += int(scout_work)
+                if np.isfinite(scout_val) and scout_val < best_val:
+                    best_val = float(scout_val)
+                    best_pos = scout_pos
+    available_work = int(max_fevals) - int(work_units)
+    qmc_polish_result = _run_bayesian_gle_qmc_polish_arm(
+        anneal_module,
+        prob,
+        grad_fn,
+        grad_kind,
+        int(seed) + 3,
+        int(available_work),
+        int(n_chains),
+    )
+    if qmc_polish_result is not None:
+        qmc_polish_val, qmc_polish_work = qmc_polish_result
+        if int(qmc_polish_work) <= available_work:
+            work_units += int(qmc_polish_work)
+            if np.isfinite(qmc_polish_val) and qmc_polish_val < best_val:
+                best_val = float(qmc_polish_val)
+    if polish_budget > 0:
+        available_work = int(max_fevals) - int(work_units)
+        if available_work >= 2:
+            polish_start = best_pos if best_pos is not None else anchor_pos
+            if polish_start.shape == anchor_pos.shape and np.all(
+                np.isfinite(polish_start)
+            ):
+                design_low, design_high = _design_bounds(prob)
+                polish_eval_cap = max(
+                    1,
+                    min(int(polish_budget), int(available_work) // 2),
+                )
+                try:
+                    polish_result = anneal_module.polish(
+                        prob.fn,
+                        grad_fn,
+                        design_low,
+                        design_high,
+                        np.clip(polish_start, design_low, design_high),
+                        max_fevals=int(polish_eval_cap),
+                    )
+                except Exception:
+                    polish_result = None
+                if polish_result is not None:
+                    polish_val = float(polish_result["best_val"])
+                    polish_work = _polish_work_units(
+                        int(anchor_pos.size),
+                        grad_kind,
+                        polish_result.get("n_evals", 0),
+                        polish_result.get("n_grads", 0),
+                    )
+                    work_units += int(polish_work)
+                    if np.isfinite(polish_val):
+                        best_val = min(best_val, polish_val)
+    return best_val, int(work_units)
 
 
 def _combine_candidate_results(*candidates):
@@ -2176,7 +2791,11 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
                     _combine_candidate_results(*qmc_extras) or auto_best_start_polish
                 )
         # Run the pilot.
-        pilot_budget = _bgsa_pilot_budget(n_epochs, k_per_epoch, n_chains)
+        pilot_budget = (
+            _bayesian_adaptive_gle_pilot_budget()
+            if driver == "bayesian_adaptive_gle"
+            else _bgsa_pilot_budget(n_epochs, k_per_epoch, n_chains)
+        )
         out = d.run_pilot(
             seed,
             pilot_budget["n_pilot"],
@@ -2198,6 +2817,30 @@ def _bgsa_run(prob, seed, n_epochs, k_per_epoch, n_chains, driver):
             t_rw_map,
             features,
         ) = out
+        if driver == "bayesian_adaptive_gle":
+            import anneal
+
+            total_budget = 1 + int(n_epochs) * int(k_per_epoch)
+            gle_budget = max(1, total_budget - int(pilot_calls))
+            gle_result = _run_cutest_bayesian_adaptive_gle(
+                anneal,
+                prob,
+                grad_fn,
+                grad_kind,
+                seed,
+                gle_budget,
+                n_epochs,
+                t_map,
+                e_map,
+                sigma_map,
+                best_pilot_pos,
+                t_hot,
+                n_chains=n_chains,
+            )
+            if gle_result is None:
+                return float("nan"), int(pilot_calls)
+            best_val, gle_calls = gle_result
+            return best_val, int(pilot_calls) + int(gle_calls)
         if driver == "bgsa":
             import anneal
 

@@ -20,15 +20,15 @@ import os
 import sys
 
 import numpy as np
-from scipy.optimize import basinhopping, differential_evolution, minimize
+from scipy.optimize import basinhopping, differential_evolution, dual_annealing, minimize
 
-from experiments.anneal_sota import qmc_annealed_hybrid
+from experiments.anneal_sota import (
+    DEFAULT_HYBRID_K_POLISH,
+    DEFAULT_HYBRID_N_POLISH,
+    qmc_annealed_hybrid,
+)
 from experiments.benchmarks.cutest_runner import configured_pycutest, default_cutest_config, load
 from experiments.scripts.run_cutest_full_suite import list_target_problems
-
-
-DEFAULT_HYBRID_N_POLISH = 6
-DEFAULT_HYBRID_K_POLISH = 8
 
 
 class _Budget(Exception):
@@ -75,9 +75,26 @@ def _auto_sigma(low, high, dim):
     return float(np.clip(0.25 * diag / dim, 1e-6, diag / np.sqrt(dim)))
 
 
-def classical(counter, low, high, dim, grad, rng):
+def _comparison_box(prob):
+    low = np.asarray(getattr(prob, "design_low", prob.low), dtype=np.float64)
+    high = np.asarray(getattr(prob, "design_high", prob.high), dtype=np.float64)
+    anchor = getattr(prob, "x0", None)
+    if anchor is None:
+        anchor = 0.5 * (low + high)
+    anchor = np.asarray(anchor, dtype=np.float64).reshape(-1)
+    if anchor.shape != low.shape:
+        anchor = 0.5 * (low + high)
+    return low, high, np.clip(anchor, low, high)
+
+
+def classical(counter, low, high, dim, grad, rng, anchor=None):
     sigma = _auto_sigma(low, high, dim)
-    x = rng.uniform(low, high); fx = counter(x); epoch = 0
+    x = (
+        np.asarray(anchor, dtype=np.float64).copy()
+        if anchor is not None
+        else rng.uniform(low, high)
+    )
+    fx = counter(x); epoch = 0
     try:
         while True:
             temp = 5.0 * np.log(2.0) / np.log(epoch + 2.0)
@@ -101,6 +118,8 @@ def hybrid_de(
     rng,
     n_polish=DEFAULT_HYBRID_N_POLISH,
     k_polish=DEFAULT_HYBRID_K_POLISH,
+    config=None,
+    anchor=None,
 ):
     """Anneal benchmark entry backed by ``qmc_annealed_hybrid``."""
     return qmc_annealed_hybrid(
@@ -112,11 +131,18 @@ def hybrid_de(
         rng,
         n_polish=n_polish,
         k_polish=k_polish,
+        config=config,
+        anchor=anchor,
     )
 
 
-def sci_basinhopping(counter, low, high, dim, grad, rng):
-    bounds = list(zip(low, high)); x0 = rng.uniform(low, high)
+def sci_basinhopping(counter, low, high, dim, grad, rng, anchor=None):
+    bounds = list(zip(low, high))
+    x0 = (
+        np.asarray(anchor, dtype=np.float64).copy()
+        if anchor is not None
+        else rng.uniform(low, high)
+    )
     jac = _counted_jac(counter, grad)
     mk = {"method": "L-BFGS-B", "bounds": bounds}
     if jac is not None:
@@ -129,7 +155,49 @@ def sci_basinhopping(counter, low, high, dim, grad, rng):
     return counter.best
 
 
-def sci_de(counter, low, high, dim, grad, rng):
+def portfolio(counter, low, high, dim, grad, rng, anchor=None):
+    """Native Thompson-allocated portfolio over anneal building blocks."""
+    del anchor
+    import anneal
+
+    remaining = counter.budget - counter.n
+    if remaining <= 0:
+        return counter.best
+    jac = counter.counted_grad(grad) if grad is not None else None
+    try:
+        out = anneal.global_optimize(
+            counter,
+            low,
+            high,
+            budget=remaining,
+            seed=int(rng.integers(1 << 31)),
+            grad_fn=jac,
+        )
+        best = float(out.get("best_val", float("inf")))
+        if math.isfinite(best) and best < counter.best:
+            counter.best = best
+    except _Budget:
+        pass
+    return counter.best
+
+
+def sci_dual_annealing(counter, low, high, dim, grad, rng, anchor=None):
+    bounds = list(zip(low, high))
+    x0 = (
+        np.asarray(anchor, dtype=np.float64).copy()
+        if anchor is not None
+        else None
+    )
+    try:
+        dual_annealing(counter, bounds, maxfun=10 ** 9, maxiter=10 ** 9,
+                       seed=int(rng.integers(1 << 31)), x0=x0)
+    except _Budget:
+        pass
+    return counter.best
+
+
+def sci_de(counter, low, high, dim, grad, rng, anchor=None):
+    del anchor
     bounds = list(zip(low, high))
     try:
         differential_evolution(counter, bounds, maxiter=10 ** 6, polish=True,
@@ -139,8 +207,27 @@ def sci_de(counter, low, high, dim, grad, rng):
     return counter.best
 
 
-METHODS = {"hybrid_de": hybrid_de, "basinhopping": sci_basinhopping,
+METHODS = {"portfolio": portfolio, "hybrid_de": hybrid_de,
+           "basinhopping": sci_basinhopping, "dual_annealing": sci_dual_annealing,
            "diff_evol": sci_de, "classical": classical}
+FIELDNAMES = ["problem", "dim", "method", "seed", "best", "evals"]
+
+
+def _write_sota_row(writer, stream, row):
+    writer.writerow(row)
+    stream.flush()
+
+
+def _shard_targets(targets, shard_index: int, shard_count: int):
+    if shard_count <= 0:
+        raise ValueError("shard_count must be positive")
+    if shard_index < 0 or shard_index >= shard_count:
+        raise ValueError("shard_index must be in [0, shard_count)")
+    return [
+        target
+        for index, target in enumerate(targets)
+        if index % shard_count == shard_index
+    ]
 
 
 def main():
@@ -154,41 +241,52 @@ def main():
                    help="Project root containing .bench/ with CUTEst, SIFDecode, and sif.")
     p.add_argument("--pycutest-cache", default=None,
                    help="Explicit PyCUTEst cache directory; defaults to .bench/cache.")
+    p.add_argument("--shard-index", type=int, default=0,
+                   help="Stable shard index for distributed CUTEst sweeps.")
+    p.add_argument("--shard-count", type=int, default=1,
+                   help="Number of stable shards in the distributed CUTEst sweep.")
     args = p.parse_args()
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     config = default_cutest_config(args.bench_root, cache_dir=args.pycutest_cache)
 
-    targets = list_target_problems(args.dim_cap, config=config)[: args.max_problems]
-    print(f"{len(targets)} CUTEst problems, dim <= {args.dim_cap}, budget {args.budget}", flush=True)
+    all_targets = list_target_problems(args.dim_cap, config=config)[: args.max_problems]
+    targets = _shard_targets(all_targets, args.shard_index, args.shard_count)
+    print(
+        f"{len(targets)} CUTEst problems, dim <= {args.dim_cap}, "
+        f"budget {args.budget}, shard {args.shard_index}/{args.shard_count}",
+        flush=True,
+    )
     rows = []
-    for t in targets:
-        try:
-            prob = load(t.name, sif_params=None, config=config)
-        except Exception as exc:  # noqa: BLE001
-            print(f"  skip {t.name}: {type(exc).__name__}", flush=True)
-            continue
-        low = np.asarray(prob.low, float); high = np.asarray(prob.high, float)
-        dim = prob.dim
-        for s in range(args.seeds):
-            for name, fnc in METHODS.items():
-                rng = np.random.default_rng(s)
-                c = Counter(prob.fn, args.budget)
-                try:
-                    best = fnc(c, low, high, dim, prob.grad, rng)
-                except (_Budget, Exception):  # noqa: BLE001
-                    best = c.best
-                rows.append(dict(problem=t.name, dim=dim, method=name, seed=s,
-                                 best=best, evals=c.n))
-        try:                                   # stream: evict the compiled cache
-            pycutest = configured_pycutest(config)
-            pycutest.clear_cache(t.name)
-        except Exception:
-            pass
-        print(f"  {t.name} (dim {dim}) done", flush=True)
-
     with open(args.out, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["problem", "dim", "method", "seed", "best", "evals"])
-        w.writeheader(); w.writerows(rows)
+        w = csv.DictWriter(f, fieldnames=FIELDNAMES)
+        w.writeheader()
+        f.flush()
+        for t in targets:
+            try:
+                prob = load(t.name, sif_params=None, config=config)
+            except Exception as exc:  # noqa: BLE001
+                print(f"  skip {t.name}: {type(exc).__name__}", flush=True)
+                continue
+            low, high, anchor = _comparison_box(prob)
+            dim = prob.dim
+            for s in range(args.seeds):
+                for name, fnc in METHODS.items():
+                    rng = np.random.default_rng(s)
+                    c = Counter(prob.fn, args.budget)
+                    try:
+                        best = fnc(c, low, high, dim, prob.grad, rng, anchor=anchor)
+                    except (_Budget, Exception):  # noqa: BLE001
+                        best = c.best
+                    row = dict(problem=t.name, dim=dim, method=name, seed=s,
+                               best=best, evals=c.n)
+                    rows.append(row)
+                    _write_sota_row(w, f, row)
+            try:
+                pycutest = configured_pycutest(config)
+                pycutest.clear_cache(t.name)
+            except Exception:
+                pass
+            print(f"  {t.name} (dim {dim}) done", flush=True)
 
     # win-rate summary: per (problem, seed), which method reached the lowest best
     methods = list(METHODS)

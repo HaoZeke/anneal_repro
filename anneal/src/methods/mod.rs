@@ -18,19 +18,23 @@ pub mod gle_langevin;
 pub mod local_polish;
 pub mod mcmc_sa;
 pub mod parallel_tempering;
+pub mod portfolio;
 
-pub use additive_independence::{AdditiveIndependenceResult, additive_independence_sa};
+pub use additive_independence::{additive_independence_sa, AdditiveIndependenceResult};
 pub use bayesian_mixing::{BayesianMixingResult, BayesianMixingSampler};
 pub use bayesian_pilot::{
-    LaplacePosterior, PilotObservation, PilotPrior, Q_V_MAX, Q_V_MIN, TARGET_ACCEPT_RATE,
-    fit_laplace, pilot_draws, pilot_draws_qmc,
+    fit_laplace, pilot_draws, pilot_draws_qmc, LaplacePosterior, PilotObservation, PilotPrior,
+    Q_V_MAX, Q_V_MIN, TARGET_ACCEPT_RATE,
 };
 pub use gle_langevin::{
-    GleLangevinResult, estimate_gle_omega0, gle_langevin_adaptive_sa, gle_langevin_sa,
+    estimate_gle_omega0, estimate_gle_preconditioner, gle_langevin_adaptive_sa,
+    gle_langevin_preconditioned_sa, gle_langevin_sa, GleLangevinResult, GlePreconditioner,
 };
 pub use local_polish::{
-    LocalPolishResult, QmcPolishResult, projected_gradient_polish, qmc_projected_gradient_polish,
-    shifted_qmc_projected_gradient_polish,
+    projected_gradient_polish, qmc_best1bin_scout, qmc_gsa_global_search,
+    qmc_projected_gradient_polish, qmc_trust_region_poll, shifted_qmc_projected_gradient_polish,
+    LocalPolishResult, QmcPolishResult,
 };
 pub use mcmc_sa::{GelmanRubin, MultiChainResult, MultiChainSampler, MultiChainState};
-pub use parallel_tempering::{ParallelTemperingSampler, PtChainState, PtResult, geometric_ladder};
+pub use parallel_tempering::{geometric_ladder, ParallelTemperingSampler, PtChainState, PtResult};
+pub use portfolio::{portfolio_optimize, ArmStat, PortfolioResult};

@@ -25,12 +25,23 @@ from anneal._core import (
     low_discrepancy_points as _core_low_discrepancy_points,
     pilot_draws_qmc as _core_pilot_draws_qmc,
     polish as _core_polish,
+    qmc_best1bin_scout as _core_qmc_best1bin_scout,
+    qmc_best1bin_scout_objective as _core_qmc_best1bin_scout_objective,
+    qmc_gsa_global_search as _core_qmc_gsa_global_search,
+    qmc_gsa_global_search_objective as _core_qmc_gsa_global_search_objective,
     qmc_polish as _core_qmc_polish,
     qmc_polish_objective as _core_qmc_polish_objective,
+    qmc_trust_region_poll as _core_qmc_trust_region_poll,
+    qmc_trust_region_poll_objective as _core_qmc_trust_region_poll_objective,
     shifted_qmc_polish as _core_shifted_qmc_polish,
     additive_independence as _core_additive_independence,
     estimate_gle_omega0 as _core_estimate_gle_omega0,
     gle_langevin as _core_gle_langevin,
+    gle_langevin_objective as _core_gle_langevin_objective,
+    gle_langevin_preconditioned as _core_gle_langevin_preconditioned,
+    gle_langevin_preconditioned_objective as _core_gle_langevin_preconditioned_objective,
+    global_optimize as _core_global_optimize,
+    global_optimize_objective as _core_global_optimize_objective,
     run,
     run_hmc,
     run_qmc,
@@ -136,6 +147,156 @@ def qmc_polish_objective(
     return out
 
 
+def qmc_best1bin_scout(
+    obj_fn,
+    low,
+    high,
+    max_evals: int,
+    seed: int = 0,
+    population_size: int = 30,
+    weight_min: float = 0.5,
+    weight_span: float = 0.5,
+    crossover_rate: float = 0.7,
+):
+    """Run a QMC best/1/bin differential-evolution scout."""
+    out = _core_qmc_best1bin_scout(
+        obj_fn,
+        np.asarray(low, dtype=np.float64),
+        np.asarray(high, dtype=np.float64),
+        int(max_evals),
+        int(seed),
+        int(population_size),
+        float(weight_min),
+        float(weight_span),
+        float(crossover_rate),
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    return out
+
+
+def qmc_best1bin_scout_objective(
+    objective,
+    max_evals: int,
+    seed: int = 0,
+    population_size: int = 30,
+    weight_min: float = 0.5,
+    weight_span: float = 0.5,
+    crossover_rate: float = 0.7,
+):
+    """Run a QMC best/1/bin scout with a native ``PyObjective`` handle."""
+    out = _core_qmc_best1bin_scout_objective(
+        objective,
+        int(max_evals),
+        int(seed),
+        int(population_size),
+        float(weight_min),
+        float(weight_span),
+        float(crossover_rate),
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    return out
+
+
+def qmc_gsa_global_search(
+    obj_fn,
+    low,
+    high,
+    max_evals: int,
+    seed: int = 0,
+    n_chains: int = 30,
+    t_init: float = 1.0,
+    q_v: float = 2.62,
+    q_a: float = 1.7,
+):
+    """Run bounded QMC-initialized generalized simulated annealing."""
+    out = _core_qmc_gsa_global_search(
+        obj_fn,
+        np.asarray(low, dtype=np.float64),
+        np.asarray(high, dtype=np.float64),
+        int(max_evals),
+        int(seed),
+        int(n_chains),
+        float(t_init),
+        float(q_v),
+        float(q_a),
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    return out
+
+
+def qmc_gsa_global_search_objective(
+    objective,
+    max_evals: int,
+    seed: int = 0,
+    n_chains: int = 30,
+    t_init: float = 1.0,
+    q_v: float = 2.62,
+    q_a: float = 1.7,
+):
+    """Run bounded QMC-initialized GSA with a native objective handle."""
+    out = _core_qmc_gsa_global_search_objective(
+        objective,
+        int(max_evals),
+        int(seed),
+        int(n_chains),
+        float(t_init),
+        float(q_v),
+        float(q_a),
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    return out
+
+
+def qmc_trust_region_poll(
+    obj_fn,
+    low,
+    high,
+    center,
+    max_evals: int,
+    seed: int = 0,
+    radius_fraction: float = 0.0,
+    n_levels: int = 3,
+    points_per_level: int = 0,
+):
+    """Run a local shifted-QMC trust-region poll."""
+    out = _core_qmc_trust_region_poll(
+        obj_fn,
+        np.asarray(low, dtype=np.float64),
+        np.asarray(high, dtype=np.float64),
+        np.asarray(center, dtype=np.float64),
+        int(max_evals),
+        int(seed),
+        float(radius_fraction),
+        int(n_levels),
+        int(points_per_level),
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    return out
+
+
+def qmc_trust_region_poll_objective(
+    objective,
+    center,
+    max_evals: int,
+    seed: int = 0,
+    radius_fraction: float = 0.0,
+    n_levels: int = 3,
+    points_per_level: int = 0,
+):
+    """Run a local shifted-QMC trust-region poll with a native objective handle."""
+    out = _core_qmc_trust_region_poll_objective(
+        objective,
+        np.asarray(center, dtype=np.float64),
+        int(max_evals),
+        int(seed),
+        float(radius_fraction),
+        int(n_levels),
+        int(points_per_level),
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    return out
+
+
 def shifted_qmc_polish(
     obj_fn,
     grad_fn,
@@ -225,6 +386,7 @@ def gle_langevin(
     omega0: float | None = None,
     dt: float = 0.2,
     n_epochs: int = 40,
+    x0=None,
 ):
     """GLE-thermostatted Langevin annealing (colored-noise optimal sampling).
 
@@ -248,6 +410,173 @@ def gle_langevin(
         omega_arg,
         float(dt),
         int(n_epochs),
+        None if x0 is None else np.asarray(x0, dtype=np.float64),
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    out["preconditioner_diag"] = np.asarray(
+        out["preconditioner_diag"],
+        dtype=np.float64,
+    )
+    return out
+
+
+def gle_langevin_objective(
+    objective,
+    max_fevals: int,
+    seed: int = 0,
+    omega0: float | None = None,
+    dt: float = 0.2,
+    n_epochs: int = 40,
+    x0=None,
+):
+    """GLE-Langevin annealing with a native ``PyObjective`` gradient handle."""
+    omega_arg = None if omega0 is None else float(omega0)
+    out = _core_gle_langevin_objective(
+        objective,
+        int(max_fevals),
+        int(seed),
+        omega_arg,
+        float(dt),
+        int(n_epochs),
+        None if x0 is None else np.asarray(x0, dtype=np.float64),
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    out["preconditioner_diag"] = np.asarray(
+        out["preconditioner_diag"],
+        dtype=np.float64,
+    )
+    return out
+
+
+def gle_langevin_preconditioned(
+    obj_fn,
+    grad_fn,
+    low,
+    high,
+    max_fevals: int,
+    seed: int = 0,
+    omega0: float | None = None,
+    dt: float = 0.2,
+    n_epochs: int = 40,
+    x0=None,
+    preconditioner_probes: int | None = None,
+):
+    """GLE-Langevin with an adaptive diagonal coordinate preconditioner."""
+    omega_arg = None if omega0 is None else float(omega0)
+    probe_arg = None if preconditioner_probes is None else int(preconditioner_probes)
+    out = _core_gle_langevin_preconditioned(
+        obj_fn,
+        grad_fn,
+        np.asarray(low, dtype=np.float64),
+        np.asarray(high, dtype=np.float64),
+        int(max_fevals),
+        int(seed),
+        omega_arg,
+        float(dt),
+        int(n_epochs),
+        None if x0 is None else np.asarray(x0, dtype=np.float64),
+        probe_arg,
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    out["preconditioner_diag"] = np.asarray(
+        out["preconditioner_diag"],
+        dtype=np.float64,
+    )
+    return out
+
+
+def gle_langevin_preconditioned_objective(
+    objective,
+    max_fevals: int,
+    seed: int = 0,
+    omega0: float | None = None,
+    dt: float = 0.2,
+    n_epochs: int = 40,
+    x0=None,
+    preconditioner_probes: int | None = None,
+):
+    """Preconditioned GLE-Langevin with a native ``PyObjective`` gradient handle."""
+    omega_arg = None if omega0 is None else float(omega0)
+    probe_arg = None if preconditioner_probes is None else int(preconditioner_probes)
+    out = _core_gle_langevin_preconditioned_objective(
+        objective,
+        int(max_fevals),
+        int(seed),
+        omega_arg,
+        float(dt),
+        int(n_epochs),
+        None if x0 is None else np.asarray(x0, dtype=np.float64),
+        probe_arg,
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    out["preconditioner_diag"] = np.asarray(
+        out["preconditioner_diag"],
+        dtype=np.float64,
+    )
+    return out
+
+
+def global_optimize(
+    obj_fn,
+    low,
+    high,
+    budget: int,
+    seed: int = 0,
+    grad_fn=None,
+):
+    """Thompson-allocated portfolio global optimizer.
+
+    One generic driver with a single budget knob. A discounted
+    Beta-Bernoulli posterior over the library's building blocks (QMC
+    restart descent, adaptive basin hopping, archive-fit
+    additive-surrogate independence proposals, best/1/bin differential
+    evolution, preconditioned GLE-Langevin, shifted-QMC trust-region
+    polls, generalized simulated annealing, the Bayesian-pilot tuned
+    classical point, parallel tempering, q-Gaussian HMC, and the
+    active-subspace collapse) allocates budget slices by Thompson
+    sampling under a decaying uniform floor that preserves the
+    restart-measure convergence guarantee. Objective and
+    native-gradient evaluations share the budget at one unit each;
+    every scheduler quantity derives from the budget, the dimension,
+    and the arm count.
+
+    Args:
+      obj_fn: callable ``f(numpy.ndarray) -> float``.
+      low, high: box bounds.
+      budget: combined objective + gradient evaluation budget.
+      seed: RNG seed.
+      grad_fn: optional gradient callable ``g(x) -> numpy.ndarray``;
+        enables the gradient arms and the final polish. Pass
+        ``jax.grad(f)``, a torch ``.backward()`` wrapper, or an
+        analytic gradient.
+
+    Returns a dict with ``best_pos``, ``best_val``, ``n_evals``,
+    ``n_grads``, ``arm_pulls``, and ``arm_successes``.
+    """
+    out = _core_global_optimize(
+        obj_fn,
+        np.asarray(low, dtype=np.float64),
+        np.asarray(high, dtype=np.float64),
+        int(budget),
+        int(seed),
+        grad_fn,
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    return out
+
+
+def global_optimize_objective(
+    objective,
+    budget: int,
+    seed: int = 0,
+    use_gradient: bool = True,
+):
+    """Portfolio global optimizer over a native ``PyObjective`` handle."""
+    out = _core_global_optimize_objective(
+        objective,
+        int(budget),
+        int(seed),
+        bool(use_gradient),
     )
     out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
     return out
@@ -268,12 +597,23 @@ __all__ = [
     "low_discrepancy_points",
     "pilot_draws_qmc",
     "polish",
+    "qmc_best1bin_scout",
+    "qmc_best1bin_scout_objective",
+    "qmc_gsa_global_search",
+    "qmc_gsa_global_search_objective",
     "qmc_polish",
     "qmc_polish_objective",
+    "qmc_trust_region_poll",
+    "qmc_trust_region_poll_objective",
     "shifted_qmc_polish",
     "additive_independence",
     "estimate_gle_omega0",
     "gle_langevin",
+    "gle_langevin_objective",
+    "gle_langevin_preconditioned",
+    "gle_langevin_preconditioned_objective",
+    "global_optimize",
+    "global_optimize_objective",
     "run",
     "run_device",
     "run_ensemble",

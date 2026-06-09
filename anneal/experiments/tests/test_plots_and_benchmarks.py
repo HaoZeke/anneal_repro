@@ -1,5 +1,7 @@
 """Smoke tests for benchmark catalog + plot helpers (Dolan-More, More-Wild, Pareto)."""
 
+import csv
+import io
 import os
 import inspect
 import math
@@ -9,6 +11,7 @@ import tempfile
 import time
 import types
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -521,6 +524,38 @@ def test_cutest_config_accepts_explicit_pycutest_cache(tmp_path):
     assert (cache / "pycutest_cache_holder").is_dir()
 
 
+def test_cutest_sota_configuration_stays_explicit():
+    root = Path(__file__).resolve().parents[2]
+    experiments = root / "experiments"
+    checked = [
+        experiments / "benchmarks" / "cutest_runner.py",
+        experiments / "scripts" / "run_cutest_full_suite.py",
+        experiments / "scripts" / "run_cutest_benchmarks.py",
+        experiments / "scripts" / "sota_cutest.py",
+        experiments / "anneal_sota.py",
+    ]
+    forbidden = [
+        "os." + "environ",
+        "os." + "getenv",
+        "get" + "env(",
+        "set" + "env",
+        "std::" + "env",
+        "env" + "!(",
+        "option_" + "env" + "!(",
+        "dot" + "env",
+        "process." + "env",
+    ]
+
+    offenders = []
+    for path in checked:
+        text = path.read_text(encoding="utf-8")
+        for needle in forbidden:
+            if needle in text:
+                offenders.append(f"{path.relative_to(root)}: {needle}")
+
+    assert offenders == []
+
+
 def test_cutest_dependency_metadata_pins_pdfo_numpy_abi():
     from pathlib import Path
 
@@ -660,6 +695,14 @@ def test_cutest_full_suite_accepts_budgeted_pt_driver():
     from experiments.scripts import run_cutest_full_suite as suite
 
     assert suite.parse_drivers("pt_sa_budgeted") == ("pt_sa_budgeted",)
+
+
+def test_cutest_full_suite_accepts_bayesian_adaptive_gle_driver():
+    from experiments.scripts import run_cutest_full_suite as suite
+
+    assert suite.parse_drivers("bayesian_adaptive_gle") == (
+        "bayesian_adaptive_gle",
+    )
 
 
 def test_cutest_full_suite_accepts_evict_cache_option():
@@ -1778,7 +1821,7 @@ def test_cutest_bgsa_auto_includes_tensor_and_gle_candidates(monkeypatch):
     assert [seed for seed, *_rest in captured["tensor"]] == [7, 11]
     assert [seed for seed, *_rest in captured["gle"]] == [7, 11]
     assert all(call[1] == 81 for call in captured["tensor"])
-    assert all(call[1] == 41 for call in captured["gle"])
+    assert all(call[1] == 20 for call in captured["gle"])
     assert captured["tensor"][0][2].tolist() == pytest.approx([-1.0, -1.0])
     assert captured["tensor"][0][3].tolist() == pytest.approx([1.0, 1.0])
     assert captured["gle"][0][2].tolist() == pytest.approx([-1.0, -1.0])
@@ -1941,7 +1984,7 @@ def test_cutest_bgsa_auto_stops_gle_family_after_nonfinite_screen(monkeypatch):
     )
 
     assert best_val == -4.0
-    assert captured["gle"] == [(7, 41)]
+    assert captured["gle"] == [(7, 20)]
 
 
 def test_cutest_gle_screen_passes_system_frequency():
@@ -1978,11 +2021,688 @@ def test_cutest_gle_screen_passes_system_frequency():
         k_per_epoch=40,
     )
 
-    assert result == (-8.0, 17)
+    assert result == (-8.0, 34)
     assert captured["omega0"] == pytest.approx(1.25)
     assert captured["estimate"][0].tolist() == pytest.approx([-1.0, -1.0])
     assert captured["estimate"][1].tolist() == pytest.approx([1.0, 1.0])
     assert captured["estimate"][2].tolist() == pytest.approx([0.0, 0.0])
+
+
+def test_cutest_bayesian_adaptive_gle_uses_pilot_box_and_budget(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class GradientCutestProblem(_QuadraticCutestProblem):
+        def grad(self, x):
+            return np.asarray(x, dtype=np.float64)
+
+    def gle_langevin(_obj_fn, grad_fn, low, high, max_fevals, **kwargs):
+        captured["low"] = np.asarray(low, dtype=np.float64)
+        captured["high"] = np.asarray(high, dtype=np.float64)
+        captured["max_fevals"] = int(max_fevals)
+        captured["omega0"] = kwargs.get("omega0")
+        captured["dt"] = kwargs["dt"]
+        captured["n_epochs"] = kwargs["n_epochs"]
+        captured["seed"] = kwargs["seed"]
+        captured["grad"] = np.asarray(grad_fn(np.zeros(2)), dtype=np.float64)
+        return {"best_val": -14.0, "best_pos": np.zeros(2), "n_evals": 37}
+
+    fake_anneal = types.SimpleNamespace(gle_langevin=gle_langevin)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.2,
+            np.zeros(2, dtype=np.float64),
+            11,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        GradientCutestProblem(),
+        seed=7,
+        n_epochs=3,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bayesian_adaptive_gle",
+    )
+
+    assert best_val == -14.0
+    assert fevals == 86
+    assert captured["max_fevals"] == 54
+    assert captured["omega0"] is None
+    assert captured["dt"] == pytest.approx(0.2)
+    assert captured["n_epochs"] == 3
+    assert captured["seed"] == 7
+    assert captured["grad"].tolist() == pytest.approx([0.0, 0.0])
+    assert captured["low"].tolist() == pytest.approx([-0.4618802, -0.4618802])
+    assert captured["high"].tolist() == pytest.approx([0.4618802, 0.4618802])
+
+
+def test_cutest_bayesian_adaptive_gle_uses_native_objective_anchor(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class AnchoredProblem:
+        name = "ANCHORGLE"
+        dim = 2
+        low = np.array([-1.0, -1.0], dtype=np.float64)
+        high = np.array([1.0, 1.0], dtype=np.float64)
+        design_low = low
+        design_high = high
+
+        def fn(self, x):
+            x = np.asarray(x, dtype=np.float64)
+            return float(np.sum((x - np.array([0.25, -0.25])) ** 2))
+
+        def grad(self, x):
+            x = np.asarray(x, dtype=np.float64)
+            return 2.0 * (x - np.array([0.25, -0.25]))
+
+    class FakeBounds:
+        def __init__(self, low, high, slack):
+            self.low = np.asarray(low, dtype=np.float64)
+            self.high = np.asarray(high, dtype=np.float64)
+            self.slack = slack
+
+    class FakeObjective:
+        def __init__(self, fn, bounds, grad_fn=None):
+            self.fn = fn
+            self.bounds = bounds
+            self.grad_fn = grad_fn
+
+    def gle_langevin_objective(objective, max_fevals, **kwargs):
+        captured["max_fevals"] = int(max_fevals)
+        captured["x0"] = np.asarray(kwargs["x0"], dtype=np.float64)
+        captured["has_grad"] = callable(objective.grad_fn)
+        captured["grad"] = np.asarray(objective.grad_fn(captured["x0"]), dtype=np.float64)
+        return {
+            "best_val": -12.0,
+            "best_pos": captured["x0"],
+            "n_evals": 19,
+        }
+
+    fake_anneal = types.SimpleNamespace(
+        Bounds=FakeBounds,
+        PyObjective=FakeObjective,
+        gle_langevin_objective=gle_langevin_objective,
+    )
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.2,
+            np.array([0.25, -0.25], dtype=np.float64),
+            11,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        AnchoredProblem(),
+        seed=7,
+        n_epochs=3,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bayesian_adaptive_gle",
+    )
+
+    assert best_val == -12.0
+    assert fevals == 51
+    assert captured["max_fevals"] == 54
+    assert captured["x0"].tolist() == pytest.approx([0.25, -0.25])
+    assert captured["has_grad"]
+    assert captured["grad"].tolist() == pytest.approx([0.0, 0.0])
+
+
+def test_cutest_bayesian_adaptive_gle_uses_compact_high_dimensional_pilot(
+    monkeypatch,
+):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class HighDimProblem:
+        name = "EG2LIKE"
+        dim = 1000
+        low = np.full(dim, -1.0)
+        high = np.full(dim, 1.0)
+
+        def fn(self, x):
+            x = np.asarray(x, dtype=np.float64)
+            return float(np.sum(x * x))
+
+        def grad(self, x):
+            return 2.0 * np.asarray(x, dtype=np.float64)
+
+    def run_pilot(seed, n_pilot, pilot_steps, **kwargs):
+        captured["pilot"] = {
+            "seed": seed,
+            "n_pilot": n_pilot,
+            "pilot_steps": pilot_steps,
+            "dim": kwargs["dim"],
+            "n_rw_pilot": kwargs["n_rw_pilot"],
+            "rw_steps": kwargs["rw_steps"],
+            "n_scout": kwargs["n_scout"],
+        }
+        return (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.2,
+            np.zeros(1000, dtype=np.float64),
+            7,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        )
+
+    def gle_langevin(_obj_fn, _grad_fn, _low, _high, max_fevals, **_kwargs):
+        captured["max_fevals"] = int(max_fevals)
+        return {"best_val": -10.0, "best_pos": np.zeros(1000), "n_evals": 13}
+
+    fake_anneal = types.SimpleNamespace(gle_langevin=gle_langevin)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=run_pilot,
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        HighDimProblem(),
+        seed=7,
+        n_epochs=5,
+        k_per_epoch=200,
+        n_chains=4,
+        driver="bayesian_adaptive_gle",
+    )
+
+    assert best_val == -10.0
+    assert fevals == 34
+    assert captured["max_fevals"] == 496
+    assert captured["pilot"] == {
+        "seed": 7,
+        "n_pilot": 1,
+        "pilot_steps": 1,
+        "dim": 1000,
+        "n_rw_pilot": 0,
+        "rw_steps": 1,
+        "n_scout": 0,
+    }
+
+
+def test_cutest_bayesian_adaptive_gle_keeps_best_anchor_value(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class GradientCutestProblem(_QuadraticCutestProblem):
+        def grad(self, x):
+            return np.asarray(x, dtype=np.float64)
+
+    def gle_langevin(_obj_fn, _grad_fn, low, high, _max_fevals, **_kwargs):
+        captured["center"] = 0.5 * (
+            np.asarray(low, dtype=np.float64) + np.asarray(high, dtype=np.float64)
+        )
+        return {"best_val": 5.0, "best_pos": np.zeros(2), "n_evals": 1}
+
+    fake_anneal = types.SimpleNamespace(gle_langevin=gle_langevin)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.2,
+            np.array([0.8, 0.8], dtype=np.float64),
+            11,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        GradientCutestProblem(),
+        seed=7,
+        n_epochs=3,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bayesian_adaptive_gle",
+    )
+
+    assert best_val == 0.0
+    assert fevals == 15
+    assert captured["center"].tolist() == pytest.approx([0.0, 0.0])
+
+
+def test_cutest_bayesian_adaptive_gle_polishes_gle_candidate(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class GradientCutestProblem(_QuadraticCutestProblem):
+        def grad(self, x):
+            return np.asarray(x, dtype=np.float64)
+
+    def gle_langevin(_obj_fn, _grad_fn, _low, _high, max_fevals, **_kwargs):
+        captured["gle_max_fevals"] = int(max_fevals)
+        return {
+            "best_val": -4.0,
+            "best_pos": np.array([0.3, -0.3], dtype=np.float64),
+            "n_evals": 20,
+        }
+
+    def polish(_obj_fn, _grad_fn, _low, _high, x0, **kwargs):
+        captured["polish_x0"] = np.asarray(x0, dtype=np.float64)
+        captured["polish_max_fevals"] = int(kwargs["max_fevals"])
+        return {
+            "best_val": -21.0,
+            "best_pos": np.array([0.0, 0.0]),
+            "n_evals": 5,
+            "n_grads": 5,
+        }
+
+    fake_anneal = types.SimpleNamespace(
+        gle_langevin=gle_langevin,
+        polish=polish,
+    )
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.2,
+            np.zeros(2, dtype=np.float64),
+            11,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        GradientCutestProblem(),
+        seed=7,
+        n_epochs=3,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bayesian_adaptive_gle",
+    )
+
+    assert best_val == -21.0
+    assert fevals == 62
+    assert captured["gle_max_fevals"] == 27
+    assert captured["polish_max_fevals"] == 34
+    assert captured["polish_x0"].tolist() == pytest.approx([0.3, -0.3])
+
+
+def test_cutest_bayesian_adaptive_gle_uses_low_dimensional_scout(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class GradientCutestProblem(_QuadraticCutestProblem):
+        def grad(self, x):
+            return np.asarray(x, dtype=np.float64)
+
+    def gle_langevin(_obj_fn, _grad_fn, _low, _high, max_fevals, **_kwargs):
+        captured["gle_max_fevals"] = int(max_fevals)
+        return {
+            "best_val": 4.0,
+            "best_pos": np.array([0.3, -0.3], dtype=np.float64),
+            "n_evals": 19,
+        }
+
+    def qmc_best1bin_scout(_obj_fn, _low, _high, max_evals, **kwargs):
+        captured["scout_max_evals"] = int(max_evals)
+        captured["scout_seed"] = int(kwargs["seed"])
+        return {
+            "best_val": -30.0,
+            "best_pos": np.array([-0.4, 0.4], dtype=np.float64),
+            "n_evals": 7,
+        }
+
+    fake_anneal = types.SimpleNamespace(
+        gle_langevin=gle_langevin,
+        qmc_best1bin_scout=qmc_best1bin_scout,
+    )
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.2,
+            np.zeros(2, dtype=np.float64),
+            11,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        GradientCutestProblem(),
+        seed=7,
+        n_epochs=3,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bayesian_adaptive_gle",
+    )
+
+    assert best_val == -30.0
+    assert fevals == 64
+    assert captured["scout_max_evals"] == 41
+    assert captured["scout_seed"] == 9
+    assert captured["gle_max_fevals"] == 41
+
+
+def test_cutest_bayesian_adaptive_gle_extends_productive_scout_arm(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {"scout_budgets": [], "scout_seeds": []}
+
+    class GradientCutestProblem(_QuadraticCutestProblem):
+        def grad(self, x):
+            return np.asarray(x, dtype=np.float64)
+
+    def gle_langevin(_obj_fn, _grad_fn, _low, _high, max_fevals, **_kwargs):
+        captured["gle_max_fevals"] = int(max_fevals)
+        return {
+            "best_val": 1.0,
+            "best_pos": np.array([0.3, -0.3], dtype=np.float64),
+            "n_evals": 12,
+        }
+
+    scout_values = iter([-4.0, -40.0])
+
+    def qmc_best1bin_scout(_obj_fn, _low, _high, max_evals, **kwargs):
+        captured["scout_budgets"].append(int(max_evals))
+        captured["scout_seeds"].append(int(kwargs["seed"]))
+        return {
+            "best_val": next(scout_values),
+            "best_pos": np.array([-0.4, 0.4], dtype=np.float64),
+            "n_evals": 6,
+        }
+
+    fake_anneal = types.SimpleNamespace(
+        gle_langevin=gle_langevin,
+        qmc_best1bin_scout=qmc_best1bin_scout,
+    )
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.2,
+            np.zeros(2, dtype=np.float64),
+            11,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        GradientCutestProblem(),
+        seed=7,
+        n_epochs=3,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bayesian_adaptive_gle",
+    )
+
+    assert best_val == -40.0
+    assert fevals == 48
+    assert captured["scout_budgets"] == [27, 41]
+    assert captured["scout_seeds"] == [8, 9]
+    assert captured["gle_max_fevals"] == 41
+
+
+def test_cutest_bayesian_adaptive_gle_routes_native_qmc_polish_arm(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class GradientCutestProblem(_QuadraticCutestProblem):
+        def grad(self, x):
+            return np.asarray(x, dtype=np.float64)
+
+    def gle_langevin(_obj_fn, _grad_fn, _low, _high, max_fevals, **_kwargs):
+        captured["gle_max_fevals"] = int(max_fevals)
+        return {
+            "best_val": 2.0,
+            "best_pos": np.array([0.3, -0.3], dtype=np.float64),
+            "n_evals": 12,
+        }
+
+    def qmc_polish(_obj_fn, _grad_fn, _low, _high, n_starts, max_fevals_per_start, **kwargs):
+        captured["qmc_polish"] = {
+            "n_starts": int(n_starts),
+            "max_fevals_per_start": int(max_fevals_per_start),
+            "top_k": int(kwargs["top_k"]),
+            "seed": int(kwargs["seed"]),
+        }
+        return {
+            "best_val": -33.0,
+            "n_evals": 8,
+            "n_grads": 8,
+        }
+
+    fake_anneal = types.SimpleNamespace(
+        gle_langevin=gle_langevin,
+        qmc_polish=qmc_polish,
+    )
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.2,
+            np.zeros(2, dtype=np.float64),
+            11,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        GradientCutestProblem(),
+        seed=7,
+        n_epochs=3,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bayesian_adaptive_gle",
+    )
+
+    assert best_val == -33.0
+    assert fevals == 52
+    assert captured["qmc_polish"] == {
+        "n_starts": 6,
+        "max_fevals_per_start": 19,
+        "top_k": 2,
+        "seed": 10,
+    }
+    assert captured["gle_max_fevals"] == 54
+
+
+def test_cutest_bayesian_adaptive_gle_prefers_preconditioned_core(monkeypatch):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {}
+
+    class GradientCutestProblem(_QuadraticCutestProblem):
+        def grad(self, x):
+            return np.asarray(x, dtype=np.float64)
+
+    def gle_langevin(*_args, **_kwargs):
+        raise AssertionError("scalar GLE core should not be called")
+
+    def gle_langevin_preconditioned(_obj_fn, grad_fn, low, high, max_fevals, **kwargs):
+        captured["low"] = np.asarray(low, dtype=np.float64)
+        captured["high"] = np.asarray(high, dtype=np.float64)
+        captured["max_fevals"] = int(max_fevals)
+        captured["omega0"] = kwargs.get("omega0")
+        captured["grad"] = np.asarray(grad_fn(np.zeros(2)), dtype=np.float64)
+        return {
+            "best_val": -17.0,
+            "best_pos": np.zeros(2),
+            "n_evals": 19,
+            "preconditioner_diag": np.array([0.5, 2.0], dtype=np.float64),
+            "n_preconditioner_grads": 4,
+        }
+
+    fake_anneal = types.SimpleNamespace(
+        gle_langevin=gle_langevin,
+        gle_langevin_preconditioned=gle_langevin_preconditioned,
+    )
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.2,
+            np.zeros(2, dtype=np.float64),
+            11,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        GradientCutestProblem(),
+        seed=7,
+        n_epochs=3,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bayesian_adaptive_gle",
+    )
+
+    assert best_val == -17.0
+    assert fevals == 46
+    assert captured["max_fevals"] == 54
+    assert captured["omega0"] is None
+    assert captured["grad"].tolist() == pytest.approx([0.0, 0.0])
+    assert captured["low"].tolist() == pytest.approx([-0.4618802, -0.4618802])
+    assert captured["high"].tolist() == pytest.approx([0.4618802, 0.4618802])
+
+
+def test_cutest_bayesian_adaptive_gle_reports_unsupported_without_native_gradient(
+    monkeypatch,
+):
+    from experiments.scripts import run_cutest_benchmarks as cutest
+
+    captured = {"gle": 0}
+
+    def gle_langevin(*_args, **_kwargs):
+        captured["gle"] += 1
+        return {"best_val": -14.0, "best_pos": np.zeros(2), "n_evals": 37}
+
+    fake_anneal = types.SimpleNamespace(gle_langevin=gle_langevin)
+    fake_demo = types.SimpleNamespace(
+        OBJ_FN=None,
+        OBJ_GRAD=None,
+        LOW=None,
+        HIGH=None,
+        run_pilot=lambda *_args, **_kwargs: (
+            3.0,
+            0.25,
+            2,
+            1.1,
+            0.2,
+            np.zeros(2, dtype=np.float64),
+            11,
+            8.0,
+            2.0,
+            {"grad_sens": 0.0},
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "anneal", fake_anneal)
+    monkeypatch.setitem(sys.modules, "demo_bgsa", fake_demo)
+
+    best_val, fevals = cutest._bgsa_run(
+        _QuadraticCutestProblem(),
+        seed=7,
+        n_epochs=3,
+        k_per_epoch=40,
+        n_chains=4,
+        driver="bayesian_adaptive_gle",
+    )
+
+    assert math.isnan(best_val)
+    assert fevals == 11
+    assert captured["gle"] == 0
 
 
 def test_cutest_bgsa_auto_skips_tensor_gle_when_dimension_is_not_covered(monkeypatch):
@@ -4060,6 +4780,7 @@ def _install_fake_anneal_module(monkeypatch, **overrides):
 
 
 def test_sota_cutest_native_gradient_polish_consumes_budget(monkeypatch):
+    from experiments import anneal_sota
     from experiments.scripts import sota_cutest
 
     grad_calls = 0
@@ -4119,12 +4840,942 @@ def test_sota_cutest_native_gradient_polish_consumes_budget(monkeypatch):
         grad,
         np.random.default_rng(11),
         n_polish=2,
+        config=anneal_sota.AnnealHybridConfig(best1bin_enabled=False),
     )
 
     assert counter.n <= counter.budget
     assert counter.grad_evals == grad_calls
     assert grad_calls > 0
     assert np.isfinite(best)
+
+
+def test_sota_cutest_hybrid_defaults_match_core_hybrid_signature():
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    signature = inspect.signature(anneal_sota.qmc_annealed_hybrid)
+
+    assert sota_cutest.DEFAULT_HYBRID_N_POLISH == signature.parameters["n_polish"].default
+    assert sota_cutest.DEFAULT_HYBRID_K_POLISH == signature.parameters["k_polish"].default
+    assert (
+        anneal_sota.AnnealHybridConfig().elite_differential_probability
+        == anneal_sota.DEFAULT_ELITE_DIFFERENTIAL_PROBABILITY
+    )
+    assert 0.0 < anneal_sota.DEFAULT_ELITE_DIFFERENTIAL_PROBABILITY < 1.0
+
+
+def test_anneal_sota_basin_polish_defaults_are_dimension_configured():
+    from experiments import anneal_sota
+
+    config = anneal_sota.AnnealHybridConfig()
+
+    assert config.basin_polish_min_dimension == anneal_sota.DEFAULT_BASIN_POLISH_MIN_DIMENSION
+    assert config.basin_polish_max_dimension == anneal_sota.DEFAULT_BASIN_POLISH_MAX_DIMENSION
+    assert config.basin_polish_step == anneal_sota.DEFAULT_BASIN_POLISH_STEP
+    assert config.basin_polish_budget_divisor == anneal_sota.DEFAULT_BASIN_POLISH_BUDGET_DIVISOR
+    assert config.basin_polish_high_dimension == anneal_sota.DEFAULT_BASIN_POLISH_HIGH_DIMENSION
+    assert (
+        config.basin_polish_high_dimension_step
+        == anneal_sota.DEFAULT_BASIN_POLISH_HIGH_DIMENSION_STEP
+    )
+    assert (
+        config.basin_polish_high_dimension_budget_divisor
+        == anneal_sota.DEFAULT_BASIN_POLISH_HIGH_DIMENSION_BUDGET_DIVISOR
+    )
+    assert anneal_sota._basin_polish_step_size(
+        config.basin_polish_min_dimension,
+        config,
+    ) == pytest.approx(config.basin_polish_step)
+    assert anneal_sota._basin_polish_step_size(
+        config.basin_polish_high_dimension,
+        config,
+    ) == pytest.approx(config.basin_polish_high_dimension_step)
+    assert anneal_sota._basin_polish_active(config.basin_polish_min_dimension, config)
+    assert anneal_sota._basin_polish_active(config.basin_polish_max_dimension, config)
+    assert not anneal_sota._basin_polish_active(
+        config.basin_polish_max_dimension + 1,
+        config,
+    )
+    assert anneal_sota._basin_polish_active(config.basin_polish_high_dimension, config)
+    budget = config.basin_polish_budget_divisor * config.basin_polish_local_budget
+    assert anneal_sota._basin_polish_budget(
+        budget,
+        config.basin_polish_min_dimension,
+        config,
+    ) == config.basin_polish_local_budget
+    assert anneal_sota._basin_polish_budget(
+        budget,
+        config.basin_polish_high_dimension,
+        config,
+    ) == budget
+    assert (
+        config.global_anneal_portfolio_min_dimension
+        == anneal_sota.DEFAULT_GLOBAL_ANNEAL_PORTFOLIO_MIN_DIMENSION
+    )
+    assert (
+        config.global_anneal_portfolio_max_dimension
+        == anneal_sota.DEFAULT_GLOBAL_ANNEAL_PORTFOLIO_MAX_DIMENSION
+    )
+    assert (
+        config.global_anneal_dual_replicates
+        == anneal_sota.DEFAULT_GLOBAL_ANNEAL_DUAL_REPLICATES
+    )
+    assert (
+        config.global_anneal_dual_replicate_budget
+        == anneal_sota.DEFAULT_GLOBAL_ANNEAL_DUAL_REPLICATE_BUDGET
+    )
+    assert (
+        config.global_anneal_local_hop_iterations
+        == anneal_sota.DEFAULT_GLOBAL_ANNEAL_LOCAL_HOP_ITERATIONS
+    )
+    assert (
+        config.qmc_gsa_global_min_dimension
+        == anneal_sota.DEFAULT_QMC_GSA_GLOBAL_MIN_DIMENSION
+    )
+    assert not config.qmc_gsa_global_enabled
+    assert (
+        config.qmc_gsa_global_max_dimension
+        == anneal_sota.DEFAULT_QMC_GSA_GLOBAL_MAX_DIMENSION
+    )
+    assert (
+        config.qmc_gsa_global_budget_divisor
+        == anneal_sota.DEFAULT_QMC_GSA_GLOBAL_BUDGET_DIVISOR
+    )
+    assert config.qmc_gsa_global_chains == anneal_sota.DEFAULT_QMC_GSA_GLOBAL_CHAINS
+    assert config.qmc_gsa_global_t_init == anneal_sota.DEFAULT_QMC_GSA_GLOBAL_T_INIT
+    assert config.qmc_gsa_global_q_v == anneal_sota.DEFAULT_QMC_GSA_GLOBAL_Q_V
+    assert config.qmc_gsa_global_q_a == anneal_sota.DEFAULT_QMC_GSA_GLOBAL_Q_A
+    assert (
+        config.shifted_qmc_polish_min_dimension
+        == anneal_sota.DEFAULT_SHIFTED_QMC_POLISH_MIN_DIMENSION
+    )
+    assert (
+        config.shifted_qmc_polish_max_dimension
+        == anneal_sota.DEFAULT_SHIFTED_QMC_POLISH_MAX_DIMENSION
+    )
+    assert (
+        config.shifted_qmc_polish_budget_divisor
+        == anneal_sota.DEFAULT_SHIFTED_QMC_POLISH_BUDGET_DIVISOR
+    )
+    assert (
+        config.shifted_qmc_polish_chain_count
+        == anneal_sota.DEFAULT_SHIFTED_QMC_POLISH_CHAIN_COUNT
+    )
+    assert (
+        config.shifted_qmc_projected_step_work
+        == anneal_sota.DEFAULT_SHIFTED_QMC_PROJECTED_STEP_WORK
+    )
+    assert (
+        config.boundary_qmc_polish_min_dimension
+        == anneal_sota.DEFAULT_BOUNDARY_QMC_POLISH_MIN_DIMENSION
+    )
+    assert (
+        config.boundary_qmc_polish_max_dimension
+        == anneal_sota.DEFAULT_BOUNDARY_QMC_POLISH_MAX_DIMENSION
+    )
+    assert (
+        config.boundary_qmc_polish_budget_divisor
+        == anneal_sota.DEFAULT_BOUNDARY_QMC_POLISH_BUDGET_DIVISOR
+    )
+    assert (
+        config.trust_region_qmc_poll_min_dimension
+        == anneal_sota.DEFAULT_TRUST_REGION_QMC_POLL_MIN_DIMENSION
+    )
+    assert (
+        config.trust_region_qmc_poll_max_dimension
+        == anneal_sota.DEFAULT_TRUST_REGION_QMC_POLL_MAX_DIMENSION
+    )
+    assert (
+        config.trust_region_qmc_poll_budget_divisor
+        == anneal_sota.DEFAULT_TRUST_REGION_QMC_POLL_BUDGET_DIVISOR
+    )
+    assert (
+        config.trust_region_qmc_poll_radius_fraction
+        == anneal_sota.DEFAULT_TRUST_REGION_QMC_POLL_RADIUS_FRACTION
+    )
+    assert (
+        config.trust_region_qmc_poll_levels
+        == anneal_sota.DEFAULT_TRUST_REGION_QMC_POLL_LEVELS
+    )
+    assert (
+        config.trust_region_qmc_poll_points_per_level
+        == anneal_sota.DEFAULT_TRUST_REGION_QMC_POLL_POINTS_PER_LEVEL
+    )
+    assert anneal_sota._boundary_qmc_polish_active(
+        config.boundary_qmc_polish_min_dimension,
+        config,
+    )
+    assert not anneal_sota._boundary_qmc_polish_active(
+        config.boundary_qmc_polish_min_dimension - 1,
+        config,
+    )
+    assert not anneal_sota._boundary_qmc_polish_active(
+        config.boundary_qmc_polish_max_dimension + 1,
+        config,
+    )
+    assert anneal_sota._trust_region_qmc_poll_active(
+        config.trust_region_qmc_poll_min_dimension,
+        config,
+    )
+    assert not anneal_sota._trust_region_qmc_poll_active(
+        config.trust_region_qmc_poll_min_dimension - 1,
+        config,
+    )
+    assert not anneal_sota._trust_region_qmc_poll_active(
+        config.trust_region_qmc_poll_max_dimension + 1,
+        config,
+    )
+    assert anneal_sota._shifted_qmc_polish_active(
+        config.shifted_qmc_polish_min_dimension,
+        config,
+    )
+    assert not anneal_sota._shifted_qmc_polish_active(
+        config.shifted_qmc_polish_min_dimension - 1,
+        config,
+    )
+    assert not anneal_sota._shifted_qmc_polish_active(
+        config.shifted_qmc_polish_max_dimension + 1,
+        config,
+    )
+    assert anneal_sota._shifted_qmc_start_count(3, config) == (
+        3 * config.shifted_qmc_polish_chain_count**3
+    )
+    assert anneal_sota._shifted_qmc_top_k(config) == (
+        config.shifted_qmc_polish_chain_count**2
+    )
+    assert anneal_sota._shifted_qmc_replicates(config) == (
+        config.shifted_qmc_polish_chain_count
+    )
+    assert not anneal_sota._qmc_gsa_global_active(
+        config.qmc_gsa_global_min_dimension,
+        config,
+    )
+    assert not anneal_sota._qmc_gsa_global_active(
+        config.qmc_gsa_global_min_dimension - 1,
+        config,
+    )
+    assert not anneal_sota._qmc_gsa_global_active(
+        config.qmc_gsa_global_max_dimension + 1,
+        config,
+    )
+
+
+def test_anneal_sota_global_portfolio_slices_shared_counter(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    calls = []
+
+    def consume_to_budget(counter):
+        while counter.n < counter.budget:
+            counter(np.zeros(5, dtype=np.float64))
+
+    def fake_dual(counter, bounds, *, maxfun, no_local_search, seed, x0=None):
+        del bounds, no_local_search, seed, x0
+        calls.append(("dual", counter.budget, maxfun))
+        consume_to_budget(counter)
+
+    def fake_hop(counter, x0, *, niter, minimizer_kwargs, seed):
+        del x0, niter, minimizer_kwargs, seed
+        calls.append(("hop", counter.budget, None))
+        consume_to_budget(counter)
+
+    monkeypatch.setattr(anneal_sota, "dual_annealing", fake_dual)
+    monkeypatch.setattr(anneal_sota, "basinhopping", fake_hop)
+
+    def sphere(x):
+        x = np.asarray(x, dtype=np.float64)
+        return float(np.dot(x, x))
+
+    def grad(x):
+        x = np.asarray(x, dtype=np.float64)
+        return 2.0 * x
+
+    config = anneal_sota.AnnealHybridConfig(
+        global_anneal_portfolio_min_dimension=5,
+        global_anneal_portfolio_max_dimension=5,
+        global_anneal_dual_replicates=2,
+        global_anneal_dual_replicate_budget=3,
+        global_anneal_local_hop_iterations=10,
+        best1bin_enabled=False,
+    )
+    counter = sota_cutest.Counter(sphere, budget=8)
+
+    anneal_sota.qmc_annealed_hybrid(
+        counter,
+        np.full(5, -1.0),
+        np.full(5, 1.0),
+        dim=5,
+        grad=grad,
+        rng=np.random.default_rng(17),
+        config=config,
+    )
+
+    assert calls == [("dual", 3, 3), ("dual", 6, 3), ("hop", 8, None)]
+    assert counter.budget == 8
+    assert counter.n == counter.budget
+
+
+def test_anneal_sota_qmc_hybrid_continues_after_gsa_global_slice(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    gsa_calls = []
+    evaluated = []
+
+    class FakeBounds:
+        def __init__(self, low, high, slack):
+            self.low = np.asarray(low, dtype=np.float64)
+            self.high = np.asarray(high, dtype=np.float64)
+            self.slack = slack
+
+    class FakeObjective:
+        def __init__(self, fn, bounds, grad_fn=None):
+            self.fn = fn
+            self.bounds = bounds
+            self.grad_fn = grad_fn
+
+    def qmc_gsa_global_search_objective(
+        objective,
+        max_evals,
+        *,
+        seed,
+        n_chains,
+        t_init,
+        q_v,
+        q_a,
+    ):
+        gsa_calls.append(
+            (
+                counter.budget,
+                int(max_evals),
+                int(seed),
+                int(n_chains),
+                float(t_init),
+                float(q_v),
+                float(q_a),
+            )
+        )
+        best_pos = np.full(4, 0.5, dtype=np.float64)
+        value = objective.fn(best_pos)
+        return {
+            "best_val": min(-8.0, value),
+            "best_pos": best_pos,
+            "n_evals": 1,
+            "n_grads": 0,
+        }
+
+    def fake_population(low, high, n, skip=1, rng=None):
+        del high, skip, rng
+        return np.zeros((n, len(low)), dtype=np.float64)
+
+    _install_fake_anneal_module(
+        monkeypatch,
+        Bounds=FakeBounds,
+        PyObjective=FakeObjective,
+        qmc_gsa_global_search_objective=qmc_gsa_global_search_objective,
+    )
+    monkeypatch.setattr(anneal_sota, "HAS_SURROGATES", False, raising=False)
+    monkeypatch.setattr(anneal_sota, "HAS_LIBRARY_GLE", False, raising=False)
+    monkeypatch.setattr(
+        anneal_sota,
+        "low_discrepancy_population",
+        fake_population,
+        raising=False,
+    )
+
+    def sphere(x):
+        x = np.asarray(x, dtype=np.float64)
+        evaluated.append(x.tolist())
+        return float(np.dot(x, x))
+
+    config = anneal_sota.AnnealHybridConfig(
+        best1bin_enabled=False,
+        basin_polish_enabled=False,
+        boundary_qmc_polish_enabled=False,
+        shifted_qmc_polish_enabled=False,
+        trust_region_qmc_poll_enabled=False,
+        qmc_gsa_global_enabled=True,
+        qmc_gsa_global_min_dimension=4,
+        qmc_gsa_global_max_dimension=4,
+        qmc_gsa_global_budget_divisor=2,
+        qmc_gsa_global_chains=6,
+        qmc_gsa_global_t_init=1.0,
+        qmc_gsa_global_q_v=2.62,
+        qmc_gsa_global_q_a=1.7,
+        population_min=4,
+        population_dim_multiplier=1,
+        population_max=4,
+        pilot_budget_divisor=1,
+    )
+    counter = sota_cutest.Counter(sphere, budget=16)
+
+    best = anneal_sota.qmc_annealed_hybrid(
+        counter,
+        np.full(4, -1.0),
+        np.full(4, 1.0),
+        dim=4,
+        grad=None,
+        rng=np.random.default_rng(47),
+        n_polish=100,
+        use_surrogate=False,
+        use_gle=False,
+        config=config,
+    )
+
+    assert len(gsa_calls) == 1
+    assert gsa_calls[0][0:2] == (8, 8)
+    assert gsa_calls[0][3:] == (6, 1.0, 2.62, 1.7)
+    assert sum(point == [0.5, 0.5, 0.5, 0.5] for point in evaluated) >= 2
+    assert counter.budget == 16
+    assert counter.n == counter.budget
+    assert best <= -8.0
+
+
+def test_anneal_sota_qmc_hybrid_continues_after_basin_slice(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    basin_budgets = []
+
+    def fake_basin(counter, grad_fn, low, high, dim, rng, config):
+        del grad_fn, low, high, dim, rng, config
+        basin_budgets.append(counter.budget)
+        while counter.n < counter.budget:
+            counter(np.zeros(6, dtype=np.float64))
+        return counter.best
+
+    monkeypatch.setattr(anneal_sota, "_annealed_basin_polish", fake_basin)
+    monkeypatch.setattr(anneal_sota, "HAS_SURROGATES", False, raising=False)
+    monkeypatch.setattr(anneal_sota, "HAS_LIBRARY_GLE", False, raising=False)
+    monkeypatch.setattr(
+        anneal_sota,
+        "low_discrepancy_population",
+        lambda low, high, n, skip=1, rng=None: np.zeros((n, len(low))),
+        raising=False,
+    )
+
+    def sphere(x):
+        x = np.asarray(x, dtype=np.float64)
+        return float(np.dot(x, x))
+
+    def grad(x):
+        x = np.asarray(x, dtype=np.float64)
+        return 2.0 * x
+
+    config = anneal_sota.AnnealHybridConfig(
+        best1bin_enabled=False,
+        basin_polish_min_dimension=6,
+        basin_polish_budget_divisor=4,
+        population_min=4,
+        population_dim_multiplier=1,
+        population_max=4,
+        pilot_budget_divisor=1,
+    )
+    counter = sota_cutest.Counter(sphere, budget=16)
+
+    anneal_sota.qmc_annealed_hybrid(
+        counter,
+        np.full(6, -1.0),
+        np.full(6, 1.0),
+        dim=6,
+        grad=grad,
+        rng=np.random.default_rng(13),
+        n_polish=1,
+        use_surrogate=False,
+        use_gle=False,
+        config=config,
+    )
+
+    assert basin_budgets == [4]
+    assert counter.budget == 16
+    assert counter.n == counter.budget
+    assert counter.objective_evals > basin_budgets[0]
+
+
+def test_anneal_sota_qmc_hybrid_continues_after_boundary_qmc_slice(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    qmc_calls = []
+
+    class FakeBounds:
+        def __init__(self, low, high, slack):
+            self.low = np.asarray(low, dtype=np.float64)
+            self.high = np.asarray(high, dtype=np.float64)
+            self.slack = slack
+
+    class FakeObjective:
+        def __init__(self, fn, bounds, grad_fn=None):
+            self.fn = fn
+            self.bounds = bounds
+            self.grad_fn = grad_fn
+
+    def qmc_polish_objective(objective, n_starts, max_fevals_per_start, **kwargs):
+        qmc_calls.append(
+            (
+                counter.budget,
+                int(n_starts),
+                int(max_fevals_per_start),
+                int(kwargs["top_k"]),
+            )
+        )
+        value = objective.fn(np.zeros(3, dtype=np.float64))
+        objective.grad_fn(np.zeros(3, dtype=np.float64))
+        return {
+            "best_val": min(-4.0, value),
+            "best_pos": np.zeros(3, dtype=np.float64),
+            "n_evals": 1,
+            "n_grads": 1,
+        }
+
+    _install_fake_anneal_module(
+        monkeypatch,
+        Bounds=FakeBounds,
+        PyObjective=FakeObjective,
+        qmc_polish_objective=qmc_polish_objective,
+    )
+    monkeypatch.setattr(anneal_sota, "HAS_SURROGATES", False, raising=False)
+    monkeypatch.setattr(anneal_sota, "HAS_LIBRARY_GLE", False, raising=False)
+
+    def sphere(x):
+        x = np.asarray(x, dtype=np.float64)
+        return float(np.dot(x, x))
+
+    def grad(x):
+        x = np.asarray(x, dtype=np.float64)
+        return 2.0 * x
+
+    config = anneal_sota.AnnealHybridConfig(
+        best1bin_enabled=False,
+        shifted_qmc_polish_enabled=False,
+        boundary_qmc_polish_min_dimension=3,
+        boundary_qmc_polish_max_dimension=3,
+        boundary_qmc_polish_budget_divisor=2,
+        qmc_min_starts=4,
+        qmc_starts_per_polish=1,
+        population_min=4,
+        population_dim_multiplier=1,
+        population_max=4,
+        pilot_budget_divisor=1,
+    )
+    counter = sota_cutest.Counter(sphere, budget=16)
+
+    best = anneal_sota.qmc_annealed_hybrid(
+        counter,
+        np.full(3, -1.0),
+        np.full(3, 1.0),
+        dim=3,
+        grad=grad,
+        rng=np.random.default_rng(37),
+        k_polish=1,
+        n_polish=100,
+        use_surrogate=False,
+        use_gle=False,
+        config=config,
+    )
+
+    assert qmc_calls == [(8, 4, 2, 1)]
+    assert counter.budget == 16
+    assert counter.n == counter.budget
+    assert counter.objective_evals > 1
+    assert counter.grad_evals >= 1
+    assert best <= -4.0
+
+
+def test_anneal_sota_qmc_hybrid_continues_after_trust_region_qmc_slice(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    poll_calls = []
+
+    class FakeBounds:
+        def __init__(self, low, high, slack):
+            self.low = np.asarray(low, dtype=np.float64)
+            self.high = np.asarray(high, dtype=np.float64)
+            self.slack = slack
+
+    class FakeObjective:
+        def __init__(self, fn, bounds, grad_fn=None):
+            self.fn = fn
+            self.bounds = bounds
+            self.grad_fn = grad_fn
+
+    def qmc_trust_region_poll_objective(
+        objective,
+        center,
+        max_evals,
+        *,
+        seed,
+        radius_fraction,
+        n_levels,
+        points_per_level,
+    ):
+        del seed
+        poll_calls.append(
+            (
+                counter.budget,
+                int(max_evals),
+                float(radius_fraction),
+                int(n_levels),
+                int(points_per_level),
+                np.asarray(center, dtype=np.float64).tolist(),
+            )
+        )
+        objective.fn(np.zeros(3, dtype=np.float64))
+        return {
+            "best_val": -6.0,
+            "best_pos": np.zeros(3, dtype=np.float64),
+            "n_evals": 1,
+            "n_grads": 0,
+        }
+
+    _install_fake_anneal_module(
+        monkeypatch,
+        Bounds=FakeBounds,
+        PyObjective=FakeObjective,
+        qmc_trust_region_poll_objective=qmc_trust_region_poll_objective,
+    )
+    monkeypatch.setattr(anneal_sota, "HAS_SURROGATES", False, raising=False)
+    monkeypatch.setattr(anneal_sota, "HAS_LIBRARY_GLE", False, raising=False)
+
+    def sphere(x):
+        x = np.asarray(x, dtype=np.float64)
+        return float(np.dot(x, x))
+
+    config = anneal_sota.AnnealHybridConfig(
+        best1bin_enabled=False,
+        boundary_qmc_polish_enabled=False,
+        shifted_qmc_polish_enabled=False,
+        trust_region_qmc_poll_min_dimension=3,
+        trust_region_qmc_poll_max_dimension=3,
+        trust_region_qmc_poll_budget_divisor=2,
+        trust_region_qmc_poll_radius_fraction=0.0,
+        trust_region_qmc_poll_levels=2,
+        trust_region_qmc_poll_points_per_level=0,
+        population_min=4,
+        population_dim_multiplier=1,
+        population_max=4,
+        pilot_budget_divisor=1,
+    )
+    counter = sota_cutest.Counter(sphere, budget=16)
+
+    best = anneal_sota.qmc_annealed_hybrid(
+        counter,
+        np.full(3, -1.0),
+        np.full(3, 1.0),
+        dim=3,
+        grad=None,
+        rng=np.random.default_rng(41),
+        n_polish=100,
+        use_surrogate=False,
+        use_gle=False,
+        config=config,
+        anchor=np.full(3, 0.25),
+    )
+
+    assert poll_calls == [(8, 8, 0.0, 2, 0, [0.25, 0.25, 0.25])]
+    assert counter.budget == 16
+    assert counter.n == counter.budget
+    assert counter.objective_evals > 1
+    assert counter.grad_evals == 0
+    assert best <= -6.0
+
+
+def test_anneal_sota_qmc_hybrid_trust_polls_scheduled_native_polish(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    trust_calls = []
+    native_calls = 0
+
+    class FakeBounds:
+        def __init__(self, low, high, slack):
+            self.low = np.asarray(low, dtype=np.float64)
+            self.high = np.asarray(high, dtype=np.float64)
+            self.slack = slack
+
+    class FakeObjective:
+        def __init__(self, fn, bounds, grad_fn=None):
+            self.fn = fn
+            self.bounds = bounds
+            self.grad_fn = grad_fn
+
+    def qmc_trust_region_poll_objective(
+        objective,
+        center,
+        max_evals,
+        *,
+        seed,
+        radius_fraction,
+        n_levels,
+        points_per_level,
+    ):
+        del seed, radius_fraction, n_levels, points_per_level
+        trust_calls.append((counter.budget, int(max_evals), center.tolist()))
+        objective.fn(np.zeros(3, dtype=np.float64))
+        return {
+            "best_val": -7.0,
+            "best_pos": np.zeros(3, dtype=np.float64),
+            "n_evals": 1,
+            "n_grads": 0,
+        }
+
+    def native_qmc_polish(counter_arg, jac, low, high, rng, *, k_polish, config):
+        del counter_arg, jac, low, high, rng, k_polish, config
+        nonlocal native_calls
+        native_calls += 1
+        if native_calls == 1:
+            return {
+                "best_val": -2.0,
+                "best_pos": np.full(3, 0.5, dtype=np.float64),
+            }
+        return None
+
+    _install_fake_anneal_module(
+        monkeypatch,
+        Bounds=FakeBounds,
+        PyObjective=FakeObjective,
+        qmc_trust_region_poll_objective=qmc_trust_region_poll_objective,
+    )
+    monkeypatch.setattr(anneal_sota, "_native_qmc_polish", native_qmc_polish)
+    monkeypatch.setattr(anneal_sota, "HAS_SURROGATES", False, raising=False)
+    monkeypatch.setattr(anneal_sota, "HAS_LIBRARY_GLE", False, raising=False)
+    monkeypatch.setattr(
+        anneal_sota,
+        "low_discrepancy_population",
+        lambda low, high, n, skip=1, rng=None: np.zeros((n, len(low))),
+        raising=False,
+    )
+
+    def sphere(x):
+        x = np.asarray(x, dtype=np.float64)
+        return float(np.dot(x, x))
+
+    def grad(x):
+        x = np.asarray(x, dtype=np.float64)
+        return 2.0 * x
+
+    config = anneal_sota.AnnealHybridConfig(
+        best1bin_enabled=False,
+        boundary_qmc_polish_enabled=False,
+        shifted_qmc_polish_enabled=False,
+        trust_region_qmc_poll_min_dimension=3,
+        trust_region_qmc_poll_max_dimension=3,
+        trust_region_qmc_poll_budget_divisor=2,
+        trust_region_qmc_poll_levels=2,
+        population_min=4,
+        population_dim_multiplier=1,
+        population_max=4,
+        pilot_budget_divisor=1,
+    )
+    counter = sota_cutest.Counter(sphere, budget=16)
+
+    best = anneal_sota.qmc_annealed_hybrid(
+        counter,
+        np.full(3, -1.0),
+        np.full(3, 1.0),
+        dim=3,
+        grad=grad,
+        rng=np.random.default_rng(43),
+        n_polish=100,
+        use_surrogate=False,
+        use_gle=False,
+        config=config,
+    )
+
+    assert trust_calls
+    assert trust_calls[0][2] == [0.5, 0.5, 0.5]
+    assert counter.budget == 16
+    assert counter.n == counter.budget
+    assert best <= -7.0
+
+
+def test_anneal_sota_qmc_hybrid_continues_after_shifted_qmc_slice(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    shifted_calls = []
+
+    def shifted_qmc_polish(
+        obj_fn,
+        grad_fn,
+        low,
+        high,
+        n_starts,
+        max_fevals_per_start,
+        *,
+        seed,
+        n_replicates,
+        step0,
+        grad_tol,
+        top_k,
+    ):
+        del low, high, seed, step0, grad_tol
+        shifted_calls.append(
+            (
+                counter.budget,
+                int(n_starts),
+                int(max_fevals_per_start),
+                int(n_replicates),
+                int(top_k),
+            )
+        )
+        obj_fn(np.zeros(3, dtype=np.float64))
+        grad_fn(np.zeros(3, dtype=np.float64))
+        return {
+            "best_val": -3.0,
+            "best_pos": np.zeros(3, dtype=np.float64),
+            "n_evals": 1,
+            "n_grads": 1,
+        }
+
+    _install_fake_anneal_module(
+        monkeypatch,
+        shifted_qmc_polish=shifted_qmc_polish,
+    )
+    monkeypatch.setattr(anneal_sota, "HAS_SURROGATES", False, raising=False)
+    monkeypatch.setattr(anneal_sota, "HAS_LIBRARY_GLE", False, raising=False)
+
+    def sphere(x):
+        x = np.asarray(x, dtype=np.float64)
+        return float(np.dot(x, x))
+
+    def grad(x):
+        x = np.asarray(x, dtype=np.float64)
+        return 2.0 * x
+
+    config = anneal_sota.AnnealHybridConfig(
+        best1bin_enabled=False,
+        shifted_qmc_polish_min_dimension=3,
+        shifted_qmc_polish_max_dimension=3,
+        shifted_qmc_polish_budget_divisor=2,
+        shifted_qmc_polish_chain_count=1,
+        population_min=4,
+        population_dim_multiplier=1,
+        population_max=4,
+        pilot_budget_divisor=1,
+    )
+    counter = sota_cutest.Counter(sphere, budget=16)
+
+    best = anneal_sota.qmc_annealed_hybrid(
+        counter,
+        np.full(3, -1.0),
+        np.full(3, 1.0),
+        dim=3,
+        grad=grad,
+        rng=np.random.default_rng(31),
+        n_polish=100,
+        use_surrogate=False,
+        use_gle=False,
+        config=config,
+    )
+
+    assert shifted_calls == [(8, 3, 2, 1, 1)]
+    assert counter.budget == 16
+    assert counter.n == counter.budget
+    assert counter.objective_evals > 1
+    assert counter.grad_evals >= 1
+    assert best <= -3.0
+
+
+def test_sota_cutest_streams_rows_as_methods_finish():
+    from experiments.scripts import sota_cutest
+
+    class FlushCountingStream(io.StringIO):
+        def __init__(self):
+            super().__init__()
+            self.flush_count = 0
+
+        def flush(self):
+            self.flush_count += 1
+            return super().flush()
+
+    stream = FlushCountingStream()
+    writer = csv.DictWriter(stream, fieldnames=sota_cutest.FIELDNAMES)
+    writer.writeheader()
+    row = {
+        "problem": "BOX3",
+        "dim": 3,
+        "method": "hybrid_de",
+        "seed": 0,
+        "best": -1.25,
+        "evals": 80,
+    }
+
+    sota_cutest._write_sota_row(writer, stream, row)
+
+    assert stream.flush_count == 1
+    lines = stream.getvalue().splitlines()
+    assert lines[0] == "problem,dim,method,seed,best,evals"
+    assert lines[1] == "BOX3,3,hybrid_de,0,-1.25,80"
+
+
+def test_sota_cutest_shards_targets_by_stable_index():
+    from experiments.scripts import sota_cutest
+
+    targets = ["A", "B", "C", "D", "E", "F"]
+
+    assert sota_cutest._shard_targets(targets, shard_index=0, shard_count=3) == [
+        "A",
+        "D",
+    ]
+    assert sota_cutest._shard_targets(targets, shard_index=1, shard_count=3) == [
+        "B",
+        "E",
+    ]
+    assert sota_cutest._shard_targets(targets, shard_index=2, shard_count=3) == [
+        "C",
+        "F",
+    ]
+    with pytest.raises(ValueError, match="shard_count"):
+        sota_cutest._shard_targets(targets, shard_index=0, shard_count=0)
+    with pytest.raises(ValueError, match="shard_index"):
+        sota_cutest._shard_targets(targets, shard_index=3, shard_count=3)
+
+
+def test_sota_cutest_uses_design_bounds_and_anchor():
+    from experiments.scripts import sota_cutest
+
+    class Problem:
+        low = np.array([-10.0, -10.0])
+        high = np.array([10.0, 10.0])
+        design_low = np.array([-1.0, -2.0])
+        design_high = np.array([3.0, 4.0])
+        x0 = np.array([0.5, -0.25])
+
+    low, high, anchor = sota_cutest._comparison_box(Problem())
+
+    np.testing.assert_allclose(low, Problem.design_low)
+    np.testing.assert_allclose(high, Problem.design_high)
+    np.testing.assert_allclose(anchor, Problem.x0)
+
+
+def test_sota_cutest_hybrid_passes_anchor_to_core(monkeypatch):
+    from experiments.scripts import sota_cutest
+
+    captured = {}
+
+    def fake_hybrid(counter, low, high, dim, grad, rng, **kwargs):
+        del counter, low, high, dim, grad, rng
+        captured["anchor"] = kwargs["anchor"]
+        return -1.0
+
+    monkeypatch.setattr(sota_cutest, "qmc_annealed_hybrid", fake_hybrid)
+
+    anchor = np.array([0.25, -0.5], dtype=np.float64)
+    best = sota_cutest.hybrid_de(
+        object(),
+        np.array([-1.0, -1.0], dtype=np.float64),
+        np.array([1.0, 1.0], dtype=np.float64),
+        2,
+        None,
+        np.random.default_rng(3),
+        anchor=anchor,
+    )
+
+    assert best == -1.0
+    np.testing.assert_allclose(captured["anchor"], anchor)
 
 
 def test_anneal_sota_qmc_hybrid_uses_native_gradient_handle(monkeypatch):
@@ -4195,6 +5846,7 @@ def test_anneal_sota_qmc_hybrid_uses_native_gradient_handle(monkeypatch):
         n_polish=2,
         k_polish=1,
         config=anneal_sota.AnnealHybridConfig(
+            best1bin_enabled=False,
             qmc_min_starts=5,
             qmc_starts_per_polish=1,
         ),
@@ -4205,6 +5857,64 @@ def test_anneal_sota_qmc_hybrid_uses_native_gradient_handle(monkeypatch):
     assert counter.objective_evals > 0
     assert counter.grad_evals > 0
     assert best <= -3.0
+
+
+def test_anneal_sota_qmc_hybrid_anchors_initial_qmc_population(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    anchor = np.array([0.5, -0.5], dtype=np.float64)
+
+    def qmc_population(low, high, n, skip=1, rng=None):
+        del low, high, skip, rng
+        return np.array(
+            [
+                [-0.75, -0.75],
+                [-0.25, 0.25],
+                [0.25, 0.25],
+                [0.75, 0.75],
+            ][: int(n)],
+            dtype=np.float64,
+        )
+
+    monkeypatch.setattr(
+        anneal_sota,
+        "low_discrepancy_population",
+        qmc_population,
+        raising=False,
+    )
+    monkeypatch.setattr(anneal_sota, "HAS_SURROGATES", False, raising=False)
+    monkeypatch.setattr(anneal_sota, "HAS_LIBRARY_GLE", False, raising=False)
+
+    def objective(x):
+        x = np.asarray(x, dtype=np.float64)
+        if np.allclose(x, anchor):
+            return -5.0
+        return float(np.sum(x * x))
+
+    counter = sota_cutest.Counter(objective, budget=4)
+    best = anneal_sota.qmc_annealed_hybrid(
+        counter,
+        np.array([-1.0, -1.0], dtype=np.float64),
+        np.array([1.0, 1.0], dtype=np.float64),
+        dim=2,
+        grad=None,
+        rng=np.random.default_rng(29),
+        n_polish=100,
+        use_surrogate=False,
+        use_gle=False,
+        anchor=anchor,
+        config=anneal_sota.AnnealHybridConfig(
+            best1bin_enabled=False,
+            population_min=4,
+            population_dim_multiplier=1,
+            population_max=4,
+            scout_budget_divisor=1,
+        ),
+    )
+
+    assert counter.n == 4
+    assert best == -5.0
 
 
 def test_anneal_sota_low_discrepancy_population_is_deterministic(monkeypatch):
@@ -4307,9 +6017,10 @@ def test_anneal_sota_qmc_hybrid_routes_surrogate_gle_and_native_polish(monkeypat
 
     def fake_gle(counter, grad, low, high, **k):
         calls["gle"] += 1
-        assert k["omega0"] == 0.2
+        assert k["omega0"] is None
         assert k["dt"] == 0.2
         assert k["n_epochs"] == 40
+        assert np.asarray(k["x0"], dtype=np.float64).shape == (2,)
         assert 2 * int(k["max_fevals"]) <= counter.budget - counter.n
         grad(np.zeros(2))
         for _ in range(5):
@@ -4391,6 +6102,10 @@ def test_anneal_sota_qmc_hybrid_routes_surrogate_gle_and_native_polish(monkeypat
         use_surrogate=True,
         surrogate_kind="tensor",
         use_gle=True,
+        config=anneal_sota.AnnealHybridConfig(
+            best1bin_enabled=False,
+            gle_min_dimension=1,
+        ),
     )
 
     assert calls["tensor_build"] >= 1
@@ -4431,8 +6146,447 @@ def test_anneal_sota_qmc_hybrid_routes_surrogate_gle_and_native_polish(monkeypat
         n_polish=1,
         surrogate_kind="additive",
         use_gle=False,
+        config=anneal_sota.AnnealHybridConfig(best1bin_enabled=False),
     )
     assert calls2["additive_fit"] == 1
+
+
+def test_anneal_sota_qmc_hybrid_skips_gle_below_configured_dimension(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    calls = {"gle": 0}
+
+    def fake_gle(*args, **kwargs):
+        calls["gle"] += 1
+        return {"best_val": -1.0}
+
+    monkeypatch.setattr(anneal_sota, "HAS_SURROGATES", False, raising=False)
+    monkeypatch.setattr(anneal_sota, "HAS_LIBRARY_GLE", True, raising=False)
+    monkeypatch.setattr(anneal_sota, "library_gle_langevin", fake_gle, raising=False)
+    monkeypatch.setattr(
+        anneal_sota,
+        "low_discrepancy_population",
+        lambda low, high, n, skip=1, rng=None: np.zeros((n, len(low))),
+        raising=False,
+    )
+
+    def sphere(x):
+        x = np.asarray(x, dtype=np.float64)
+        return float(np.sum(x * x))
+
+    def grad(x):
+        x = np.asarray(x, dtype=np.float64)
+        return 2.0 * x
+
+    counter = sota_cutest.Counter(sphere, budget=160)
+    best = anneal_sota.qmc_annealed_hybrid(
+        counter,
+        np.array([-1.0, -1.0]),
+        np.array([1.0, 1.0]),
+        dim=2,
+        grad=grad,
+        rng=np.random.default_rng(1),
+        n_polish=1,
+        k_polish=1,
+        use_surrogate=False,
+        use_gle=True,
+    )
+
+    assert calls["gle"] == 0
+    assert best < 0.5
+
+
+def test_anneal_sota_qmc_hybrid_zoom_refines_narrow_elite_basin(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    target = np.array([0.125, -0.25], dtype=np.float64)
+    shoulders = np.array([0.32, -0.12], dtype=np.float64)
+    calls = {"zoom": 0}
+
+    def fake_zoom_population(low, high, n, skip=1, rng=None):
+        low = np.asarray(low, dtype=np.float64)
+        high = np.asarray(high, dtype=np.float64)
+        if np.all(low < target) and np.all(target < high):
+            calls["zoom"] += 1
+            rows = np.tile(target, (int(n), 1))
+            if int(n) > 1:
+                rows[1:] = 0.5 * (low + high)
+            return rows
+        return np.tile(0.5 * (low + high), (int(n), 1))
+
+    _install_fake_anneal_module(monkeypatch)
+    monkeypatch.setattr(
+        anneal_sota,
+        "low_discrepancy_population",
+        fake_zoom_population,
+        raising=False,
+    )
+    monkeypatch.setattr(anneal_sota, "HAS_SURROGATES", False, raising=False)
+    monkeypatch.setattr(anneal_sota, "HAS_LIBRARY_GLE", False, raising=False)
+
+    def needle(x):
+        x = np.asarray(x, dtype=np.float64)
+        shoulder = -1.0 + float(np.sum((x - shoulders) ** 2))
+        if np.linalg.norm(x - target, ord=np.inf) <= 1e-12:
+            return -100.0
+        return shoulder
+
+    counter = sota_cutest.Counter(needle, budget=80)
+    best = anneal_sota.qmc_annealed_hybrid(
+        counter,
+        np.array([-1.0, -1.0]),
+        np.array([1.0, 1.0]),
+        dim=2,
+        grad=None,
+        rng=np.random.default_rng(23),
+        n_polish=4,
+        k_polish=1,
+        use_surrogate=False,
+        use_gle=False,
+        config=anneal_sota.AnnealHybridConfig(
+            best1bin_enabled=False,
+            population_min=4,
+            population_dim_multiplier=1,
+            population_max=4,
+            scout_budget_divisor=1,
+            elite_zoom_budget_divisor=4,
+            elite_zoom_candidates_per_member=3,
+            elite_zoom_levels=2,
+            elite_zoom_elite_count=2,
+            elite_zoom_radius_fraction=0.25,
+            elite_zoom_radius_shrink=0.25,
+        ),
+    )
+
+    assert calls["zoom"] > 0
+    assert counter.n <= counter.budget
+    assert best == -100.0
+
+
+def test_anneal_sota_differential_trial_can_use_elite_base():
+    from experiments import anneal_sota
+
+    class FixedRng:
+        def __init__(self):
+            self.random_calls = 0
+
+        def choice(self, values, size, replace=False):
+            assert not replace
+            return np.asarray(values[:size])
+
+        def random(self, size=None):
+            self.random_calls += 1
+            if size is None:
+                return 0.0
+            return np.zeros(size, dtype=np.float64)
+
+        def integers(self, high):
+            return 0
+
+    pop = [
+        np.array([0.0, 0.0], dtype=np.float64),
+        np.array([0.25, 0.25], dtype=np.float64),
+        np.array([0.75, 0.25], dtype=np.float64),
+        np.array([0.25, 0.75], dtype=np.float64),
+    ]
+    best_x = np.array([0.5, 0.5], dtype=np.float64)
+
+    trial = anneal_sota._differential_trial(
+        pop,
+        best_x,
+        i=0,
+        fi=0.5,
+        cri=1.0,
+        rng=FixedRng(),
+        low=np.array([-1.0, -1.0], dtype=np.float64),
+        high=np.array([1.0, 1.0], dtype=np.float64),
+        config=anneal_sota.AnnealHybridConfig(elite_differential_probability=1.0),
+    )
+
+    np.testing.assert_allclose(trial, np.array([0.75, 0.25]))
+
+
+def test_anneal_sota_differential_trial_zero_elite_probability_preserves_rand_path():
+    from experiments import anneal_sota
+
+    class CountingRng:
+        def __init__(self):
+            self.scalar_random_calls = 0
+            self.vector_random_calls = 0
+
+        def choice(self, values, size, replace=False):
+            assert not replace
+            return np.asarray(values[:size])
+
+        def random(self, size=None):
+            if size is None:
+                self.scalar_random_calls += 1
+                return 0.0
+            self.vector_random_calls += 1
+            return np.zeros(size, dtype=np.float64)
+
+        def integers(self, high):
+            return 0
+
+    pop = [
+        np.array([0.0, 0.0], dtype=np.float64),
+        np.array([0.25, 0.25], dtype=np.float64),
+        np.array([0.75, 0.25], dtype=np.float64),
+        np.array([0.25, 0.75], dtype=np.float64),
+    ]
+    rng = CountingRng()
+
+    trial = anneal_sota._differential_trial(
+        pop,
+        np.array([0.5, 0.5], dtype=np.float64),
+        i=0,
+        fi=0.5,
+        cri=1.0,
+        rng=rng,
+        low=np.array([-1.0, -1.0], dtype=np.float64),
+        high=np.array([1.0, 1.0], dtype=np.float64),
+        config=anneal_sota.AnnealHybridConfig(elite_differential_probability=0.0),
+    )
+
+    np.testing.assert_allclose(trial, np.array([0.5, 0.0]))
+    assert rng.scalar_random_calls == 0
+    assert rng.vector_random_calls == 1
+
+
+def test_anneal_sota_qmc_best1bin_scout_uses_low_discrepancy_elite_step(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    target = np.array([0.5, -0.5], dtype=np.float64)
+
+    class FixedRng:
+        def choice(self, values, size, replace=False):
+            assert not replace
+            return np.asarray(values[:size])
+
+        def random(self, size=None):
+            if size is None:
+                return 0.0
+            return np.zeros(size, dtype=np.float64)
+
+        def integers(self, high):
+            return 0
+
+    def initial_population(low, high, n, skip=1, rng=None):
+        assert int(n) >= 4
+        return np.array(
+            [
+                [0.0, 0.0],
+                [0.25, -0.25],
+                [0.75, -0.25],
+                [0.25, 0.25],
+            ],
+            dtype=np.float64,
+        )
+
+    monkeypatch.setattr(
+        anneal_sota,
+        "low_discrepancy_population",
+        initial_population,
+        raising=False,
+    )
+
+    def needle(x):
+        x = np.asarray(x, dtype=np.float64)
+        if np.linalg.norm(x - target, ord=np.inf) <= 1e-12:
+            return -50.0
+        return float(np.sum(x * x))
+
+    counter = sota_cutest.Counter(needle, budget=12)
+    best = anneal_sota._qmc_best1bin_scout(
+        counter,
+        np.array([-1.0, -1.0], dtype=np.float64),
+        np.array([1.0, 1.0], dtype=np.float64),
+        dim=2,
+        rng=FixedRng(),
+        max_evals=12,
+        config=anneal_sota.AnnealHybridConfig(
+            best1bin_population_min=4,
+            best1bin_population_dim_multiplier=1,
+            best1bin_population_max=4,
+            best1bin_weight_min=1.0,
+            best1bin_weight_span=0.0,
+            best1bin_crossover_rate=1.0,
+            best1bin_decision_budget_divisor=0,
+        ),
+    )
+
+    assert counter.n <= counter.budget
+    assert best == -50.0
+
+
+def test_anneal_sota_qmc_best1bin_scout_stops_without_early_progress(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    class FixedRng:
+        def choice(self, values, size, replace=False):
+            assert not replace
+            return np.asarray(values[:size])
+
+        def random(self, size=None):
+            if size is None:
+                return 0.0
+            return np.zeros(size, dtype=np.float64)
+
+        def integers(self, high):
+            return 0
+
+    def initial_population(low, high, n, skip=1, rng=None):
+        assert int(n) >= 4
+        return np.array(
+            [
+                [0.0, 0.0],
+                [0.25, -0.25],
+                [0.75, -0.25],
+                [0.25, 0.25],
+            ],
+            dtype=np.float64,
+        )
+
+    monkeypatch.setattr(
+        anneal_sota,
+        "low_discrepancy_population",
+        initial_population,
+        raising=False,
+    )
+
+    def plateau(x):
+        x = np.asarray(x, dtype=np.float64)
+        return 10.0 + float(np.sum(x * x))
+
+    counter = sota_cutest.Counter(plateau, budget=40)
+    best = anneal_sota._qmc_best1bin_scout(
+        counter,
+        np.array([-1.0, -1.0], dtype=np.float64),
+        np.array([1.0, 1.0], dtype=np.float64),
+        dim=2,
+        rng=FixedRng(),
+        max_evals=40,
+        config=anneal_sota.AnnealHybridConfig(
+            best1bin_population_min=4,
+            best1bin_population_dim_multiplier=1,
+            best1bin_population_max=4,
+            best1bin_weight_min=1.0,
+            best1bin_weight_span=0.0,
+            best1bin_crossover_rate=1.0,
+            best1bin_decision_budget_divisor=4,
+            best1bin_decision_min_evals=0,
+            best1bin_continue_value_floor=0.0,
+            best1bin_continue_min_relative_improvement=0.5,
+            best1bin_relative_improvement_scale_floor=1.0,
+        ),
+    )
+
+    assert counter.n == 10
+    assert best > 0.0
+
+
+def test_anneal_sota_qmc_best1bin_scout_uses_copied_rng():
+    from experiments import anneal_sota
+
+    rng = np.random.default_rng(123)
+    clone = anneal_sota._copy_generator(rng)
+    expected = np.random.default_rng(123)
+
+    assert clone.random(5).tolist() == pytest.approx(expected.random(5).tolist())
+    expected = np.random.default_rng(123)
+    assert rng.random(5).tolist() == pytest.approx(expected.random(5).tolist())
+
+
+def test_anneal_sota_qmc_hybrid_tries_shifted_best1bin_replicas(monkeypatch):
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    calls = []
+
+    def fake_scout(counter, low, high, *, dim, rng, max_evals, config):
+        calls.append(max_evals)
+        counter.n += min(max_evals, 2)
+        counter.objective_evals += min(max_evals, 2)
+        value = 1.0 if len(calls) == 1 else -1.0
+        counter.best = min(counter.best, value)
+        return value
+
+    monkeypatch.setattr(anneal_sota, "_qmc_best1bin_scout", fake_scout)
+    monkeypatch.setattr(anneal_sota, "HAS_SURROGATES", False, raising=False)
+    monkeypatch.setattr(anneal_sota, "HAS_LIBRARY_GLE", False, raising=False)
+    monkeypatch.setattr(
+        anneal_sota,
+        "low_discrepancy_population",
+        lambda low, high, n, skip=1, rng=None: np.zeros((n, len(low))),
+        raising=False,
+    )
+
+    def sphere(x):
+        x = np.asarray(x, dtype=np.float64)
+        return float(np.sum(x * x))
+
+    counter = sota_cutest.Counter(sphere, budget=20)
+    best = anneal_sota.qmc_annealed_hybrid(
+        counter,
+        np.array([-1.0, -1.0]),
+        np.array([1.0, 1.0]),
+        dim=2,
+        grad=None,
+        rng=np.random.default_rng(5),
+        n_polish=100,
+        config=anneal_sota.AnnealHybridConfig(
+            population_min=4,
+            population_dim_multiplier=1,
+            best1bin_replicates=3,
+            best1bin_required_population=4,
+            best1bin_population_min=4,
+            best1bin_population_dim_multiplier=1,
+            best1bin_population_max=4,
+        ),
+    )
+
+    assert len(calls) == 2
+    assert calls[1] < calls[0]
+    assert best <= -1.0
+
+
+def test_anneal_sota_annealed_basin_polish_descends_bounded_quadratic():
+    from experiments import anneal_sota
+    from experiments.scripts import sota_cutest
+
+    target = np.array([0.2, -0.3, 0.1], dtype=np.float64)
+
+    def shifted_sphere(x):
+        x = np.asarray(x, dtype=np.float64)
+        diff = x - target
+        return float(np.dot(diff, diff))
+
+    def grad(x):
+        x = np.asarray(x, dtype=np.float64)
+        return 2.0 * (x - target)
+
+    counter = sota_cutest.Counter(shifted_sphere, budget=80)
+    best = anneal_sota._annealed_basin_polish(
+        counter,
+        grad,
+        np.full(3, -1.0),
+        np.full(3, 1.0),
+        3,
+        np.random.default_rng(7),
+        anneal_sota.AnnealHybridConfig(
+            basin_polish_step=0.1,
+            basin_polish_local_budget=10,
+        ),
+    )
+
+    assert counter.n <= counter.budget
+    assert counter.objective_evals > 0
+    assert counter.grad_evals > 0
+    assert best <= 1e-10
 
 
 def test_anneal_sota_qmc_hybrid_rejects_surrogate_without_sample(monkeypatch):
@@ -4467,6 +6621,7 @@ def test_anneal_sota_qmc_hybrid_rejects_surrogate_without_sample(monkeypatch):
         return 2.0 * x
 
     config = anneal_sota.AnnealHybridConfig(
+        best1bin_enabled=False,
         population_min=4,
         population_dim_multiplier=1,
         population_max=4,
@@ -4534,6 +6689,7 @@ def test_anneal_sota_qmc_hybrid_ignores_nonfinite_surrogate_values(monkeypatch):
         return 2.0 * (x + 0.25)
 
     config = anneal_sota.AnnealHybridConfig(
+        best1bin_enabled=False,
         population_min=4,
         population_dim_multiplier=1,
         population_max=4,

@@ -1,14 +1,22 @@
 //! Bounded local refinement used as the deterministic polish stage after a
 //! stochastic annealing or pilot phase.
 
+use eindir_core::Bounds;
 use eindir_core::Gradient;
 use eindir_core::Objective;
 use ndarray::{Array1, Array2};
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+
+use crate::accept::{AcceptRule, TsallisAccept};
+use crate::cool::{Cooling, TsallisCool};
+use crate::movekernel::{MoveKernel, TsallisVisit};
 
 const ARMIJO_SUFFICIENT_DECREASE: f64 = 1e-4;
 const BACKTRACK_SHRINK: f64 = 0.5;
 const MIN_BACKTRACK_STEP: f64 = f64::EPSILON;
 const FULL_LINE_SEARCH_STEP: f64 = 1.0;
+const TRUST_REGION_RADIUS_DIMENSION_SCALE: f64 = 2.0;
 
 /// Result of bounded local refinement.
 #[derive(Clone, Debug)]
@@ -48,6 +56,27 @@ pub struct QmcPolishResult {
     pub polished_projected_grad_norms: Vec<f64>,
     /// Stationarity flags returned by each local refinement, in polish order.
     pub polished_stationary: Vec<bool>,
+}
+
+fn sample_index_excluding<R: Rng + ?Sized>(rng: &mut R, len: usize, excluded: usize) -> usize {
+    let mut idx = rng.random_range(0..(len - 1));
+    if idx >= excluded {
+        idx += 1;
+    }
+    idx
+}
+
+fn sample_two_indices_excluding<R: Rng + ?Sized>(
+    rng: &mut R,
+    len: usize,
+    excluded: usize,
+) -> (usize, usize) {
+    let first = sample_index_excluding(rng, len, excluded);
+    let mut second = sample_index_excluding(rng, len, excluded);
+    while second == first {
+        second = sample_index_excluding(rng, len, excluded);
+    }
+    (first, second)
 }
 
 fn projected_gradient(
@@ -122,6 +151,23 @@ fn box_diagonal(low: &Array1<f64>, high: &Array1<f64>) -> f64 {
         })
         .sum::<f64>()
         .sqrt()
+}
+
+fn unit_coordinate(pos: f64, low: f64, high: f64) -> f64 {
+    let width = high - low;
+    if width > 0.0 && width.is_finite() {
+        ((pos - low) / width).clamp(0.0, 1.0)
+    } else {
+        0.5
+    }
+}
+
+fn unit_to_box(unit: &Array1<f64>, low: &Array1<f64>, high: &Array1<f64>) -> Array1<f64> {
+    Array1::from_iter(
+        unit.iter()
+            .enumerate()
+            .map(|(axis, value)| low[axis] + (high[axis] - low[axis]) * (*value).clamp(0.0, 1.0)),
+    )
 }
 
 fn initial_line_search_step(direction: &Array1<f64>, low: &Array1<f64>, high: &Array1<f64>) -> f64 {
@@ -401,6 +447,392 @@ where
         polished_values,
         polished_projected_grad_norms,
         polished_stationary,
+    }
+}
+
+/// Run a QMC-initialized `best/1/bin` differential-evolution scout.
+pub fn qmc_best1bin_scout<O>(
+    obj: &O,
+    max_evals: usize,
+    seed: u64,
+    population_size: usize,
+    weight_min: f64,
+    weight_span: f64,
+    crossover_rate: f64,
+) -> QmcPolishResult
+where
+    O: Objective<f64>,
+{
+    assert!(max_evals > 0, "max_evals must be positive");
+    assert!(population_size >= 4, "population_size must be at least 4");
+    assert!(
+        max_evals >= population_size,
+        "max_evals must cover the initial population"
+    );
+    assert!(
+        weight_min.is_finite() && weight_min >= 0.0,
+        "weight_min must be finite and non-negative"
+    );
+    assert!(
+        weight_span.is_finite() && weight_span >= 0.0,
+        "weight_span must be finite and non-negative"
+    );
+    assert!(
+        crossover_rate.is_finite() && (0.0..=1.0).contains(&crossover_rate),
+        "crossover_rate must be in [0, 1]"
+    );
+
+    let bounds = obj.bounds();
+    let dim = bounds.dims;
+    assert!(dim > 0, "objective dimension must be positive");
+    let mut rng = StdRng::seed_from_u64(seed);
+    let starts = eindir_core::shifted_low_discrepancy_points(
+        bounds,
+        population_size,
+        crate::runner::qmc_skip_from_seed(seed),
+        seed,
+    );
+    let mut population: Vec<Array1<f64>> = starts
+        .outer_iter()
+        .map(|point| bounds.clip(point))
+        .collect();
+    let mut values = Vec::with_capacity(population_size);
+    let mut best_pos = population[0].clone();
+    let mut best_val = f64::INFINITY;
+    let mut n_evals = 0usize;
+
+    for point in &population {
+        let value = obj.eval(point.view());
+        n_evals += 1;
+        values.push(value);
+        if value.is_finite() && value < best_val {
+            best_val = value;
+            best_pos = point.clone();
+        }
+    }
+
+    while n_evals < max_evals {
+        let weight = weight_min + weight_span * rng.random::<f64>();
+        for slot in 0..population.len() {
+            if n_evals >= max_evals {
+                break;
+            }
+            let (left, right) = sample_two_indices_excluding(&mut rng, population.len(), slot);
+            let mut mutant = best_pos.clone();
+            for axis in 0..dim {
+                mutant[axis] += weight * (population[left][axis] - population[right][axis]);
+            }
+            let forced_axis = rng.random_range(0..dim);
+            let mut trial = population[slot].clone();
+            for axis in 0..dim {
+                if axis == forced_axis || rng.random::<f64>() < crossover_rate {
+                    trial[axis] = mutant[axis];
+                }
+            }
+            let trial = bounds.clip(trial.view());
+            let value = obj.eval(trial.view());
+            n_evals += 1;
+            if value.is_finite() && (!values[slot].is_finite() || value < values[slot]) {
+                population[slot] = trial.clone();
+                values[slot] = value;
+                if value < best_val {
+                    best_val = value;
+                    best_pos = trial;
+                }
+            }
+        }
+    }
+
+    QmcPolishResult {
+        best_pos,
+        best_val,
+        n_evals,
+        n_grads: 0,
+        n_starts: population_size,
+        n_polished: 0,
+        polished_values: Vec::new(),
+        polished_projected_grad_norms: Vec::new(),
+        polished_stationary: Vec::new(),
+    }
+}
+
+/// Run bounded QMC-initialized generalized simulated annealing.
+pub fn qmc_gsa_global_search<O>(
+    obj: &O,
+    max_evals: usize,
+    seed: u64,
+    n_chains: usize,
+    t_init: f64,
+    q_v: f64,
+    q_a: f64,
+) -> QmcPolishResult
+where
+    O: Objective<f64>,
+{
+    assert!(max_evals > 0, "max_evals must be positive");
+    assert!(n_chains > 0, "n_chains must be positive");
+    assert!(
+        t_init.is_finite() && t_init > 0.0,
+        "t_init must be finite and positive"
+    );
+    assert!(
+        q_v.is_finite() && q_v > 1.0 && q_v < 3.0,
+        "q_v must lie in (1, 3)"
+    );
+    assert!(q_a.is_finite(), "q_a must be finite");
+
+    let bounds = obj.bounds();
+    let dim = bounds.dims;
+    assert!(dim > 0, "objective dimension must be positive");
+    let chain_count = n_chains.min(max_evals).max(1);
+    let starts = eindir_core::shifted_low_discrepancy_points(
+        bounds,
+        chain_count,
+        crate::runner::qmc_skip_from_seed(seed),
+        seed,
+    );
+    let mut rng = StdRng::seed_from_u64(seed);
+    let cooling = TsallisCool::new(t_init, q_v);
+    let visit = TsallisVisit::new(q_v);
+    let accept = TsallisAccept::new(q_a);
+    let mut units = Vec::with_capacity(chain_count);
+    let mut values = Vec::with_capacity(chain_count);
+    let mut best_pos = bounds.clip(starts.row(0));
+    let mut best_val = f64::INFINITY;
+    let mut n_evals = 0usize;
+
+    for start in starts.outer_iter() {
+        let pos = bounds.clip(start);
+        let unit = Array1::from_iter(
+            (0..dim).map(|axis| unit_coordinate(pos[axis], bounds.low[axis], bounds.high[axis])),
+        );
+        let value = obj.eval(pos.view());
+        n_evals += 1;
+        if value.is_finite() && value < best_val {
+            best_val = value;
+            best_pos = pos.clone();
+        }
+        units.push(unit);
+        values.push(value);
+    }
+
+    let refine_budget = max_evals / dim.saturating_add(1);
+    let global_budget = chain_count.max(max_evals.saturating_sub(refine_budget));
+    let mut epoch = 0usize;
+    while n_evals < global_budget {
+        let temp = cooling.temperature(epoch);
+        for chain in 0..chain_count {
+            if n_evals >= global_budget {
+                break;
+            }
+            let proposal_unit = visit
+                .propose(units[chain].view(), temp, &mut rng)
+                .mapv(|value| value.clamp(0.0, 1.0));
+            let proposal_pos = unit_to_box(&proposal_unit, &bounds.low, &bounds.high);
+            let proposal_val = obj.eval(proposal_pos.view());
+            n_evals += 1;
+            if proposal_val.is_finite() && proposal_val < best_val {
+                best_val = proposal_val;
+                best_pos = proposal_pos.clone();
+            }
+            let accepted = if !proposal_val.is_finite() {
+                false
+            } else if !values[chain].is_finite() {
+                true
+            } else {
+                let probability = accept
+                    .accept_prob(proposal_val - values[chain], temp)
+                    .clamp(0.0, 1.0);
+                rng.random::<f64>() < probability
+            };
+            if accepted {
+                units[chain] = proposal_unit;
+                values[chain] = proposal_val;
+            }
+        }
+        epoch += 1;
+    }
+    if n_evals < max_evals && best_val.is_finite() {
+        let trust_seed = seed
+            .wrapping_add(max_evals as u64)
+            .wrapping_add((dim * chain_count) as u64);
+        let trust = qmc_trust_region_poll(
+            obj,
+            best_pos.clone(),
+            max_evals - n_evals,
+            trust_seed,
+            0.0,
+            dim.max(1),
+            0,
+        );
+        n_evals += trust.n_evals;
+        if trust.best_val.is_finite() && trust.best_val < best_val {
+            best_val = trust.best_val;
+            best_pos = trust.best_pos;
+        }
+    }
+
+    QmcPolishResult {
+        best_pos,
+        best_val,
+        n_evals,
+        n_grads: 0,
+        n_starts: chain_count,
+        n_polished: 0,
+        polished_values: Vec::new(),
+        polished_projected_grad_norms: Vec::new(),
+        polished_stationary: Vec::new(),
+    }
+}
+
+/// Poll a local trust region with shifted low-discrepancy batches.
+pub fn qmc_trust_region_poll<O>(
+    obj: &O,
+    center: Array1<f64>,
+    max_evals: usize,
+    seed: u64,
+    radius_fraction: f64,
+    n_levels: usize,
+    points_per_level: usize,
+) -> QmcPolishResult
+where
+    O: Objective<f64>,
+{
+    assert!(max_evals > 0, "max_evals must be positive");
+    assert!(
+        radius_fraction.is_finite() && radius_fraction >= 0.0,
+        "radius_fraction must be finite and non-negative"
+    );
+    let bounds = obj.bounds();
+    assert_eq!(
+        center.len(),
+        bounds.dims,
+        "center dimension must match objective bounds"
+    );
+
+    let levels = n_levels.max(1);
+    let dim_scale = (bounds.dims * bounds.dims).max(1) as f64;
+    let base_radius_fraction = if radius_fraction > 0.0 {
+        radius_fraction
+    } else {
+        1.0 / (TRUST_REGION_RADIUS_DIMENSION_SCALE * dim_scale)
+    };
+    let inferred_points_per_level = max_evals.saturating_sub(1).div_ceil(levels).max(1);
+    let batch_size = if points_per_level == 0 {
+        inferred_points_per_level
+    } else {
+        points_per_level
+    };
+
+    let mut n_evals = 0usize;
+    let mut current_center = bounds.clip(center.view());
+    let mut best_pos = current_center.clone();
+    let mut best_val = obj.eval(best_pos.view());
+    n_evals += 1;
+
+    for level in 0..levels {
+        if n_evals >= max_evals {
+            break;
+        }
+        let scale = base_radius_fraction * 2.0_f64.powi(level as i32);
+        let radius = Array1::from_iter(
+            (0..bounds.dims).map(|axis| ((bounds.high[axis] - bounds.low[axis]) * scale).max(0.0)),
+        );
+        let remaining = max_evals - n_evals;
+        let n_batch = batch_size.min(remaining);
+        let line_probes_per_axis = (n_batch / bounds.dims.max(1)).max(1);
+        let mut level_improved = false;
+        for axis in 0..bounds.dims {
+            for probe in 1..=line_probes_per_axis {
+                if n_evals >= max_evals {
+                    break;
+                }
+                let scalar = 2.0 * eindir_core::radical_inverse(probe as u64, 2) - 1.0;
+                if scalar.abs() <= f64::EPSILON {
+                    continue;
+                }
+                let mut trial = current_center.clone();
+                trial[axis] += radius[axis] * scalar;
+                let trial = bounds.clip(trial.view());
+                let value = obj.eval(trial.view());
+                n_evals += 1;
+                if value.is_finite() && value < best_val {
+                    best_val = value;
+                    best_pos = trial;
+                    current_center = best_pos.clone();
+                    level_improved = true;
+                }
+            }
+        }
+        if n_evals >= max_evals {
+            break;
+        }
+        let zoom_low = Array1::from_iter(
+            (0..bounds.dims)
+                .map(|axis| (current_center[axis] - radius[axis]).max(bounds.low[axis])),
+        );
+        let zoom_high = Array1::from_iter(
+            (0..bounds.dims)
+                .map(|axis| (current_center[axis] + radius[axis]).min(bounds.high[axis])),
+        );
+        let zoom_bounds = Bounds::new(zoom_low, zoom_high, bounds.slack);
+        let replica_count = bounds.dims.min(n_batch).max(1);
+        let points_per_replica = n_batch.div_ceil(replica_count).max(1);
+        let mut direct_points = 0usize;
+        for replica in 0..replica_count {
+            if n_evals >= max_evals || direct_points >= n_batch {
+                break;
+            }
+            let remaining_direct = n_batch - direct_points;
+            let replica_batch = points_per_replica.min(remaining_direct);
+            let level_seed = seed.wrapping_add((level * replica_count + replica) as u64);
+            let points = eindir_core::shifted_low_discrepancy_points(
+                &zoom_bounds,
+                replica_batch,
+                crate::runner::qmc_skip_from_seed(level_seed),
+                level_seed,
+            );
+            for point in points.outer_iter() {
+                direct_points += 1;
+                let pos = bounds.clip(point);
+                let value = obj.eval(pos.view());
+                n_evals += 1;
+                if value.is_finite() && value < best_val {
+                    best_val = value;
+                    best_pos = pos;
+                    level_improved = true;
+                }
+                if n_evals >= max_evals {
+                    break;
+                }
+                let reflected = bounds.clip((&current_center * 2.0 - &point).view());
+                let reflected_value = obj.eval(reflected.view());
+                n_evals += 1;
+                if reflected_value.is_finite() && reflected_value < best_val {
+                    best_val = reflected_value;
+                    best_pos = reflected;
+                    level_improved = true;
+                }
+                if n_evals >= max_evals {
+                    break;
+                }
+            }
+        }
+        if level_improved {
+            current_center = best_pos.clone();
+        }
+    }
+
+    QmcPolishResult {
+        best_pos,
+        best_val,
+        n_evals,
+        n_grads: 0,
+        n_starts: n_evals,
+        n_polished: 0,
+        polished_values: Vec::new(),
+        polished_projected_grad_norms: Vec::new(),
+        polished_stationary: Vec::new(),
     }
 }
 

@@ -12,11 +12,21 @@ from anneal import (
     Gsa,
     History,
     PyObjective,
+    gle_langevin,
+    gle_langevin_objective,
+    gle_langevin_preconditioned,
+    gle_langevin_preconditioned_objective,
     low_discrepancy_points,
     pilot_draws_qmc,
     polish,
+    qmc_best1bin_scout,
+    qmc_best1bin_scout_objective,
+    qmc_gsa_global_search,
+    qmc_gsa_global_search_objective,
     qmc_polish,
     qmc_polish_objective,
+    qmc_trust_region_poll,
+    qmc_trust_region_poll_objective,
     run,
     run_hmc,
     run_qmc,
@@ -39,6 +49,21 @@ def shifted_quadratic(x: np.ndarray) -> float:
 
 def shifted_quadratic_grad(x: np.ndarray) -> np.ndarray:
     return np.array([2.0 * (x[0] - 0.25), 2.0 * (x[1] + 0.4)])
+
+
+def anisotropic_quadratic(x: np.ndarray) -> float:
+    arr = np.asarray(x, dtype=np.float64)
+    return float(arr[0] * arr[0] + 4.0 * arr[1] * arr[1])
+
+
+def anisotropic_quadratic_grad(x: np.ndarray) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
+    return np.array([2.0 * arr[0], 8.0 * arr[1]], dtype=np.float64)
+
+
+def smooth_needle(x: np.ndarray) -> float:
+    dx = np.asarray(x, dtype=np.float64) - np.array([0.5, -0.5])
+    return float(-np.exp(-40.0 * np.dot(dx, dx)))
 
 
 LOW = np.array([-5.0, -5.0])
@@ -179,6 +204,95 @@ def test_pyobjective_native_gradient_handle_round_trips():
     assert obj.grad(np.array([0.5, -0.25])) == pytest.approx([0.5, 0.3])
 
 
+def test_gle_langevin_accepts_initial_position():
+    x0 = np.array([0.25, -0.4])
+
+    result = gle_langevin(
+        shifted_quadratic,
+        shifted_quadratic_grad,
+        np.array([-1.0, -1.0]),
+        np.array([1.0, 1.0]),
+        max_fevals=1,
+        seed=7,
+        x0=x0,
+    )
+
+    assert result["n_evals"] == 1
+    assert result["best_pos"] == pytest.approx(x0)
+    assert result["best_val"] == pytest.approx(0.0)
+
+
+def test_gle_langevin_accepts_native_objective_handle():
+    bounds = Bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]), 1e-9)
+    obj = PyObjective(shifted_quadratic, bounds, grad_fn=shifted_quadratic_grad)
+    x0 = np.array([0.25, -0.4])
+
+    result = gle_langevin_objective(
+        obj,
+        max_fevals=1,
+        seed=7,
+        x0=x0,
+    )
+
+    assert result["n_evals"] == 1
+    assert result["best_pos"] == pytest.approx(x0)
+    assert result["best_val"] == pytest.approx(0.0)
+
+
+def test_preconditioned_gle_langevin_accepts_initial_position():
+    x0 = np.array([0.25, -0.4])
+
+    result = gle_langevin_preconditioned(
+        shifted_quadratic,
+        shifted_quadratic_grad,
+        np.array([-1.0, -1.0]),
+        np.array([1.0, 1.0]),
+        max_fevals=1,
+        seed=7,
+        x0=x0,
+    )
+
+    assert result["n_evals"] == 1
+    assert result["best_pos"] == pytest.approx(x0)
+    assert result["best_val"] == pytest.approx(0.0)
+    assert result["preconditioner_diag"] == pytest.approx([1.0, 1.0])
+
+
+def test_preconditioned_gle_langevin_accepts_native_objective_handle():
+    bounds = Bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]), 1e-9)
+    obj = PyObjective(shifted_quadratic, bounds, grad_fn=shifted_quadratic_grad)
+    x0 = np.array([0.25, -0.4])
+
+    result = gle_langevin_preconditioned_objective(
+        obj,
+        max_fevals=1,
+        seed=7,
+        x0=x0,
+    )
+
+    assert result["n_evals"] == 1
+    assert result["best_pos"] == pytest.approx(x0)
+    assert result["best_val"] == pytest.approx(0.0)
+    assert result["preconditioner_diag"] == pytest.approx([1.0, 1.0])
+
+
+def test_preconditioned_gle_langevin_honors_probe_count():
+    result = gle_langevin_preconditioned(
+        anisotropic_quadratic,
+        anisotropic_quadratic_grad,
+        np.array([-1.0, -1.0]),
+        np.array([1.0, 1.0]),
+        max_fevals=12,
+        seed=7,
+        x0=np.array([0.5, 0.5]),
+        preconditioner_probes=2,
+    )
+
+    assert result["n_preconditioner_grads"] == 4
+    assert result["n_evals"] <= 12
+    assert result["preconditioner_diag"] == pytest.approx([4.0, 1.0])
+
+
 def test_qmc_polish_accepts_native_gradient_handle():
     bounds = Bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]), 1e-9)
     obj = PyObjective(shifted_quadratic, bounds, grad_fn=shifted_quadratic_grad)
@@ -194,6 +308,124 @@ def test_qmc_polish_accepts_native_gradient_handle():
     assert result["best_val"] < 1e-10
     assert result["n_polished"] == 2
     assert result["best_pos"] == pytest.approx([0.25, -0.4], abs=1e-5)
+
+
+def test_qmc_best1bin_scout_refines_smooth_basin():
+    result = qmc_best1bin_scout(
+        smooth_needle,
+        np.array([-1.0, -1.0]),
+        np.array([1.0, 1.0]),
+        max_evals=240,
+        seed=0,
+        population_size=30,
+    )
+
+    assert result["best_val"] < -0.85
+    assert result["n_evals"] <= 240
+    assert result["n_grads"] == 0
+    assert result["n_polished"] == 0
+    assert isinstance(result["best_pos"], np.ndarray)
+
+
+def test_qmc_best1bin_scout_accepts_native_objective_handle():
+    bounds = Bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]), 1e-9)
+    obj = PyObjective(smooth_needle, bounds)
+
+    result = qmc_best1bin_scout_objective(
+        obj,
+        max_evals=240,
+        seed=0,
+        population_size=30,
+    )
+
+    assert result["best_val"] < -0.85
+    assert result["n_evals"] <= 240
+    assert result["n_grads"] == 0
+    assert result["n_polished"] == 0
+    assert isinstance(result["best_pos"], np.ndarray)
+
+
+def test_qmc_gsa_global_search_uses_bounded_visiting_distribution():
+    result = qmc_gsa_global_search(
+        smooth_needle,
+        np.array([-1.0, -1.0]),
+        np.array([1.0, 1.0]),
+        max_evals=240,
+        seed=0,
+        n_chains=30,
+        t_init=1.0,
+        q_v=2.62,
+        q_a=1.7,
+    )
+
+    assert result["best_val"] < -0.85
+    assert result["n_evals"] <= 240
+    assert result["n_grads"] == 0
+    assert result["n_polished"] == 0
+    assert isinstance(result["best_pos"], np.ndarray)
+    assert np.all(result["best_pos"] >= -1.0)
+    assert np.all(result["best_pos"] <= 1.0)
+
+
+def test_qmc_gsa_global_search_accepts_native_objective_handle():
+    bounds = Bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]), 1e-9)
+    obj = PyObjective(smooth_needle, bounds)
+
+    result = qmc_gsa_global_search_objective(
+        obj,
+        max_evals=240,
+        seed=0,
+        n_chains=30,
+        t_init=1.0,
+        q_v=2.62,
+        q_a=1.7,
+    )
+
+    assert result["best_val"] < -0.85
+    assert result["n_evals"] <= 240
+    assert result["n_grads"] == 0
+    assert result["n_polished"] == 0
+    assert isinstance(result["best_pos"], np.ndarray)
+
+
+def test_qmc_trust_region_poll_refines_nearby_basin():
+    result = qmc_trust_region_poll(
+        shifted_quadratic,
+        np.array([-1.0, -1.0]),
+        np.array([1.0, 1.0]),
+        np.array([0.0, 0.0]),
+        max_evals=96,
+        seed=7,
+        radius_fraction=0.5,
+        n_levels=2,
+        points_per_level=24,
+    )
+
+    assert result["best_val"] < 0.03
+    assert result["n_evals"] <= 96
+    assert result["n_grads"] == 0
+    assert result["n_polished"] == 0
+    assert isinstance(result["best_pos"], np.ndarray)
+
+
+def test_qmc_trust_region_poll_accepts_native_objective_handle():
+    bounds = Bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]), 1e-9)
+    obj = PyObjective(shifted_quadratic, bounds)
+
+    result = qmc_trust_region_poll_objective(
+        obj,
+        np.array([0.0, 0.0]),
+        max_evals=96,
+        seed=7,
+        radius_fraction=0.5,
+        n_levels=2,
+        points_per_level=24,
+    )
+
+    assert result["best_val"] < 0.03
+    assert result["n_evals"] <= 96
+    assert result["n_grads"] == 0
+    assert result["n_polished"] == 0
 
 
 def test_shifted_qmc_polish_exposes_replicated_designs():

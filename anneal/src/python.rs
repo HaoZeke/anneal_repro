@@ -551,6 +551,308 @@ fn qmc_polish_objective(
     qmc_polish_result_to_dict(py, result)
 }
 
+/// Runs a QMC best/1/bin differential-evolution scout.
+#[pyfunction]
+#[pyo3(signature = (obj_fn, low, high, max_evals, seed = 0, population_size = 30, weight_min = 0.5, weight_span = 0.5, crossover_rate = 0.7))]
+fn qmc_best1bin_scout(
+    py: Python<'_>,
+    obj_fn: Py<PyAny>,
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+    max_evals: usize,
+    seed: u64,
+    population_size: usize,
+    weight_min: f64,
+    weight_span: f64,
+    crossover_rate: f64,
+) -> PyResult<Py<PyDict>> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    if low_vec.len() != high_vec.len() {
+        return Err(PyValueError::new_err(
+            "low and high must have the same length",
+        ));
+    }
+    if low_vec.is_empty() {
+        return Err(PyValueError::new_err(
+            "bounds must have at least one dimension",
+        ));
+    }
+    if max_evals < 1 {
+        return Err(PyValueError::new_err("max_evals must be positive"));
+    }
+    if population_size < 4 {
+        return Err(PyValueError::new_err("population_size must be at least 4"));
+    }
+    if max_evals < population_size {
+        return Err(PyValueError::new_err(
+            "max_evals must cover the initial population",
+        ));
+    }
+    if !weight_min.is_finite() || weight_min < 0.0 {
+        return Err(PyValueError::new_err(
+            "weight_min must be finite and non-negative",
+        ));
+    }
+    if !weight_span.is_finite() || weight_span < 0.0 {
+        return Err(PyValueError::new_err(
+            "weight_span must be finite and non-negative",
+        ));
+    }
+    if !crossover_rate.is_finite() || !(0.0..=1.0).contains(&crossover_rate) {
+        return Err(PyValueError::new_err("crossover_rate must be in [0, 1]"));
+    }
+
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
+    let obj = CallableObjective {
+        fn_: obj_fn,
+        bounds,
+    };
+    let result = crate::qmc_best1bin_scout(
+        &obj,
+        max_evals,
+        seed,
+        population_size,
+        weight_min,
+        weight_span,
+        crossover_rate,
+    );
+    qmc_polish_result_to_dict(py, result)
+}
+
+/// Runs a QMC best/1/bin scout using an `eindir` native objective handle.
+#[pyfunction]
+#[pyo3(signature = (objective, max_evals, seed = 0, population_size = 30, weight_min = 0.5, weight_span = 0.5, crossover_rate = 0.7))]
+fn qmc_best1bin_scout_objective(
+    py: Python<'_>,
+    objective: PyRef<'_, PyObjective>,
+    max_evals: usize,
+    seed: u64,
+    population_size: usize,
+    weight_min: f64,
+    weight_span: f64,
+    crossover_rate: f64,
+) -> PyResult<Py<PyDict>> {
+    if max_evals < 1 {
+        return Err(PyValueError::new_err("max_evals must be positive"));
+    }
+    if population_size < 4 {
+        return Err(PyValueError::new_err("population_size must be at least 4"));
+    }
+    if max_evals < population_size {
+        return Err(PyValueError::new_err(
+            "max_evals must cover the initial population",
+        ));
+    }
+    if !weight_min.is_finite() || weight_min < 0.0 {
+        return Err(PyValueError::new_err(
+            "weight_min must be finite and non-negative",
+        ));
+    }
+    if !weight_span.is_finite() || weight_span < 0.0 {
+        return Err(PyValueError::new_err(
+            "weight_span must be finite and non-negative",
+        ));
+    }
+    if !crossover_rate.is_finite() || !(0.0..=1.0).contains(&crossover_rate) {
+        return Err(PyValueError::new_err("crossover_rate must be in [0, 1]"));
+    }
+
+    let result = crate::qmc_best1bin_scout(
+        &*objective,
+        max_evals,
+        seed,
+        population_size,
+        weight_min,
+        weight_span,
+        crossover_rate,
+    );
+    qmc_polish_result_to_dict(py, result)
+}
+
+fn validate_qmc_gsa_global_search_args(
+    max_evals: usize,
+    n_chains: usize,
+    t_init: f64,
+    q_v: f64,
+    q_a: f64,
+) -> PyResult<()> {
+    if max_evals < 1 {
+        return Err(PyValueError::new_err("max_evals must be positive"));
+    }
+    if n_chains < 1 {
+        return Err(PyValueError::new_err("n_chains must be positive"));
+    }
+    if !t_init.is_finite() || t_init <= 0.0 {
+        return Err(PyValueError::new_err("t_init must be finite and positive"));
+    }
+    if !q_v.is_finite() || !(1.0..3.0).contains(&q_v) {
+        return Err(PyValueError::new_err("q_v must lie in (1, 3)"));
+    }
+    if !q_a.is_finite() {
+        return Err(PyValueError::new_err("q_a must be finite"));
+    }
+    Ok(())
+}
+
+/// Runs bounded QMC-initialized generalized simulated annealing.
+#[pyfunction]
+#[pyo3(signature = (obj_fn, low, high, max_evals, seed = 0, n_chains = 30, t_init = 1.0, q_v = 2.62, q_a = 1.7))]
+fn qmc_gsa_global_search(
+    py: Python<'_>,
+    obj_fn: Py<PyAny>,
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+    max_evals: usize,
+    seed: u64,
+    n_chains: usize,
+    t_init: f64,
+    q_v: f64,
+    q_a: f64,
+) -> PyResult<Py<PyDict>> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    if low_vec.len() != high_vec.len() {
+        return Err(PyValueError::new_err(
+            "low and high must have the same length",
+        ));
+    }
+    if low_vec.is_empty() {
+        return Err(PyValueError::new_err(
+            "bounds must have at least one dimension",
+        ));
+    }
+    validate_qmc_gsa_global_search_args(max_evals, n_chains, t_init, q_v, q_a)?;
+
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
+    let obj = CallableObjective {
+        fn_: obj_fn,
+        bounds,
+    };
+    let result = crate::qmc_gsa_global_search(&obj, max_evals, seed, n_chains, t_init, q_v, q_a);
+    qmc_polish_result_to_dict(py, result)
+}
+
+/// Runs bounded QMC-initialized GSA using a native objective handle.
+#[pyfunction]
+#[pyo3(signature = (objective, max_evals, seed = 0, n_chains = 30, t_init = 1.0, q_v = 2.62, q_a = 1.7))]
+fn qmc_gsa_global_search_objective(
+    py: Python<'_>,
+    objective: PyRef<'_, PyObjective>,
+    max_evals: usize,
+    seed: u64,
+    n_chains: usize,
+    t_init: f64,
+    q_v: f64,
+    q_a: f64,
+) -> PyResult<Py<PyDict>> {
+    validate_qmc_gsa_global_search_args(max_evals, n_chains, t_init, q_v, q_a)?;
+
+    let result =
+        crate::qmc_gsa_global_search(&*objective, max_evals, seed, n_chains, t_init, q_v, q_a);
+    qmc_polish_result_to_dict(py, result)
+}
+
+/// Runs a local shifted-QMC trust-region poll.
+#[pyfunction]
+#[pyo3(signature = (obj_fn, low, high, center, max_evals, seed = 0, radius_fraction = 0.0, n_levels = 3, points_per_level = 0))]
+fn qmc_trust_region_poll(
+    py: Python<'_>,
+    obj_fn: Py<PyAny>,
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+    center: PyReadonlyArray1<'_, f64>,
+    max_evals: usize,
+    seed: u64,
+    radius_fraction: f64,
+    n_levels: usize,
+    points_per_level: usize,
+) -> PyResult<Py<PyDict>> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    let center_vec = center.as_slice()?.to_vec();
+    if low_vec.len() != high_vec.len() || low_vec.len() != center_vec.len() {
+        return Err(PyValueError::new_err(
+            "low, high, and center must have the same length",
+        ));
+    }
+    if low_vec.is_empty() {
+        return Err(PyValueError::new_err(
+            "bounds must have at least one dimension",
+        ));
+    }
+    if max_evals < 1 {
+        return Err(PyValueError::new_err("max_evals must be positive"));
+    }
+    if !radius_fraction.is_finite() || radius_fraction < 0.0 {
+        return Err(PyValueError::new_err(
+            "radius_fraction must be finite and non-negative",
+        ));
+    }
+    if n_levels < 1 {
+        return Err(PyValueError::new_err("n_levels must be positive"));
+    }
+
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
+    let obj = CallableObjective {
+        fn_: obj_fn,
+        bounds,
+    };
+    let result = crate::qmc_trust_region_poll(
+        &obj,
+        Array1::from_vec(center_vec),
+        max_evals,
+        seed,
+        radius_fraction,
+        n_levels,
+        points_per_level,
+    );
+    qmc_polish_result_to_dict(py, result)
+}
+
+/// Runs a local shifted-QMC trust-region poll using a native objective handle.
+#[pyfunction]
+#[pyo3(signature = (objective, center, max_evals, seed = 0, radius_fraction = 0.0, n_levels = 3, points_per_level = 0))]
+fn qmc_trust_region_poll_objective(
+    py: Python<'_>,
+    objective: PyRef<'_, PyObjective>,
+    center: PyReadonlyArray1<'_, f64>,
+    max_evals: usize,
+    seed: u64,
+    radius_fraction: f64,
+    n_levels: usize,
+    points_per_level: usize,
+) -> PyResult<Py<PyDict>> {
+    let center_vec = center.as_slice()?.to_vec();
+    if center_vec.len() != objective.dim() {
+        return Err(PyValueError::new_err(
+            "center dimension must match objective bounds",
+        ));
+    }
+    if max_evals < 1 {
+        return Err(PyValueError::new_err("max_evals must be positive"));
+    }
+    if !radius_fraction.is_finite() || radius_fraction < 0.0 {
+        return Err(PyValueError::new_err(
+            "radius_fraction must be finite and non-negative",
+        ));
+    }
+    if n_levels < 1 {
+        return Err(PyValueError::new_err("n_levels must be positive"));
+    }
+
+    let result = crate::qmc_trust_region_poll(
+        &*objective,
+        Array1::from_vec(center_vec),
+        max_evals,
+        seed,
+        radius_fraction,
+        n_levels,
+        points_per_level,
+    );
+    qmc_polish_result_to_dict(py, result)
+}
+
 /// Refines shifted QMC starts with bounded projected-gradient polish.
 #[pyfunction]
 #[pyo3(signature = (obj_fn, grad_fn, low, high, n_starts, max_fevals_per_start, seed = 0, n_replicates = 1, step0 = 1.0, grad_tol = 1e-8, top_k = 0))]
@@ -717,12 +1019,62 @@ fn estimate_gle_omega0(
     Ok(crate::methods::estimate_gle_omega0(&obj, &grad))
 }
 
+fn gle_langevin_x0(
+    x0: Option<PyReadonlyArray1<'_, f64>>,
+    dim: usize,
+) -> PyResult<Option<Array1<f64>>> {
+    let Some(x0) = x0 else {
+        return Ok(None);
+    };
+    let values = x0.as_slice()?.to_vec();
+    if values.len() != dim {
+        return Err(PyValueError::new_err(
+            "x0 must have the same length as the bounds",
+        ));
+    }
+    if values.iter().any(|value| !value.is_finite()) {
+        return Err(PyValueError::new_err("x0 must contain only finite values"));
+    }
+    Ok(Some(Array1::from_vec(values)))
+}
+
+fn validate_gle_args(max_fevals: usize, omega0: Option<f64>) -> PyResult<()> {
+    if max_fevals < 1 {
+        return Err(PyValueError::new_err("max_fevals must be positive"));
+    }
+    if omega0.is_some_and(|omega| !omega.is_finite() || omega <= 0.0) {
+        return Err(PyValueError::new_err("omega0 must be positive"));
+    }
+    Ok(())
+}
+
+fn gle_langevin_result_to_dict(
+    py: Python<'_>,
+    result: crate::methods::GleLangevinResult,
+) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item(
+        "best_pos",
+        PyArray1::from_vec(py, result.best_pos.iter().copied().collect()),
+    )?;
+    out.set_item("best_val", result.best_val)?;
+    out.set_item("n_evals", result.n_evals)?;
+    out.set_item("omega0", result.omega0)?;
+    out.set_item("dt", result.dt)?;
+    out.set_item(
+        "preconditioner_diag",
+        PyArray1::from_vec(py, result.preconditioner_diag.iter().copied().collect()),
+    )?;
+    out.set_item("n_preconditioner_grads", result.n_preconditioner_grads)?;
+    Ok(out.into())
+}
+
 /// GLE-thermostatted Langevin annealing: gradient-driven BAB dynamics with a
 /// colored-noise (generalized Langevin) thermostat that flattens the sampling
 /// efficiency across the curvature band. Returns `{best_pos, best_val, n_evals}`.
 #[pyfunction]
 #[pyo3(signature = (obj_fn, grad_fn, low, high, max_fevals, seed=0,
-                    omega0=None, dt=0.2, n_epochs=40))]
+                    omega0=None, dt=0.2, n_epochs=40, x0=None))]
 #[allow(clippy::too_many_arguments)]
 fn gle_langevin(
     py: Python<'_>,
@@ -735,6 +1087,7 @@ fn gle_langevin(
     omega0: Option<f64>,
     dt: f64,
     n_epochs: usize,
+    x0: Option<PyReadonlyArray1<'_, f64>>,
 ) -> PyResult<Py<PyDict>> {
     let low_vec = low.as_slice()?.to_vec();
     let high_vec = high.as_slice()?.to_vec();
@@ -743,13 +1096,9 @@ fn gle_langevin(
             "low and high must have the same length",
         ));
     }
-    if max_fevals < 1 {
-        return Err(PyValueError::new_err("max_fevals must be positive"));
-    }
-    if omega0.is_some_and(|omega| omega <= 0.0) {
-        return Err(PyValueError::new_err("omega0 must be positive"));
-    }
+    validate_gle_args(max_fevals, omega0)?;
     let dim = low_vec.len();
+    let x0 = gle_langevin_x0(x0, dim)?;
     let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
     let obj = CallableObjective {
         fn_: obj_fn,
@@ -757,20 +1106,259 @@ fn gle_langevin(
     };
     let grad = CallablePyGradient { fn_: grad_fn, dim };
     let result = if let Some(omega0) = omega0 {
-        crate::methods::gle_langevin_sa(&obj, &grad, seed, max_fevals, omega0, dt, n_epochs)
+        crate::methods::gle_langevin_sa(&obj, &grad, seed, max_fevals, omega0, dt, n_epochs, x0)
     } else {
-        crate::methods::gle_langevin_adaptive_sa(&obj, &grad, seed, max_fevals, dt, n_epochs)
+        crate::methods::gle_langevin_adaptive_sa(&obj, &grad, seed, max_fevals, dt, n_epochs, x0)
     };
+    gle_langevin_result_to_dict(py, result)
+}
+
+/// GLE-Langevin annealing with a diagonal adaptive coordinate preconditioner.
+#[pyfunction]
+#[pyo3(signature = (obj_fn, grad_fn, low, high, max_fevals, seed=0,
+                    omega0=None, dt=0.2, n_epochs=40, x0=None,
+                    preconditioner_probes=None))]
+#[allow(clippy::too_many_arguments)]
+fn gle_langevin_preconditioned(
+    py: Python<'_>,
+    obj_fn: Py<PyAny>,
+    grad_fn: Py<PyAny>,
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+    max_fevals: usize,
+    seed: u64,
+    omega0: Option<f64>,
+    dt: f64,
+    n_epochs: usize,
+    x0: Option<PyReadonlyArray1<'_, f64>>,
+    preconditioner_probes: Option<usize>,
+) -> PyResult<Py<PyDict>> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    if low_vec.len() != high_vec.len() {
+        return Err(PyValueError::new_err(
+            "low and high must have the same length",
+        ));
+    }
+    validate_gle_args(max_fevals, omega0)?;
+    let dim = low_vec.len();
+    let x0 = gle_langevin_x0(x0, dim)?;
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
+    let obj = CallableObjective {
+        fn_: obj_fn,
+        bounds,
+    };
+    let grad = CallablePyGradient { fn_: grad_fn, dim };
+    let result = if let Some(omega0) = omega0 {
+        crate::methods::gle_langevin_sa(&obj, &grad, seed, max_fevals, omega0, dt, n_epochs, x0)
+    } else {
+        crate::methods::gle_langevin_preconditioned_sa(
+            &obj,
+            &grad,
+            seed,
+            max_fevals,
+            dt,
+            n_epochs,
+            x0,
+            preconditioner_probes,
+        )
+    };
+    gle_langevin_result_to_dict(py, result)
+}
+
+/// GLE-Langevin annealing using an `eindir` native objective/gradient handle.
+#[pyfunction]
+#[pyo3(signature = (objective, max_fevals, seed=0, omega0=None, dt=0.2,
+                    n_epochs=40, x0=None))]
+#[allow(clippy::too_many_arguments)]
+fn gle_langevin_objective(
+    py: Python<'_>,
+    objective: PyRef<'_, PyObjective>,
+    max_fevals: usize,
+    seed: u64,
+    omega0: Option<f64>,
+    dt: f64,
+    n_epochs: usize,
+    x0: Option<PyReadonlyArray1<'_, f64>>,
+) -> PyResult<Py<PyDict>> {
+    validate_gle_args(max_fevals, omega0)?;
+    let x0 = gle_langevin_x0(x0, objective.dim())?;
+    let result = if let Some(omega0) = omega0 {
+        crate::methods::gle_langevin_sa(
+            &*objective,
+            &*objective,
+            seed,
+            max_fevals,
+            omega0,
+            dt,
+            n_epochs,
+            x0,
+        )
+    } else {
+        crate::methods::gle_langevin_adaptive_sa(
+            &*objective,
+            &*objective,
+            seed,
+            max_fevals,
+            dt,
+            n_epochs,
+            x0,
+        )
+    };
+    gle_langevin_result_to_dict(py, result)
+}
+
+/// Preconditioned GLE-Langevin annealing using a native objective/gradient handle.
+#[pyfunction]
+#[pyo3(signature = (objective, max_fevals, seed=0, omega0=None, dt=0.2,
+                    n_epochs=40, x0=None, preconditioner_probes=None))]
+#[allow(clippy::too_many_arguments)]
+fn gle_langevin_preconditioned_objective(
+    py: Python<'_>,
+    objective: PyRef<'_, PyObjective>,
+    max_fevals: usize,
+    seed: u64,
+    omega0: Option<f64>,
+    dt: f64,
+    n_epochs: usize,
+    x0: Option<PyReadonlyArray1<'_, f64>>,
+    preconditioner_probes: Option<usize>,
+) -> PyResult<Py<PyDict>> {
+    validate_gle_args(max_fevals, omega0)?;
+    let x0 = gle_langevin_x0(x0, objective.dim())?;
+    let result = if let Some(omega0) = omega0 {
+        crate::methods::gle_langevin_sa(
+            &*objective,
+            &*objective,
+            seed,
+            max_fevals,
+            omega0,
+            dt,
+            n_epochs,
+            x0,
+        )
+    } else {
+        crate::methods::gle_langevin_preconditioned_sa(
+            &*objective,
+            &*objective,
+            seed,
+            max_fevals,
+            dt,
+            n_epochs,
+            x0,
+            preconditioner_probes,
+        )
+    };
+    gle_langevin_result_to_dict(py, result)
+}
+
+// ---------------------------------------------------------------------------
+// Thompson-allocated portfolio driver.
+// ---------------------------------------------------------------------------
+
+fn portfolio_result_to_dict(
+    py: Python<'_>,
+    result: crate::PortfolioResult,
+) -> PyResult<Py<PyDict>> {
     let out = PyDict::new(py);
-    out.set_item(
-        "best_pos",
-        PyArray1::from_vec(py, result.best_pos.iter().copied().collect()),
-    )?;
+    out.set_item("best_pos", PyArray1::from_vec(py, result.best_pos))?;
     out.set_item("best_val", result.best_val)?;
     out.set_item("n_evals", result.n_evals)?;
-    out.set_item("omega0", result.omega0)?;
-    out.set_item("dt", result.dt)?;
+    out.set_item("n_grads", result.n_grads)?;
+    let pulls = PyDict::new(py);
+    let successes = PyDict::new(py);
+    for stat in &result.arm_stats {
+        pulls.set_item(stat.name, stat.pulls)?;
+        successes.set_item(stat.name, stat.successes)?;
+    }
+    out.set_item("arm_pulls", pulls)?;
+    out.set_item("arm_successes", successes)?;
     Ok(out.into())
+}
+
+/// Runs the Thompson-allocated portfolio global optimizer.
+///
+/// One generic driver with a single budget knob: a discounted
+/// Beta-Bernoulli posterior over the library's building blocks (QMC
+/// restart descent, adaptive basin hopping, archive-fit
+/// additive-surrogate independence proposals, best/1/bin differential
+/// evolution, preconditioned GLE-Langevin, shifted-QMC trust-region
+/// polls, generalized simulated annealing, the Bayesian-pilot tuned
+/// classical point, parallel tempering, q-Gaussian HMC, and the
+/// active-subspace collapse) allocates budget slices by Thompson
+/// sampling under a decaying uniform floor. Objective and
+/// native-gradient evaluations share the budget at one unit each; all
+/// scheduler quantities derive from the budget, the dimension, and the
+/// arm count.
+///
+/// Args:
+///   obj_fn: Python callable `f(numpy.ndarray) -> float`.
+///   low, high: numpy box bounds.
+///   budget: combined objective + gradient evaluation budget.
+///   seed: RNG seed.
+///   grad_fn: optional gradient callable; enables the gradient arms
+///            and the final polish.
+#[pyfunction]
+#[pyo3(signature = (obj_fn, low, high, budget, seed = 0, grad_fn = None))]
+fn global_optimize(
+    py: Python<'_>,
+    obj_fn: Py<PyAny>,
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+    budget: usize,
+    seed: u64,
+    grad_fn: Option<Py<PyAny>>,
+) -> PyResult<Py<PyDict>> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    if low_vec.len() != high_vec.len() {
+        return Err(PyValueError::new_err(
+            "low and high must have the same length",
+        ));
+    }
+    if low_vec.is_empty() {
+        return Err(PyValueError::new_err(
+            "bounds must have at least one dimension",
+        ));
+    }
+    if budget == 0 {
+        return Err(PyValueError::new_err("budget must be positive"));
+    }
+    let dim = low_vec.len();
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
+    let obj = CallableObjective {
+        fn_: obj_fn,
+        bounds,
+    };
+    let result = match grad_fn {
+        Some(grad_fn) => {
+            let grad = CallablePyGradient { fn_: grad_fn, dim };
+            crate::portfolio_optimize(&obj, Some(&grad), budget, seed)
+        }
+        None => crate::portfolio_optimize::<_, CallablePyGradient>(&obj, None, budget, seed),
+    };
+    portfolio_result_to_dict(py, result)
+}
+
+/// Runs the portfolio global optimizer with a native objective handle.
+#[pyfunction]
+#[pyo3(signature = (objective, budget, seed = 0, use_gradient = true))]
+fn global_optimize_objective(
+    py: Python<'_>,
+    objective: PyRef<'_, PyObjective>,
+    budget: usize,
+    seed: u64,
+    use_gradient: bool,
+) -> PyResult<Py<PyDict>> {
+    if budget == 0 {
+        return Err(PyValueError::new_err("budget must be positive"));
+    }
+    let result = if use_gradient {
+        crate::portfolio_optimize(&*objective, Some(&*objective), budget, seed)
+    } else {
+        crate::portfolio_optimize::<_, PyObjective>(&*objective, None, budget, seed)
+    };
+    portfolio_result_to_dict(py, result)
 }
 
 // ---------------------------------------------------------------------------
@@ -971,10 +1559,21 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(polish, m)?)?;
     m.add_function(wrap_pyfunction!(qmc_polish, m)?)?;
     m.add_function(wrap_pyfunction!(qmc_polish_objective, m)?)?;
+    m.add_function(wrap_pyfunction!(qmc_best1bin_scout, m)?)?;
+    m.add_function(wrap_pyfunction!(qmc_best1bin_scout_objective, m)?)?;
+    m.add_function(wrap_pyfunction!(qmc_gsa_global_search, m)?)?;
+    m.add_function(wrap_pyfunction!(qmc_gsa_global_search_objective, m)?)?;
+    m.add_function(wrap_pyfunction!(qmc_trust_region_poll, m)?)?;
+    m.add_function(wrap_pyfunction!(qmc_trust_region_poll_objective, m)?)?;
     m.add_function(wrap_pyfunction!(shifted_qmc_polish, m)?)?;
     m.add_function(wrap_pyfunction!(additive_independence, m)?)?;
     m.add_function(wrap_pyfunction!(estimate_gle_omega0, m)?)?;
     m.add_function(wrap_pyfunction!(gle_langevin, m)?)?;
+    m.add_function(wrap_pyfunction!(gle_langevin_objective, m)?)?;
+    m.add_function(wrap_pyfunction!(gle_langevin_preconditioned, m)?)?;
+    m.add_function(wrap_pyfunction!(gle_langevin_preconditioned_objective, m)?)?;
     m.add_function(wrap_pyfunction!(run_qmc, m)?)?;
+    m.add_function(wrap_pyfunction!(global_optimize, m)?)?;
+    m.add_function(wrap_pyfunction!(global_optimize_objective, m)?)?;
     Ok(())
 }
