@@ -11,7 +11,7 @@ cutest_max_problems: 6
 cutest_per_problem_timeout: 120
 cutest_n_epochs: 10
 cutest_k_fixed: 50
-cutest_figure_drivers: "classical,bayesian_mixing_sa,pt_sa_budgeted,bgsa"
+cutest_figure_drivers: "classical,bayesian_mixing_sa,portfolio,pt_sa_budgeted,bgsa"
 
 surrogate_dim_threshold: 2
 surrogate_k: 2

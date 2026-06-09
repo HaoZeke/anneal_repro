@@ -16,7 +16,7 @@ cutest_dim_cap: 100000          # effectively no cap; native sizes
 cutest_per_problem_timeout: 600
 cutest_n_epochs: 30
 cutest_k_fixed: 200
-cutest_figure_drivers: "classical,bayesian_mixing_sa,mcmc_sa_budgeted,mcmc_sa_sparse_budgeted,pt_sa_budgeted,bgsa,bgsa_auto"
+cutest_figure_drivers: "classical,bayesian_mixing_sa,portfolio,mcmc_sa_budgeted,mcmc_sa_sparse_budgeted,pt_sa_budgeted,bgsa,bgsa_auto"
 
 # Dimension-collapse + Chebyshev surrogate (0 disables; optional accelerator)
 surrogate_dim_threshold: 0
