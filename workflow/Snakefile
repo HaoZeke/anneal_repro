@@ -155,6 +155,7 @@ rule cutest_shard:
     output:
         RESULTS / "shards" / "cutest_shard_{i}.csv",
     params:
+        cache=lambda w: f"results/shards/.cache-{w.i}",
         maxp=_maybe("--max-problems", MAX_PROBLEMS),
         surrogate=(f"--reduce --surrogate-dim-threshold {SURROGATE_DIM} "
                    f"--surrogate-k {SURROGATE_K} --surrogate-degree {SURROGATE_DEGREE}"
@@ -163,8 +164,10 @@ rule cutest_shard:
         """
         mkdir -p {RESULTS}/shards
         cd {ANNEAL}
+        mkdir -p {ROOT}/{params.cache}
         PYTHONPATH={ANNEAL} python {EXP}/scripts/run_cutest_full_suite.py \
             --out {ROOT}/{output} --seeds {SEEDS} --dim-cap {DIM_CAP} \
+            --pycutest-cache {ROOT}/{params.cache} \
             --per-problem-timeout {PER_PROBLEM_TIMEOUT} --n-epochs {N_EPOCHS} \
             --k-fixed {K_FIXED} --shard-count {SHARDS} --shard-index {wildcards.i} \
             --evict-cache {params.maxp} {params.surrogate}
