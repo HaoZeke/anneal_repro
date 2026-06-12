@@ -75,7 +75,7 @@ storing it in the profile:
 #+begin_src bash
 export SLURM_MAIL_USER=rgoswami@ieee.org
 pixi run snakemake all --profile profiles/elja --configfile config/smoke.yaml \
-  --set-resources cutest_shard:slurm_extra="'--export=ALL --mail-type=END,FAIL,TIME_LIMIT --mail-user=${SLURM_MAIL_USER}'"
+  --set-resources cutest_shard:slurm_extra="'--mail-type=END,FAIL,TIME_LIMIT --mail-user=${SLURM_MAIL_USER}'"
 #+end_src
 
 The =anneal= source is vendored at =./anneal= as a git subrepo (=git-subrepo=),

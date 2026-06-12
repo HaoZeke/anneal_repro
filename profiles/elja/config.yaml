@@ -27,7 +27,6 @@ default-resources:
   cpus_per_task: 1
   mpi_ranks: 1
   gpu: 0
-  slurm_extra: "'--export=ALL'"
 
 set-resources:
   cutest_shard:
