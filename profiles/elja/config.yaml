@@ -1,0 +1,37 @@
+# Snakemake profile for elja.hi.is.
+#
+# The CUTEst shards are the expensive cells, so they go through Slurm.
+# Proofs, summaries, plots, and manifests stay local because they are short
+# and mostly serialize existing outputs.
+executor: slurm
+jobs: 16
+latency-wait: 30
+restart-times: 1
+rerun-incomplete: true
+printshellcmds: true
+keep-going: true
+max-jobs-per-second: 5
+slurm-init-seconds-before-status: 5
+slurm-array-jobs: cutest_shard
+slurm-array-limit: 16
+slurm-jobname-prefix: annealrepro
+slurm-logdir: results/slurm-logs
+slurm-keep-successful-logs: true
+
+default-resources:
+  slurm_partition: s-normal
+  slurm_account: chem-ui
+  runtime: 60
+  mem_mb: 8000
+  tasks: 1
+  cpus_per_task: 1
+  mpi_ranks: 1
+  gpu: 0
+  slurm_extra: "'--export=ALL'"
+
+set-resources:
+  cutest_shard:
+    runtime: 180
+    mem_mb: 12000
+    tasks: 1
+    cpus_per_task: 1

@@ -66,6 +66,21 @@ rule all:
         RESULTS / "MANIFEST.txt",
 
 
+localrules:
+    proofs,
+    derivations,
+    tla,
+    exp1,
+    exp2,
+    exp3,
+    exp4,
+    trajectory_summary,
+    cutest_combine,
+    cutest_summary,
+    cutest_figures,
+    manifest,
+
+
 # --- Symbolic proofs (Theorems 1-4) and the negative sign-convention witness ---
 rule proofs:
     output:

@@ -39,6 +39,45 @@ pixi run smoke
 pixi run bench
 #+end_src
 
+* Quick start (elja)
+#+begin_src bash
+ssh elja
+git clone git@github.com:HaoZeke/anneal_repro.git ~/anneal_repro
+cd ~/anneal_repro
+pixi install
+pixi run smoke-elja
+pixi run bench-elja
+#+end_src
+
+On elja, =profiles/elja= submits CUTEst shards as a capped Slurm job array and
+keeps the proof, summary, figure, and manifest rules on the login node. The
+profile uses the =chem-ui= Slurm account and =s-normal= partition by default.
+The elja login user is =rog32=.
+
+The operating loop is:
+
+#+begin_src bash
+# Partition capacity and time limits.
+sinfo -o "%20P %5a %10l %6D %16C %8m %12G %N"
+
+# Active jobs for this account user.
+squeue -u "$USER" -o "%.18i %.9P %.50j %.8T %.10M %.6D %R"
+
+# Finished jobs for the current UTC day, with exit status and peak RSS when
+# accounting has it.
+sacct -X -S "$(date -u +%F)" -u "$USER" \
+  --format=JobID,JobName%40,Partition,State,Elapsed,MaxRSS,ExitCode
+#+end_src
+
+For mail notifications, pass the address at submission time rather than
+storing it in the profile:
+
+#+begin_src bash
+export SLURM_MAIL_USER=rgoswami@ieee.org
+pixi run snakemake all --profile profiles/elja --configfile config/smoke.yaml \
+  --set-resources cutest_shard:slurm_extra="'--export=ALL --mail-type=END,FAIL,TIME_LIMIT --mail-user=${SLURM_MAIL_USER}'"
+#+end_src
+
 The =anneal= source is vendored at =./anneal= as a git subrepo (=git-subrepo=),
 so the package is self-contained: the exact pinned commit is recorded in
 =anneal/.gitrepo= and the source ships inside the deposit archive, with no
@@ -55,6 +94,7 @@ submodule or network fetch needed. The =pixi.toml= tasks never run git:
 - =workflow/Snakefile= -- the rules (proofs, tla, exp1-4, cutest_*, manifest).
 - =config/config.yaml= -- full run; =config/smoke.yaml= -- tiny smoke.
 - =profiles/builder/= -- the Snakemake profile for a single builder.
+- =profiles/elja/= -- the Snakemake Slurm profile for elja.
 - =results/= -- generated CSVs, figures, and =MANIFEST.txt= (sha256 of all).
 
 * Citation
