@@ -49,10 +49,10 @@ pixi run smoke-elja
 pixi run bench-elja
 #+end_src
 
-On elja, =profiles/elja= submits CUTEst shards as a capped Slurm job array and
-keeps the proof, summary, figure, and manifest rules on the login node. The
-profile uses the =chem-ui= Slurm account and =s-normal= partition by default.
-The elja login user is =rog32=.
+On elja, =profiles/elja= submits CUTEst shards as capped Slurm jobs and keeps
+the proof, summary, figure, and manifest rules on the login node. The profile
+uses the =chem-ui= Slurm account and =s-normal= partition by default. The elja
+login user is =rog32=.
 
 The operating loop is:
 

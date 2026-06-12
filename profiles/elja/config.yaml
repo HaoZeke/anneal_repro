@@ -12,8 +12,6 @@ printshellcmds: true
 keep-going: true
 max-jobs-per-second: 5
 slurm-init-seconds-before-status: 5
-slurm-array-jobs: cutest_shard
-slurm-array-limit: 16
 slurm-jobname-prefix: annealrepro
 slurm-logdir: results/slurm-logs
 slurm-keep-successful-logs: true
