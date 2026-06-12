@@ -33,7 +33,8 @@ use rand_distr::{Beta, Distribution};
 
 use eindir_core::{AdditiveSurrogate, Bounds, Gradient, Objective, ReducedObjective};
 
-use crate::cool::LogCool;
+use crate::accept::{AcceptRule, TsallisAccept};
+use crate::cool::{Cooling, LogCool, TsallisCool};
 use crate::exchange::TsallisExchange;
 use crate::hmc::{HmcSaSampler, OmelyanIntegrator, QGaussianMomentum};
 use crate::methods::bayesian_pilot::{
@@ -42,9 +43,10 @@ use crate::methods::bayesian_pilot::{
 use crate::methods::gle_langevin::gle_langevin_preconditioned_sa;
 use crate::methods::local_polish::{
     projected_gradient_polish, qmc_gsa_global_search, qmc_projected_gradient_polish,
-    qmc_trust_region_poll,
+    qmc_trust_region_poll, shifted_qmc_projected_gradient_polish,
 };
 use crate::methods::parallel_tempering::{geometric_ladder, ParallelTemperingSampler};
+use crate::movekernel::{MoveKernel, TsallisVisit};
 use crate::runner::{qmc_skip_from_seed, run_rs, run_rs_variant};
 
 // ---------------------------------------------------------------------------
@@ -59,10 +61,18 @@ const SLICE_GRAD_EQUIVALENTS: usize = 4;
 /// Expected rounds per arm the posterior needs before its ranking means
 /// anything; also caps the active arm count by the slice horizon.
 const ROUNDS_PER_ARM: usize = 8;
-/// Slice success threshold: relative incumbent improvement one decade
-/// below the Dolan-More convergence resolution `tau = 1e-3`, so
-/// sub-resolution grinding earns no posterior credit.
-const IMPROVEMENT_RTOL: f64 = 1e-4;
+/// Dolan-More convergence resolution used by the CUTEst summary plots.
+const DOLAN_MORE_CONVERGENCE_TAU: f64 = 1e-3;
+/// General arms earn bandit credit one decimal place below the reporting
+/// resolution so the posterior sees meaningful progress before the cell
+/// flips its solved flag.
+const BANDIT_SUCCESS_REFINEMENT_FACTOR: f64 = 10.0;
+/// Slice success threshold for general arms.
+const IMPROVEMENT_RTOL: f64 = DOLAN_MORE_CONVERGENCE_TAU / BANDIT_SUCCESS_REFINEMENT_FACTOR;
+/// Archive-shift spends a local polish trajectory from an already good
+/// point, so it earns posterior credit at the benchmark resolution
+/// rather than for one-decade-finer local grinding.
+const SHIFT_IMPROVEMENT_RTOL: f64 = DOLAN_MORE_CONVERGENCE_TAU;
 /// Metropolis temperature floor shared by the acceptance helpers.
 const METROPOLIS_FLOOR: f64 = 1e-12;
 
@@ -76,8 +86,16 @@ const GSA_Q_V: f64 = 2.62;
 const GSA_Q_A: f64 = 1.7;
 /// GLE integrator timestep, matching the thermostat band resolution.
 const GLE_DT: f64 = 0.2;
+/// Minimum timestep exposed by the portfolio-level Bayesian GLE policy.
+const GLE_MIN_DT: f64 = 1e-4;
 /// GLE annealing epochs, matching the standalone driver default.
 const GLE_EPOCHS: usize = 40;
+/// The GLE arm spends part of its first slice fitting the shared Bayesian
+/// pilot and leaves the rest for the thermostat trajectory.
+const BAYESIAN_GLE_PILOT_BUDGET_DIVISOR: usize = 2;
+/// Lower and upper radius fractions for the posterior local GLE box.
+const BAYESIAN_GLE_LOCAL_MIN_RADIUS_FRAC: f64 = 0.02;
+const BAYESIAN_GLE_LOCAL_MAX_RADIUS_FRAC: f64 = 0.5;
 /// Storn-Price population sizing: `4 * dim` clamped to a workable range.
 const DE_POP_PER_DIM: usize = 4;
 const DE_POP_MIN: usize = 16;
@@ -102,6 +120,20 @@ const SURROGATE_GRID: usize = 65;
 const REDUCED_K: usize = 4;
 /// Pilot chains drawn for the Bayesian-pilot variant arm.
 const PILOT_CHAINS: usize = 5;
+/// Minimum pilot depth per chain used to resolve acceptance and improvement.
+const BAYESIAN_PILOT_MIN_CHAIN_STEPS: usize = 8;
+/// Work needed before the GLE arm can install a posterior that other arms reuse.
+const BAYESIAN_GLE_MIN_PILOT_WORK: usize = PILOT_CHAINS * (BAYESIAN_PILOT_MIN_CHAIN_STEPS + 1);
+/// Low-dimensional smooth objectives can afford an initial replicated QMC polish.
+const LOW_DIMENSIONAL_POLISH_MAX_DIM: usize = 4;
+/// Final projected-gradient tolerance for the initial low-dimensional polish.
+const LOW_DIMENSIONAL_POLISH_GRAD_TOL: f64 = 1e-12;
+/// Ledger cost of a true objective call.
+const OBJECTIVE_WORK_UNIT: usize = 1;
+/// Ledger cost of a native gradient call.
+const GRADIENT_WORK_UNIT: usize = 1;
+/// One projected-gradient step charges one objective and one gradient call.
+const PROJECTED_GRADIENT_STEP_WORK: usize = OBJECTIVE_WORK_UNIT + GRADIENT_WORK_UNIT;
 
 /// Per-arm pull statistics reported by the driver.
 #[derive(Clone, Debug)]
@@ -194,6 +226,17 @@ impl BudgetLedger {
         self.used_get() >= self.cap_get()
     }
 
+    fn charge_probe(&self, n_evals: usize, n_grads: usize) -> bool {
+        let work = n_evals + n_grads;
+        if self.remaining() < work {
+            return false;
+        }
+        self.used.fetch_add(work, Ordering::Relaxed);
+        self.n_evals.fetch_add(n_evals, Ordering::Relaxed);
+        self.n_grads.fetch_add(n_grads, Ordering::Relaxed);
+        true
+    }
+
     fn record(&self, x: ArrayView1<f64>, value: f64) {
         let mut inner = self.inner.lock().expect("ledger lock");
         if value.is_finite() && value < self.best_get() {
@@ -227,6 +270,35 @@ impl<O: Objective<f64>> Objective<f64> for BudgetedObjective<'_, O> {
 
     fn bounds(&self) -> &Bounds<f64> {
         self.inner.bounds()
+    }
+
+    fn eval(&self, x: ArrayView1<f64>) -> f64 {
+        if self.ledger.exhausted() {
+            return f64::INFINITY;
+        }
+        self.ledger.used.fetch_add(1, Ordering::Relaxed);
+        self.ledger.n_evals.fetch_add(1, Ordering::Relaxed);
+        let value = self.inner.eval(x);
+        self.ledger.record(x, value);
+        value
+    }
+}
+
+/// Objective proxy that evaluates the original objective while advertising
+/// a posterior local box to dynamics that clip through `Objective::bounds`.
+struct LocalBoxBudgetedObjective<'a, O: Objective<f64>> {
+    inner: &'a O,
+    ledger: &'a BudgetLedger,
+    bounds: Bounds<f64>,
+}
+
+impl<O: Objective<f64>> Objective<f64> for LocalBoxBudgetedObjective<'_, O> {
+    fn dim(&self) -> usize {
+        self.inner.dim()
+    }
+
+    fn bounds(&self) -> &Bounds<f64> {
+        &self.bounds
     }
 
     fn eval(&self, x: ArrayView1<f64>) -> f64 {
@@ -311,6 +383,7 @@ impl ArmPosterior {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ArmKind {
     Explore,
+    Shift,
     Hop,
     Surrogate,
     De,
@@ -327,6 +400,7 @@ impl ArmKind {
     fn name(self) -> &'static str {
         match self {
             ArmKind::Explore => "explore",
+            ArmKind::Shift => "shift",
             ArmKind::Hop => "hop",
             ArmKind::Surrogate => "surrogate",
             ArmKind::De => "de",
@@ -355,11 +429,38 @@ struct DeState {
     vals: Vec<f64>,
 }
 
+struct GsaState {
+    units: Vec<Array1<f64>>,
+    vals: Vec<f64>,
+    epoch: usize,
+    rng: StdRng,
+}
+
+#[derive(Clone, Debug)]
+struct PilotState {
+    posterior: LaplacePosterior,
+    anchor: Option<Array1<f64>>,
+}
+
+struct LowDimensionalPolishPlan {
+    budget: usize,
+    n_starts: usize,
+    max_fevals_per_start: usize,
+    n_replicates: usize,
+    top_k: usize,
+}
+
+struct ValueScout {
+    best_pos: Array1<f64>,
+    best_val: f64,
+}
+
 #[derive(Default)]
 struct ArmStates {
     hop: Option<HopState>,
     de: Option<DeState>,
-    pilot: Option<LaplacePosterior>,
+    gsa: Option<GsaState>,
+    pilot: Option<PilotState>,
     surrogate_gen: usize,
     seed_counter: u64,
 }
@@ -413,6 +514,437 @@ fn mean_width(bounds: &Bounds<f64>) -> f64 {
     total / dim as f64
 }
 
+fn unit_coordinate(pos: f64, low: f64, high: f64) -> f64 {
+    let width = high - low;
+    if width.is_finite() && width > 0.0 {
+        ((pos - low) / width).clamp(0.0, 1.0)
+    } else {
+        0.5
+    }
+}
+
+fn unit_to_box(unit: &Array1<f64>, low: &Array1<f64>, high: &Array1<f64>) -> Array1<f64> {
+    Array1::from_iter(
+        unit.iter()
+            .zip(low.iter().zip(high.iter()))
+            .map(|(u, (lo, hi))| lo + u.clamp(0.0, 1.0) * (hi - lo)),
+    )
+}
+
+fn arm_success_threshold(arm: ArmKind, before: f64) -> f64 {
+    let scale = if before.is_finite() {
+        before.abs()
+    } else {
+        1.0
+    };
+    let rtol = match arm {
+        ArmKind::Shift => SHIFT_IMPROVEMENT_RTOL,
+        _ => IMPROVEMENT_RTOL,
+    };
+    rtol * scale.max(1.0)
+}
+
+fn warmup_arm_index(round: usize, arm_count: usize) -> Option<usize> {
+    (round >= 1 && round <= arm_count).then_some(round - 1)
+}
+
+fn low_dimensional_polish_plan(dim: usize, budget: usize) -> Option<LowDimensionalPolishPlan> {
+    if dim == 0 || dim > LOW_DIMENSIONAL_POLISH_MAX_DIM {
+        return None;
+    }
+    let polish_budget = budget / ROUNDS_PER_ARM;
+    let n_starts = (4 * dim).max(8);
+    let n_replicates = if dim <= 2 { 1 } else { 2 };
+    let top_k = if dim <= 2 { 2 } else { 1 };
+    let screening = n_starts * n_replicates;
+    let polished = top_k * n_replicates;
+    let min_work = screening + PROJECTED_GRADIENT_STEP_WORK * polished;
+    if polish_budget < min_work {
+        return None;
+    }
+    let max_fevals_per_start =
+        (polish_budget - screening) / (PROJECTED_GRADIENT_STEP_WORK * polished);
+    (max_fevals_per_start > 0).then_some(LowDimensionalPolishPlan {
+        budget: polish_budget,
+        n_starts,
+        max_fevals_per_start,
+        n_replicates,
+        top_k,
+    })
+}
+
+fn low_dimensional_scout_population(plan: &LowDimensionalPolishPlan) -> Option<usize> {
+    let population = plan.n_starts.checked_mul(plan.n_replicates)?;
+    let remaining = plan.budget.checked_sub(population)?;
+    (plan.n_replicates > 1 && remaining >= PROJECTED_GRADIENT_STEP_WORK).then_some(population)
+}
+
+fn low_dimensional_refinement_fevals(work_units: usize) -> usize {
+    work_units / PROJECTED_GRADIENT_STEP_WORK
+}
+
+fn low_dimensional_value_scout<O>(
+    obj: &BudgetedObjective<'_, O>,
+    n_points: usize,
+    seed: u64,
+) -> Option<ValueScout>
+where
+    O: Objective<f64>,
+{
+    if n_points == 0 {
+        return None;
+    }
+    let bounds = obj.bounds().clone();
+    let starts = eindir_core::shifted_low_discrepancy_points(
+        &bounds,
+        n_points,
+        qmc_skip_from_seed(seed),
+        seed,
+    );
+    let mut best_pos = None;
+    let mut best_val = f64::INFINITY;
+    for start in starts.outer_iter() {
+        if obj.ledger.exhausted() {
+            break;
+        }
+        let pos = bounds.clip(start);
+        let value = obj.eval(pos.view());
+        if value.is_finite() && value < best_val {
+            best_val = value;
+            best_pos = Some(pos);
+        }
+    }
+    best_pos.map(|best_pos| ValueScout { best_pos, best_val })
+}
+
+fn scaled_center_gradient_ratio<O, G>(
+    obj: &BudgetedObjective<'_, O>,
+    grad: &BudgetedGradient<'_, G>,
+    bounds: &Bounds<f64>,
+) -> Option<f64>
+where
+    O: Objective<f64>,
+    G: Gradient<f64>,
+{
+    let center = (&bounds.low + &bounds.high) * 0.5;
+    if !obj.ledger.charge_probe(1, 1) {
+        return None;
+    }
+    let value = obj.inner.eval(center.view());
+    let gradient = grad.inner.grad(center.view());
+    let width_norm = (0..bounds.dims)
+        .map(|idx| {
+            let width = bounds.high[idx] - bounds.low[idx];
+            if width.is_finite() && width > 0.0 {
+                width * width
+            } else {
+                1.0
+            }
+        })
+        .sum::<f64>()
+        .sqrt()
+        .max(1.0);
+    let grad_norm = gradient.iter().map(|g| g * g).sum::<f64>().sqrt();
+    let ratio = grad_norm * width_norm / value.abs().max(1.0);
+    ratio.is_finite().then_some(ratio)
+}
+
+fn low_dimensional_polish_before_warmup(center_gradient_ratio: Option<f64>) -> bool {
+    match center_gradient_ratio {
+        Some(ratio) => ratio <= DOLAN_MORE_CONVERGENCE_TAU,
+        None => false,
+    }
+}
+
+fn run_low_dimensional_polish<O, G>(
+    obj: &BudgetedObjective<'_, O>,
+    grad: &BudgetedGradient<'_, G>,
+    ledger: &BudgetLedger,
+    plan: &LowDimensionalPolishPlan,
+    seed: u64,
+    budget: usize,
+) where
+    O: Objective<f64>,
+    G: Gradient<f64>,
+{
+    let ceiling = ledger.used_get() + plan.budget;
+    ledger.cap_set(ceiling.min(budget));
+    if let Some(population) = low_dimensional_scout_population(plan) {
+        if let Some(scout) = low_dimensional_value_scout(obj, population, seed) {
+            let maxf = low_dimensional_refinement_fevals(ledger.remaining());
+            if scout.best_val.is_finite() && maxf > 0 {
+                projected_gradient_polish(
+                    obj,
+                    grad,
+                    scout.best_pos,
+                    maxf,
+                    1.0,
+                    LOW_DIMENSIONAL_POLISH_GRAD_TOL,
+                );
+            }
+        }
+    } else {
+        shifted_qmc_projected_gradient_polish(
+            obj,
+            grad,
+            plan.n_starts,
+            plan.max_fevals_per_start,
+            qmc_skip_from_seed(seed),
+            plan.n_replicates,
+            1.0,
+            LOW_DIMENSIONAL_POLISH_GRAD_TOL,
+            plan.top_k,
+        );
+    }
+    ledger.cap_set(budget);
+}
+
+fn initialize_gsa_state<O>(
+    obj: &BudgetedObjective<'_, O>,
+    slice: usize,
+    seed: u64,
+) -> Option<GsaState>
+where
+    O: Objective<f64>,
+{
+    let bounds = obj.bounds().clone();
+    let dim = bounds.dims;
+    if dim == 0 || slice < 2 {
+        return None;
+    }
+    let chain_count = (slice / 8).clamp(2, 4 * dim.max(1)).min(slice);
+    let starts = eindir_core::shifted_low_discrepancy_points(
+        &bounds,
+        chain_count,
+        qmc_skip_from_seed(seed),
+        seed,
+    );
+    let mut units = Vec::with_capacity(chain_count);
+    let mut vals = Vec::with_capacity(chain_count);
+
+    for start in starts.outer_iter() {
+        if obj.ledger.exhausted() {
+            break;
+        }
+        let pos = bounds.clip(start);
+        let unit = Array1::from_iter(
+            (0..dim).map(|axis| unit_coordinate(pos[axis], bounds.low[axis], bounds.high[axis])),
+        );
+        let value = obj.eval(pos.view());
+        units.push(unit);
+        vals.push(value);
+    }
+
+    (!units.is_empty()).then(|| GsaState {
+        units,
+        vals,
+        epoch: 0,
+        rng: StdRng::seed_from_u64(seed),
+    })
+}
+
+fn run_persistent_gsa<O>(obj: &BudgetedObjective<'_, O>, state: &mut GsaState, slice: usize)
+where
+    O: Objective<f64>,
+{
+    let bounds = obj.bounds().clone();
+    let cooling = TsallisCool::new(1.0, GSA_Q_V);
+    let visit = TsallisVisit::new(GSA_Q_V);
+    let accept = TsallisAccept::new(GSA_Q_A);
+    let start_used = obj.ledger.used_get();
+
+    while obj.ledger.used_get().saturating_sub(start_used) < slice && !obj.ledger.exhausted() {
+        let temp = cooling.temperature(state.epoch);
+        for chain in 0..state.units.len() {
+            if obj.ledger.used_get().saturating_sub(start_used) >= slice || obj.ledger.exhausted() {
+                break;
+            }
+            let proposal_unit = visit
+                .propose(state.units[chain].view(), temp, &mut state.rng)
+                .mapv(|value| value.clamp(0.0, 1.0));
+            let proposal_pos = unit_to_box(&proposal_unit, &bounds.low, &bounds.high);
+            let proposal_val = obj.eval(proposal_pos.view());
+            let accepted = if !proposal_val.is_finite() {
+                false
+            } else if !state.vals[chain].is_finite() {
+                true
+            } else {
+                let probability = accept
+                    .accept_prob(proposal_val - state.vals[chain], temp)
+                    .clamp(0.0, 1.0);
+                state.rng.random::<f64>() < probability
+            };
+            if accepted {
+                state.units[chain] = proposal_unit;
+                state.vals[chain] = proposal_val;
+            }
+        }
+        state.epoch += 1;
+    }
+}
+
+fn elite_archive_anchor(ledger: &BudgetLedger, bounds: &Bounds<f64>) -> Option<Array1<f64>> {
+    let inner = ledger.inner.lock().expect("ledger lock");
+    let dim = bounds.dims;
+    let (mut best_idx, mut best_val) = (None, f64::INFINITY);
+    for (idx, value) in inner.archive_y.iter().copied().enumerate() {
+        if value.is_finite() && value < best_val {
+            best_idx = Some(idx);
+            best_val = value;
+        }
+    }
+    let idx = best_idx?;
+    let start = idx.checked_mul(dim)?;
+    let end = start.checked_add(dim)?;
+    (end <= inner.archive_x.len())
+        .then(|| bounds.clip(ArrayView1::from(&inner.archive_x[start..end])))
+}
+
+fn bayesian_pilot_steps_per_chain(pilot_budget: usize, min_steps: usize) -> usize {
+    (pilot_budget / PILOT_CHAINS.max(1)).max(min_steps)
+}
+
+fn fit_bayesian_pilot<O>(
+    obj: &BudgetedObjective<'_, O>,
+    ledger: &BudgetLedger,
+    rng: &mut StdRng,
+    seed: u64,
+    pilot_budget: usize,
+    min_steps_per_chain: usize,
+) -> Option<PilotState>
+where
+    O: Objective<f64>,
+{
+    let bounds = obj.bounds().clone();
+    let dim = bounds.dims;
+    let width_scale = mean_width(&bounds) / 10.0;
+    let prior = PilotPrior::default();
+    let draws = pilot_draws_qmc(&prior, PILOT_CHAINS, seed);
+    let per_chain = bayesian_pilot_steps_per_chain(pilot_budget, min_steps_per_chain);
+    let start_used = ledger.used_get();
+    let mut observations = Vec::with_capacity(PILOT_CHAINS);
+    let mut best_anchor = None;
+    let mut best_anchor_val = f64::INFINITY;
+
+    for (t_init, sigma, q_v) in draws {
+        if ledger.exhausted() || ledger.used_get().saturating_sub(start_used) >= pilot_budget {
+            break;
+        }
+        let mut cur = Array1::from_iter((0..dim).map(|j| {
+            let w = bounds.high[j] - bounds.low[j];
+            bounds.low[j] + rng.random::<f64>() * if w > 0.0 { w } else { 0.0 }
+        }));
+        let mut cur_val = obj.eval(cur.view());
+        let mut best_val = cur_val;
+        let mut chain_best = cur.clone();
+        let mut accepts = 0usize;
+        let mut steps = 0usize;
+        for step in 0..per_chain {
+            if ledger.exhausted() || ledger.used_get().saturating_sub(start_used) >= pilot_budget {
+                break;
+            }
+            let temp = ladder_temperature(t_init, step / 10);
+            let mut prop = cur.clone();
+            for value in prop.iter_mut() {
+                let noise: f64 = rand_distr::StandardNormal.sample(rng);
+                *value += sigma * width_scale * noise;
+            }
+            let prop = bounds.clip(prop.view());
+            let prop_val = obj.eval(prop.view());
+            steps += 1;
+            if prop_val.is_finite() && metropolis(prop_val - cur_val, temp, rng) {
+                cur = prop;
+                cur_val = prop_val;
+                accepts += 1;
+                if prop_val < best_val {
+                    best_val = prop_val;
+                    chain_best = cur.clone();
+                }
+            }
+        }
+        if steps > 0 && best_val.is_finite() {
+            if best_val < best_anchor_val {
+                best_anchor_val = best_val;
+                best_anchor = Some(chain_best);
+            }
+            observations.push(PilotObservation {
+                t_init,
+                sigma,
+                q_v,
+                accept_rate: accepts as f64 / steps as f64,
+                best_val,
+                final_pos: cur.to_vec(),
+            });
+        }
+    }
+
+    (observations.len() >= 2).then(|| PilotState {
+        posterior: fit_laplace(&observations, &PilotPrior::default()),
+        anchor: best_anchor,
+    })
+}
+
+fn bayesian_gle_timestep(posterior: Option<&LaplacePosterior>, dim: usize) -> f64 {
+    let Some(posterior) = posterior else {
+        return GLE_DT;
+    };
+    let dim_scale = (dim.max(1) as f64).sqrt();
+    let dt = posterior.sigma_map.abs() / dim_scale;
+    if dt.is_finite() && dt > 0.0 {
+        dt.clamp(GLE_MIN_DT, GLE_DT)
+    } else {
+        GLE_DT
+    }
+}
+
+fn bayesian_gle_local_bounds(
+    bounds: &Bounds<f64>,
+    pilot: Option<&PilotState>,
+    fallback_anchor: &Array1<f64>,
+) -> Bounds<f64> {
+    let Some(pilot) = pilot else {
+        return bounds.clone();
+    };
+    let dim = bounds.dims;
+    let anchor = pilot
+        .anchor
+        .as_ref()
+        .filter(|candidate| {
+            candidate.len() == dim && candidate.iter().all(|value| value.is_finite())
+        })
+        .unwrap_or(fallback_anchor);
+    let center = bounds.clip(anchor.view());
+    let width_scale = mean_width(bounds) / 10.0;
+    let thermal_spread = pilot.posterior.log_t_init_sd.exp().max(1.0);
+    let scalar_radius =
+        (pilot.posterior.sigma_map.abs() * width_scale * (dim.max(1) as f64).sqrt())
+            * thermal_spread;
+
+    let mut low = bounds.low.clone();
+    let mut high = bounds.high.clone();
+    for j in 0..dim {
+        let width = bounds.high[j] - bounds.low[j];
+        if !width.is_finite() || width <= 0.0 {
+            continue;
+        }
+        let radius = if scalar_radius.is_finite() && scalar_radius > 0.0 {
+            scalar_radius.clamp(
+                BAYESIAN_GLE_LOCAL_MIN_RADIUS_FRAC * width,
+                BAYESIAN_GLE_LOCAL_MAX_RADIUS_FRAC * width,
+            )
+        } else {
+            BAYESIAN_GLE_LOCAL_MAX_RADIUS_FRAC * width
+        };
+        low[j] = bounds.low[j].max(center[j] - radius);
+        high[j] = bounds.high[j].min(center[j] + radius);
+        if !(low[j].is_finite() && high[j].is_finite() && high[j] > low[j]) {
+            low[j] = bounds.low[j];
+            high[j] = bounds.high[j];
+        }
+    }
+    Bounds::new(low, high, bounds.slack)
+}
+
 /// Top-`k` orthonormal basis of the empirical gradient covariance by
 /// subspace iteration with matvecs over the stored gradients; no dense
 /// `n x n` matrix and no external eigensolver.
@@ -449,7 +981,10 @@ fn active_subspace_basis(grads: &[Array1<f64>], dim: usize, k: usize, seed: u64)
                     y[[row, col]] -= dot * y[[row, prev]];
                 }
             }
-            let norm: f64 = (0..dim).map(|r| y[[r, col]] * y[[r, col]]).sum::<f64>().sqrt();
+            let norm: f64 = (0..dim)
+                .map(|r| y[[r, col]] * y[[r, col]])
+                .sum::<f64>()
+                .sqrt();
             if norm > 1e-300 {
                 for row in 0..dim {
                     y[[row, col]] /= norm;
@@ -505,6 +1040,16 @@ fn run_arm<O, G>(
                 let chains = (slice / 8).clamp(2, 4 * dim.max(1));
                 qmc_gsa_global_search(obj, slice, seed, chains, 1.0, GSA_Q_V, GSA_Q_A);
             }
+        }
+        ArmKind::Shift => {
+            // Elite-shift arm: reuse the best charged archive point as
+            // the anchor and spend one local trajectory from it.
+            let Some(grad) = grad else { return };
+            let Some(anchor) = elite_archive_anchor(ledger, &bounds) else {
+                return;
+            };
+            let maxf = (slice / 2).max(2);
+            projected_gradient_polish(obj, grad, anchor, maxf, 1.0, 1e-12);
         }
         ArmKind::Hop => {
             let Some(grad) = grad else { return };
@@ -573,8 +1118,12 @@ fn run_arm<O, G>(
             }
             let x_arr = Array2::from_shape_vec((ys.len(), dim), xs).expect("archive shape");
             let y_arr = Array1::from_vec(ys);
-            let surr =
-                AdditiveSurrogate::fit(x_arr.view(), y_arr.view(), bounds.clone(), SURROGATE_DEGREE);
+            let surr = AdditiveSurrogate::fit(
+                x_arr.view(),
+                y_arr.view(),
+                bounds.clone(),
+                SURROGATE_DEGREE,
+            );
             // The modal point is the T -> 0 limit of the tempered
             // marginals; for separable objectives it is the surrogate's
             // global candidate, tested at the cost of one evaluation.
@@ -584,7 +1133,14 @@ fn run_arm<O, G>(
             let modal_val = obj.eval(modal_x.view());
             if let Some(grad) = grad {
                 if modal_val.is_finite() && modal_val < before_modal && ledger.remaining() >= 4 {
-                    projected_gradient_polish(obj, grad, modal_x, ledger.remaining() / 2, 1.0, 1e-8);
+                    projected_gradient_polish(
+                        obj,
+                        grad,
+                        modal_x,
+                        ledger.remaining() / 2,
+                        1.0,
+                        1e-8,
+                    );
                 }
             }
             // Cool with budget progress so the ladder reaches the cold
@@ -686,18 +1242,45 @@ fn run_arm<O, G>(
         }
         ArmKind::Gle => {
             let Some(grad) = grad else { return };
-            let maxf = slice / 2;
+            if states.pilot.is_none() {
+                let pilot_budget = slice / BAYESIAN_GLE_PILOT_BUDGET_DIVISOR;
+                if pilot_budget >= BAYESIAN_GLE_MIN_PILOT_WORK {
+                    states.pilot = fit_bayesian_pilot(
+                        obj,
+                        ledger,
+                        rng,
+                        seed,
+                        pilot_budget,
+                        BAYESIAN_PILOT_MIN_CHAIN_STEPS,
+                    );
+                }
+            }
+            let maxf = ledger.remaining().min(slice) / 2;
             if maxf < 4 {
                 return;
             }
+            let pilot = states.pilot.as_ref();
+            let anchor = pilot
+                .and_then(|state| state.anchor.clone())
+                .unwrap_or_else(|| ledger.incumbent(&bounds));
+            let local_bounds = bayesian_gle_local_bounds(&bounds, pilot, &anchor);
+            let local_obj = LocalBoxBudgetedObjective {
+                inner: obj.inner,
+                ledger,
+                bounds: local_bounds.clone(),
+            };
+            let fresh_grad = BudgetedGradient {
+                inner: grad.inner,
+                ledger,
+            };
             gle_langevin_preconditioned_sa(
-                obj,
-                grad,
+                &local_obj,
+                &fresh_grad,
                 seed,
                 maxf,
-                GLE_DT,
+                bayesian_gle_timestep(pilot.map(|state| &state.posterior), dim),
                 GLE_EPOCHS,
-                Some(ledger.incumbent(&bounds)),
+                Some(local_bounds.clip(anchor.view())),
                 None,
             );
         }
@@ -711,8 +1294,12 @@ fn run_arm<O, G>(
             if slice < 8 {
                 return;
             }
-            let chains = (slice / 8).clamp(2, 4 * dim.max(1));
-            qmc_gsa_global_search(obj, slice, seed, chains, 1.0, GSA_Q_V, GSA_Q_A);
+            if states.gsa.is_none() {
+                states.gsa = initialize_gsa_state(obj, slice, seed);
+            }
+            if let Some(state) = states.gsa.as_mut() {
+                run_persistent_gsa(obj, state, slice);
+            }
         }
         ArmKind::Variant => {
             // Bayesian-pilot tuned classical point: the first slice runs
@@ -723,61 +1310,17 @@ fn run_arm<O, G>(
             // so sigma scales with the mean box width.
             let width_scale = mean_width(&bounds) / 10.0;
             if states.pilot.is_none() {
-                let prior = PilotPrior::default();
-                let draws = pilot_draws_qmc(&prior, PILOT_CHAINS, seed);
-                let per_chain = (slice / PILOT_CHAINS.max(1)).max(8);
-                let mut observations = Vec::with_capacity(PILOT_CHAINS);
-                for (t_init, sigma, q_v) in draws {
-                    if ledger.exhausted() {
-                        break;
-                    }
-                    let mut cur = Array1::from_iter((0..dim).map(|j| {
-                        let w = bounds.high[j] - bounds.low[j];
-                        bounds.low[j] + rng.random::<f64>() * if w > 0.0 { w } else { 0.0 }
-                    }));
-                    let mut cur_val = obj.eval(cur.view());
-                    let mut best_val = cur_val;
-                    let mut accepts = 0usize;
-                    let mut steps = 0usize;
-                    for step in 0..per_chain {
-                        if ledger.exhausted() {
-                            break;
-                        }
-                        let temp = ladder_temperature(t_init, step / 10);
-                        let mut prop = cur.clone();
-                        for value in prop.iter_mut() {
-                            let noise: f64 = rand_distr::StandardNormal.sample(rng);
-                            *value += sigma * width_scale * noise;
-                        }
-                        let prop = bounds.clip(prop.view());
-                        let prop_val = obj.eval(prop.view());
-                        steps += 1;
-                        if prop_val.is_finite() && metropolis(prop_val - cur_val, temp, rng) {
-                            cur = prop;
-                            cur_val = prop_val;
-                            accepts += 1;
-                            if prop_val < best_val {
-                                best_val = prop_val;
-                            }
-                        }
-                    }
-                    if steps > 0 && best_val.is_finite() {
-                        observations.push(PilotObservation {
-                            t_init,
-                            sigma,
-                            q_v,
-                            accept_rate: accepts as f64 / steps as f64,
-                            best_val,
-                            final_pos: cur.to_vec(),
-                        });
-                    }
-                }
-                if observations.len() >= 2 {
-                    states.pilot = Some(fit_laplace(&observations, &PilotPrior::default()));
-                }
+                states.pilot = fit_bayesian_pilot(
+                    obj,
+                    ledger,
+                    rng,
+                    seed,
+                    slice,
+                    BAYESIAN_PILOT_MIN_CHAIN_STEPS,
+                );
                 return;
             }
-            let posterior = states.pilot.as_ref().expect("pilot fitted");
+            let posterior = &states.pilot.as_ref().expect("pilot fitted").posterior;
             let epochs = 16usize;
             let steps = (slice / epochs).max(4);
             let fresh_obj = BudgetedObjective {
@@ -892,7 +1435,11 @@ fn run_arm<O, G>(
                 * (0..dim)
                     .map(|j| {
                         let w = bounds.high[j] - bounds.low[j];
-                        if w.is_finite() && w > 0.0 { w * w } else { 1.0 }
+                        if w.is_finite() && w > 0.0 {
+                            w * w
+                        } else {
+                            1.0
+                        }
                     })
                     .sum::<f64>()
                     .sqrt();
@@ -905,12 +1452,8 @@ fn run_arm<O, G>(
                 inner: obj.inner,
                 ledger,
             };
-            let reduced = ReducedObjective::new(
-                fresh_obj,
-                ledger.incumbent(&bounds),
-                basis,
-                red_bounds,
-            );
+            let reduced =
+                ReducedObjective::new(fresh_obj, ledger.incumbent(&bounds), basis, red_bounds);
             let remaining_slice = slice.saturating_sub(grads.len());
             if remaining_slice >= 8 {
                 let chains = (remaining_slice / 8).clamp(2, 4 * REDUCED_K);
@@ -934,13 +1477,12 @@ fn run_arm<O, G>(
 fn enabled_arms(dim: usize, has_grad: bool, n_slices: usize) -> Vec<ArmKind> {
     let mut arms = vec![ArmKind::Explore];
     if has_grad {
+        arms.push(ArmKind::Shift);
         arms.push(ArmKind::Hop);
+        arms.push(ArmKind::Gle);
     }
     arms.push(ArmKind::Surrogate);
     arms.push(ArmKind::De);
-    if has_grad {
-        arms.push(ArmKind::Gle);
-    }
     arms.push(ArmKind::TrPoll);
     arms.push(ArmKind::Gsa);
     arms.push(ArmKind::Variant);
@@ -964,7 +1506,12 @@ fn enabled_arms(dim: usize, has_grad: bool, n_slices: usize) -> Vec<ArmKind> {
 /// `budget` bounds combined true-objective and native-gradient
 /// evaluations and is the driver's only required parameter. `grad`
 /// enables the gradient arms and the final polish.
-pub fn portfolio_optimize<O, G>(obj: &O, grad: Option<&G>, budget: usize, seed: u64) -> PortfolioResult
+pub fn portfolio_optimize<O, G>(
+    obj: &O,
+    grad: Option<&G>,
+    budget: usize,
+    seed: u64,
+) -> PortfolioResult
 where
     O: Objective<f64>,
     G: Gradient<f64>,
@@ -987,8 +1534,8 @@ where
     // Derived scheduler quantities; see the module constants for the
     // two governing numbers.
     let arm_count_all = enabled_arms(dim, grad.is_some(), usize::MAX).len();
-    let slice = (SLICE_GRAD_EQUIVALENTS * (dim + 1))
-        .max(budget / (ROUNDS_PER_ARM * arm_count_all).max(1));
+    let slice =
+        (SLICE_GRAD_EQUIVALENTS * (dim + 1)).max(budget / (ROUNDS_PER_ARM * arm_count_all).max(1));
     let n_slices = (budget / slice.max(1)).max(1);
     let arms = enabled_arms(dim, grad.is_some(), n_slices);
     debug_assert_eq!(arms[0], RESTART_ARM);
@@ -999,12 +1546,32 @@ where
     let mut states = ArmStates::default();
     let mut rng = StdRng::seed_from_u64(seed);
     let k = arms.len();
+    let mut low_dimensional_polish = grad
+        .is_some()
+        .then(|| low_dimensional_polish_plan(dim, budget))
+        .flatten();
+
+    if let (Some(plan), Some(grad)) = (low_dimensional_polish.as_ref(), budgeted_grad.as_ref()) {
+        let center_ratio = scaled_center_gradient_ratio(&budgeted_obj, grad, &bounds);
+        if low_dimensional_polish_before_warmup(center_ratio) {
+            run_low_dimensional_polish(&budgeted_obj, grad, &ledger, plan, seed, budget);
+            low_dimensional_polish = None;
+        }
+    }
 
     let mut round = 0usize;
     loop {
         let remaining = ledger.remaining();
         if remaining < 4 {
             break;
+        }
+        if round >= k {
+            if let (Some(plan), Some(grad)) =
+                (low_dimensional_polish.take(), budgeted_grad.as_ref())
+            {
+                run_low_dimensional_polish(&budgeted_obj, grad, &ledger, &plan, seed, budget);
+                continue;
+            }
         }
         if remaining < slice {
             // Budget tail: drive the incumbent to projected
@@ -1032,12 +1599,14 @@ where
             break;
         }
         round += 1;
-        // Decaying uniform floor min(1, 1/m): the Beta(1, 1) priors
-        // already explore, so the floor only certifies that every arm,
-        // including the restart arm, is played infinitely often
-        // (sum 1/(mK) diverges); its cumulative cost is ln(n) slices.
+        // One observation per active arm gives the finite-budget
+        // posterior a real datum before ranking; the decaying uniform
+        // floor then certifies that every arm, including the restart
+        // arm, is played infinitely often (sum 1/(mK) diverges).
         let floor = (1.0 / round as f64).min(1.0);
-        let choice = if rng.random::<f64>() < floor {
+        let choice = if let Some(warmup) = warmup_arm_index(round, k) {
+            warmup
+        } else if rng.random::<f64>() < floor {
             rng.random_range(0..k)
         } else {
             let mut best_idx = 0usize;
@@ -1065,8 +1634,7 @@ where
             budget,
         );
         ledger.cap_set(budget);
-        let scale = if before.is_finite() { before.abs() } else { 1.0 };
-        let threshold = IMPROVEMENT_RTOL * scale.max(1.0);
+        let threshold = arm_success_threshold(arms[choice], before);
         let after = ledger.best_get();
         posteriors[choice].update(after.is_finite() && after < before - threshold);
     }
@@ -1154,6 +1722,89 @@ mod tests {
     }
 
     #[test]
+    fn scheduler_warmup_pulls_each_active_arm_once() {
+        assert_eq!(warmup_arm_index(1, 4), Some(0));
+        assert_eq!(warmup_arm_index(2, 4), Some(1));
+        assert_eq!(warmup_arm_index(4, 4), Some(3));
+        assert_eq!(warmup_arm_index(5, 4), None);
+    }
+
+    #[test]
+    fn low_dimensional_polish_plan_uses_slice_horizon_budget() {
+        let plan = low_dimensional_polish_plan(2, 1000).expect("low-dimensional plan");
+        assert_eq!(plan.budget, 1000 / ROUNDS_PER_ARM);
+        assert_eq!(plan.n_starts, 8);
+        assert_eq!(plan.n_replicates, 1);
+        assert_eq!(plan.top_k, 2);
+        assert!(plan.max_fevals_per_start >= 24);
+
+        let plan = low_dimensional_polish_plan(3, 1000).expect("low-dimensional plan");
+        assert_eq!(plan.n_starts, 12);
+        assert_eq!(plan.n_replicates, 2);
+        assert_eq!(plan.top_k, 1);
+
+        assert!(low_dimensional_polish_plan(5, 1000).is_none());
+    }
+
+    #[test]
+    fn replicated_low_dimensional_plans_use_value_scout() {
+        let plan = low_dimensional_polish_plan(3, 1000).expect("low-dimensional plan");
+        let population = plan.n_starts * plan.n_replicates;
+        assert_eq!(low_dimensional_scout_population(&plan), Some(population));
+        assert_eq!(
+            low_dimensional_refinement_fevals(plan.budget - population),
+            (plan.budget - population) / (OBJECTIVE_WORK_UNIT + GRADIENT_WORK_UNIT)
+        );
+
+        let plan = low_dimensional_polish_plan(2, 1000).expect("low-dimensional plan");
+        assert_eq!(low_dimensional_scout_population(&plan), None);
+    }
+
+    #[test]
+    fn scheduler_probe_charges_without_archive_insert() {
+        let ledger = BudgetLedger::new(2, 2);
+
+        assert!(ledger.charge_probe(1, 1));
+        assert_eq!(ledger.used_get(), 2);
+        assert_eq!(ledger.n_evals.load(Ordering::Relaxed), 1);
+        assert_eq!(ledger.n_grads.load(Ordering::Relaxed), 1);
+        assert_eq!(ledger.inner.lock().expect("ledger lock").archive_y.len(), 0);
+        assert!(!ledger.charge_probe(1, 0));
+    }
+
+    #[test]
+    fn low_dimensional_polish_prewarms_flat_scaled_centers() {
+        assert!(low_dimensional_polish_before_warmup(Some(
+            DOLAN_MORE_CONVERGENCE_TAU / 10.0
+        )));
+        assert!(!low_dimensional_polish_before_warmup(Some(
+            DOLAN_MORE_CONVERGENCE_TAU * 10.0
+        )));
+        assert!(!low_dimensional_polish_before_warmup(None));
+    }
+
+    #[test]
+    fn shift_success_uses_benchmark_resolution_threshold() {
+        let before = 100.0;
+        assert_eq!(
+            IMPROVEMENT_RTOL,
+            DOLAN_MORE_CONVERGENCE_TAU / BANDIT_SUCCESS_REFINEMENT_FACTOR
+        );
+        assert_eq!(
+            arm_success_threshold(ArmKind::Explore, before),
+            IMPROVEMENT_RTOL * before
+        );
+        assert_eq!(
+            arm_success_threshold(ArmKind::Shift, before),
+            SHIFT_IMPROVEMENT_RTOL * before
+        );
+        assert!(
+            arm_success_threshold(ArmKind::Shift, before)
+                > arm_success_threshold(ArmKind::Explore, before)
+        );
+    }
+
+    #[test]
     fn active_subspace_recovers_dominant_direction() {
         // Gradients aligned with e0 dominate the covariance.
         let dim = 10;
@@ -1166,5 +1817,338 @@ mod tests {
         }
         let basis = active_subspace_basis(&grads, dim, 2, 13);
         assert!(basis[[0, 0]].abs() > 0.99, "first column aligns with e0");
+    }
+
+    #[derive(Clone)]
+    struct ShiftQuadratic {
+        bounds: Bounds<f64>,
+        center: Array1<f64>,
+    }
+
+    impl ShiftQuadratic {
+        fn new() -> Self {
+            Self {
+                bounds: Bounds::new(
+                    Array1::from_vec(vec![-5.0, -5.0]),
+                    Array1::from_vec(vec![5.0, 5.0]),
+                    1e-12,
+                ),
+                center: Array1::from_vec(vec![1.25, -1.75]),
+            }
+        }
+    }
+
+    impl Objective<f64> for ShiftQuadratic {
+        fn dim(&self) -> usize {
+            self.bounds.dims
+        }
+
+        fn bounds(&self) -> &Bounds<f64> {
+            &self.bounds
+        }
+
+        fn eval(&self, x: ArrayView1<f64>) -> f64 {
+            x.iter()
+                .zip(self.center.iter())
+                .map(|(xi, ci)| {
+                    let diff = xi - ci;
+                    diff * diff
+                })
+                .sum()
+        }
+    }
+
+    impl Gradient<f64> for ShiftQuadratic {
+        fn grad(&self, x: ArrayView1<f64>) -> Array1<f64> {
+            Array1::from_iter(
+                x.iter()
+                    .zip(self.center.iter())
+                    .map(|(xi, ci)| 2.0 * (xi - ci)),
+            )
+        }
+
+        fn dim(&self) -> usize {
+            self.bounds.dims
+        }
+    }
+
+    #[test]
+    fn gsa_arm_accumulates_state_across_pulls() {
+        let obj = ShiftQuadratic::new();
+        let ledger = BudgetLedger::new(96, Objective::dim(&obj));
+        let budgeted_obj = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let mut states = ArmStates::default();
+        let mut rng = StdRng::seed_from_u64(99);
+
+        run_arm::<_, ShiftQuadratic>(
+            ArmKind::Gsa,
+            &budgeted_obj,
+            None,
+            &ledger,
+            &mut states,
+            &mut rng,
+            24,
+            96,
+        );
+        let first_epoch = states.gsa.as_ref().expect("gsa state").epoch;
+        let first_chain_count = states.gsa.as_ref().expect("gsa state").units.len();
+
+        run_arm::<_, ShiftQuadratic>(
+            ArmKind::Gsa,
+            &budgeted_obj,
+            None,
+            &ledger,
+            &mut states,
+            &mut rng,
+            24,
+            96,
+        );
+        let state = states.gsa.as_ref().expect("gsa state");
+
+        assert!(state.epoch > first_epoch);
+        assert_eq!(state.units.len(), first_chain_count);
+    }
+
+    struct BealeObjective {
+        bounds: Bounds<f64>,
+    }
+
+    impl BealeObjective {
+        fn new() -> Self {
+            Self {
+                bounds: Bounds::new(
+                    Array1::from_vec(vec![-4.5, -4.5]),
+                    Array1::from_vec(vec![4.5, 4.5]),
+                    1e-12,
+                ),
+            }
+        }
+    }
+
+    impl Objective<f64> for BealeObjective {
+        fn dim(&self) -> usize {
+            self.bounds.dims
+        }
+
+        fn bounds(&self) -> &Bounds<f64> {
+            &self.bounds
+        }
+
+        fn eval(&self, x: ArrayView1<f64>) -> f64 {
+            let x0 = x[0];
+            let x1 = x[1];
+            let r1 = 1.5 - x0 + x0 * x1;
+            let r2 = 2.25 - x0 + x0 * x1.powi(2);
+            let r3 = 2.625 - x0 + x0 * x1.powi(3);
+            r1 * r1 + r2 * r2 + r3 * r3
+        }
+    }
+
+    impl Gradient<f64> for BealeObjective {
+        fn grad(&self, x: ArrayView1<f64>) -> Array1<f64> {
+            let x0 = x[0];
+            let x1 = x[1];
+            let r1 = 1.5 - x0 + x0 * x1;
+            let r2 = 2.25 - x0 + x0 * x1.powi(2);
+            let r3 = 2.625 - x0 + x0 * x1.powi(3);
+            Array1::from_vec(vec![
+                2.0 * r1 * (-1.0 + x1)
+                    + 2.0 * r2 * (-1.0 + x1.powi(2))
+                    + 2.0 * r3 * (-1.0 + x1.powi(3)),
+                2.0 * r1 * x0 + 2.0 * r2 * (2.0 * x0 * x1) + 2.0 * r3 * (3.0 * x0 * x1.powi(2)),
+            ])
+        }
+
+        fn dim(&self) -> usize {
+            self.bounds.dims
+        }
+    }
+
+    #[test]
+    fn low_dimensional_polish_reaches_beale_basin() {
+        let obj = BealeObjective::new();
+        let result = portfolio_optimize(&obj, Some(&obj), 1000, 0);
+
+        assert!(result.n_evals + result.n_grads <= 1000);
+        assert!(
+            result.best_val < 1e-8,
+            "expected Beale basin, got {} at {:?}",
+            result.best_val,
+            result.best_pos
+        );
+    }
+
+    #[test]
+    fn gradient_horizon_prioritizes_shift_arm() {
+        let arms = enabled_arms(6, true, 16);
+        assert!(arms.contains(&ArmKind::Shift));
+        assert!(arms.contains(&ArmKind::Gle));
+        assert!(!arms.contains(&ArmKind::De));
+    }
+
+    #[test]
+    fn shift_arm_polishes_elite_archive_anchor() {
+        let obj = ShiftQuadratic::new();
+        let ledger = BudgetLedger::new(96, Objective::dim(&obj));
+        let budgeted_obj = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let budgeted_grad = BudgetedGradient {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let weak = Array1::from_vec(vec![-4.0, 4.0]);
+        let elite = Array1::from_vec(vec![1.7, -1.1]);
+        let weak_value = budgeted_obj.eval(weak.view());
+        let elite_value = budgeted_obj.eval(elite.view());
+        assert!(elite_value < weak_value);
+
+        let mut states = ArmStates::default();
+        let mut rng = StdRng::seed_from_u64(123);
+        run_arm(
+            ArmKind::Shift,
+            &budgeted_obj,
+            Some(&budgeted_grad),
+            &ledger,
+            &mut states,
+            &mut rng,
+            48,
+            96,
+        );
+
+        assert!(
+            ledger.best_get() < elite_value * 1e-6,
+            "shift arm should polish elite anchor, got {} from elite {}",
+            ledger.best_get(),
+            elite_value
+        );
+        assert!(ledger.used_get() <= 50);
+    }
+
+    #[test]
+    fn bayesian_gle_timestep_uses_posterior_step_scale() {
+        let posterior = LaplacePosterior {
+            t_init_map: 1.0,
+            sigma_map: 0.04,
+            q_v_map: 2.0,
+            log_t_init_sd: 0.1,
+            log_sigma_sd: 0.1,
+            q_v_sd: 0.1,
+            neg_log_post_map: 0.0,
+        };
+
+        let dt = bayesian_gle_timestep(Some(&posterior), 64);
+
+        assert!(dt < GLE_DT, "posterior scale should reduce dt, got {dt}");
+        assert!(dt >= GLE_MIN_DT);
+        assert_eq!(bayesian_gle_timestep(None, 64), GLE_DT);
+    }
+
+    #[test]
+    fn bayesian_gle_local_box_tracks_pilot_anchor() {
+        let bounds = Bounds::new(
+            Array1::from_vec(vec![-10.0, -20.0]),
+            Array1::from_vec(vec![10.0, 20.0]),
+            1e-12,
+        );
+        let anchor = Array1::from_vec(vec![3.0, -5.0]);
+        let posterior = LaplacePosterior {
+            t_init_map: 0.5,
+            sigma_map: 0.2,
+            q_v_map: 2.0,
+            log_t_init_sd: 0.25,
+            log_sigma_sd: 0.1,
+            q_v_sd: 0.1,
+            neg_log_post_map: 0.0,
+        };
+        let pilot = PilotState {
+            posterior,
+            anchor: Some(anchor.clone()),
+        };
+
+        let local = bayesian_gle_local_bounds(&bounds, Some(&pilot), &anchor);
+
+        assert!(local.contains(anchor.view()));
+        assert!(local.low[0] > bounds.low[0]);
+        assert!(local.high[0] < bounds.high[0]);
+        assert!(local.low[1] > bounds.low[1]);
+        assert!(local.high[1] < bounds.high[1]);
+    }
+
+    #[test]
+    fn gle_arm_fits_bayesian_pilot_when_variant_is_inactive() {
+        let obj = ShiftQuadratic::new();
+        let ledger = BudgetLedger::new(192, Objective::dim(&obj));
+        let budgeted_obj = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let budgeted_grad = BudgetedGradient {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let mut states = ArmStates::default();
+        let mut rng = StdRng::seed_from_u64(321);
+
+        run_arm(
+            ArmKind::Gle,
+            &budgeted_obj,
+            Some(&budgeted_grad),
+            &ledger,
+            &mut states,
+            &mut rng,
+            96,
+            192,
+        );
+
+        assert!(
+            states.pilot.is_some(),
+            "GLE should own a Bayesian pilot state"
+        );
+    }
+
+    #[test]
+    fn bayesian_pilot_preserves_minimum_chain_depth() {
+        assert_eq!(
+            bayesian_pilot_steps_per_chain(12, BAYESIAN_PILOT_MIN_CHAIN_STEPS),
+            BAYESIAN_PILOT_MIN_CHAIN_STEPS
+        );
+        assert_eq!(
+            bayesian_pilot_steps_per_chain(96, BAYESIAN_PILOT_MIN_CHAIN_STEPS),
+            19
+        );
+    }
+
+    #[test]
+    fn gle_arm_skips_underresolved_bayesian_pilot() {
+        let obj = ShiftQuadratic::new();
+        let ledger = BudgetLedger::new(64, Objective::dim(&obj));
+        let budgeted_obj = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let budgeted_grad = BudgetedGradient {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let mut states = ArmStates::default();
+        let mut rng = StdRng::seed_from_u64(321);
+
+        run_arm(
+            ArmKind::Gle,
+            &budgeted_obj,
+            Some(&budgeted_grad),
+            &ledger,
+            &mut states,
+            &mut rng,
+            12,
+            64,
+        );
+
+        assert!(states.pilot.is_none());
     }
 }
