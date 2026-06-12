@@ -1,0 +1,58 @@
+{
+  "title": "anneal_repro: reproducibility harness for Typed Component Algebras for Simulated Annealing and Markov-Chain Search",
+  "upload_type": "software",
+  "description": "Pinned Snakemake and pixi reproducibility harness for the paper Typed Component Algebras for Simulated Annealing and Markov-Chain Search. The archive contains the anneal source pinned by git-subrepo, proof witnesses, the TLA+ workflow specification, finite-precision experiments, CUTEst summary artifacts, benchmark figures, and the manifest from the completed elja run.",
+  "creators": [
+    {
+      "name": "Goswami, Rohit",
+      "orcid": "0000-0002-2393-8056",
+      "affiliation": "Ecole Polytechnique Federale de Lausanne (EPFL)"
+    },
+    {
+      "name": "Goswami, Ruhila",
+      "affiliation": "University of Iceland"
+    },
+    {
+      "name": "Goswami, Amrita",
+      "affiliation": "Universidad Complutense de Madrid"
+    },
+    {
+      "name": "Sallermann, Moritz",
+      "orcid": "0000-0002-2355-9355",
+      "affiliation": "Universidad Complutense de Madrid"
+    },
+    {
+      "name": "Goswami, Sonaly",
+      "affiliation": "Indian Institute of Technology Kanpur"
+    },
+    {
+      "name": "Goswami, Debabrata",
+      "affiliation": "Indian Institute of Technology Kanpur"
+    }
+  ],
+  "access_right": "open",
+  "license": "MIT",
+  "version": "0.4.0",
+  "language": "eng",
+  "keywords": [
+    "simulated annealing",
+    "Markov-chain Monte Carlo",
+    "stochastic optimization",
+    "CUTEst",
+    "Snakemake",
+    "reproducibility"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/HaoZeke/anneal_repro",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://github.com/HaoZeke/anneal",
+      "relation": "requires",
+      "scheme": "url"
+    }
+  ],
+  "notes": "The deposited full-run artifacts are under results_split/. The MANIFEST.txt file records checksums for the generated result files."
+}

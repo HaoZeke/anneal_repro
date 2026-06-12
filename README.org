@@ -3,8 +3,8 @@
 #+OPTIONS: toc:nil
 
 Snakemake + pixi reproducibility harness for the typed simulated-annealing
-paper ("Typed Component Algebras for Simulated Annealing: Mechanized
-Equivalences, a Safety-Liveness Specification, and Finite-Precision Effects").
+paper ("Typed Component Algebras for Simulated Annealing and Markov-Chain
+Search").
 
 It follows the shape of the other repro entries in this collection (e.g.
 =rsx_bmc_repro=): pixi envs, a Snakemake workflow, smoke vs full configs,
@@ -27,7 +27,10 @@ needs a system install of anneal or CUTEst.
   dimensional problems are wrapped by the dimension-collapse + Chebyshev
   surrogate (the typed =Obj=-transform shared by the SA and MCMC drivers).
 
-Every number and figure in the paper comes from =results/= after a full run.
+Every number and figure in the paper comes from the configured Snakemake
+results directory after a full run. The default directory is =results/=; the
+deposited elja run uses =results_split/= so that the final shard matrix is kept
+separate from exploratory scheduler attempts.
 
 * Quick start (heavy builder)
 #+begin_src bash
@@ -88,7 +91,8 @@ submodule or network fetch needed. The =pixi.toml= tasks never run git:
   stack, ~5-10 min);
 - =smoke= / =bench= run the Snakemake workflow against the =smoke= / full config;
 - =package-archive= writes =anneal_repro_archive_<date>.tar.xz= plus its sha256
-  for the Zenodo deposit.
+  for the Zenodo deposit. For the elja deposit archive, include
+  =results_split/= and exclude incomplete exploratory result directories.
 
 * Layout
 - =workflow/Snakefile= -- the rules (proofs, tla, exp1-4, cutest_*, manifest).
