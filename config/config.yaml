@@ -11,9 +11,10 @@ results_dir: results
 
 # CUTEst benchmark
 cutest_seeds: 3
-cutest_shards: 16               # parallelize the suite across cores
+cutest_shards: 128              # keep native CUTEst targets isolated per shard
 cutest_dim_cap: 100000          # effectively no cap; native sizes
 cutest_per_problem_timeout: 600
+cutest_max_timeouts_per_target: 3
 cutest_n_epochs: 30
 cutest_k_fixed: 200
 cutest_figure_drivers: "classical,bayesian_mixing_sa,portfolio,mcmc_sa_budgeted,mcmc_sa_sparse_budgeted,pt_sa_budgeted,bgsa,bgsa_auto"

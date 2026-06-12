@@ -23,6 +23,7 @@ SHARDS = int(config.get("cutest_shards", 1))
 DIM_CAP = int(config.get("cutest_dim_cap", 50))
 MAX_PROBLEMS = config.get("cutest_max_problems", None)
 PER_PROBLEM_TIMEOUT = int(config.get("cutest_per_problem_timeout", 180))
+MAX_TIMEOUTS_PER_TARGET = int(config.get("cutest_max_timeouts_per_target", 0))
 N_EPOCHS = int(config.get("cutest_n_epochs", 30))
 K_FIXED = int(config.get("cutest_k_fixed", 200))
 FIGURE_DRIVERS = config.get(
@@ -172,6 +173,10 @@ rule cutest_shard:
     params:
         cache=lambda w: f"results/shards/.cache-{w.i}",
         maxp=_maybe("--max-problems", MAX_PROBLEMS),
+        maxt=(
+            f"--max-timeouts-per-target {MAX_TIMEOUTS_PER_TARGET}"
+            if MAX_TIMEOUTS_PER_TARGET > 0 else ""
+        ),
         surrogate=(f"--reduce --surrogate-dim-threshold {SURROGATE_DIM} "
                    f"--surrogate-k {SURROGATE_K} --surrogate-degree {SURROGATE_DEGREE}"
                    if SURROGATE_DIM > 0 else ""),
@@ -185,7 +190,7 @@ rule cutest_shard:
             --pycutest-cache {ROOT}/{params.cache} \
             --per-problem-timeout {PER_PROBLEM_TIMEOUT} --n-epochs {N_EPOCHS} \
             --k-fixed {K_FIXED} --shard-count {SHARDS} --shard-index {wildcards.i} \
-            --evict-cache {params.maxp} {params.surrogate}
+            --evict-cache {params.maxp} {params.maxt} {params.surrogate}
         """
 
 
