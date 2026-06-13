@@ -33,8 +33,8 @@ rust_doc_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crates"
 rust_rustdoc_fmt = "rst"
 rust_generate_mode = "always"
 
-# -- sphinx-rustdoc-postprocess configuration (modeled on rgpot) --------------
-rustdoc_postprocess_toctree_target = "api/index.rst"
+# -- sphinx-rustdoc-postprocess configuration --------------------------------
+rustdoc_postprocess_toctree_target = "reference/rust-api.rst"
 rustdoc_postprocess_toctree_rst = """
 Rust API (``anneal-core``)
 --------------------------
@@ -49,6 +49,9 @@ Rust API (``anneal-core``)
 html_theme = "shibuya"
 html_static_path = ["_static"]
 html_favicon = "_static/favicon.png"
+html_js_files = [
+    ("https://antics-api.turtletech.us/antics.js", {"defer": "defer"}),
+]
 
 html_theme_options = {
     "github_url": "https://github.com/HaoZeke/anneal",
