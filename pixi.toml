@@ -36,6 +36,7 @@ snakemake-executor-plugin-slurm = "*"
 openjdk = ">=17"
 curl = "*"
 pip = "*"
+cma = ">=4.4"
 
 [feature.verify.pypi-dependencies]
 pycutest = "*"
