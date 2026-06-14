@@ -36,11 +36,11 @@ snakemake-executor-plugin-slurm = "*"
 openjdk = ">=17"
 curl = "*"
 pip = "*"
-cma = ">=4.4"
 
 [feature.verify.pypi-dependencies]
 pycutest = "*"
 chemparseplot = ">=1.7"
+cma = ">=4.4"
 
 # Optional GPU env for the batched ensemble benchmark (CUDA 12 / CuPy). The
 # [ctk] extra bundles the CUDA runtime + nvrtc headers via pip so CuPy can JIT
