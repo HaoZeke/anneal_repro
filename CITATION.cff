@@ -36,7 +36,8 @@ references:
       - family-names: "Goswami"
         given-names: "Debabrata"
     year: 2026
-    journal: "INFORMS Journal on Computing (under review)"
+    journal: "ACM Transactions on Mathematical Software (in preparation)"
+    notes: "Reproducibility harness; Zenodo 10.5281/zenodo.20672621"
   - type: software
     title: "anneal: typed simulated-annealing components"
     repository-code: "https://github.com/HaoZeke/anneal"
