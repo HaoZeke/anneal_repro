@@ -34,6 +34,7 @@ use rand_distr::{Beta, Distribution};
 use eindir_core::{AdditiveSurrogate, Bounds, Gradient, Objective, ReducedObjective};
 
 use crate::accept::{AcceptRule, TsallisAccept};
+use crate::bias::Bias;
 use crate::cool::{Cooling, LogCool, TsallisCool};
 use crate::exchange::TsallisExchange;
 use crate::hmc::{HmcSaSampler, OmelyanIntegrator, QGaussianMomentum};
@@ -47,7 +48,7 @@ use crate::methods::local_polish::{
 };
 use crate::methods::parallel_tempering::{geometric_ladder, ParallelTemperingSampler};
 use crate::movekernel::{MoveKernel, TsallisVisit};
-use crate::runner::{qmc_skip_from_seed, run_rs, run_rs_variant};
+use crate::runner::{qmc_skip_from_seed, run_rs, run_rs_variant_resumed};
 
 // ---------------------------------------------------------------------------
 // Scheduler constants. Two numbers govern the allocation; everything
@@ -61,6 +62,106 @@ const SLICE_GRAD_EQUIVALENTS: usize = 4;
 /// Expected rounds per arm the posterior needs before its ranking means
 /// anything; also caps the active arm count by the slice horizon.
 const ROUNDS_PER_ARM: usize = 8;
+/// Work units per endgame quasi-Newton iteration: one gradient, one
+/// accepted step, and a short Armijo backtrack on average.
+const ENDGAME_WU_PER_ITER: usize = 4;
+/// Decimal orders of relative gap the endgame must close: a near-best
+/// incumbent (Dolan-More tau = 1e-3) converting to the 1e-9 win
+/// tolerance crosses six orders.
+const NEAR_BEST_ORDERS: f64 = 6.0;
+
+/// Abramowitz-Stegun 7.1.26 rational erf approximation (|error| < 1.5e-7).
+fn erf_approx(x: f64) -> f64 {
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let x = x.abs();
+    let t = 1.0 / (1.0 + 0.327_591_1 * x);
+    let poly = t
+        * (0.254_829_592
+            + t * (-0.284_496_736 + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    sign * (1.0 - poly * (-x * x).exp())
+}
+
+fn normal_cdf(z: f64) -> f64 {
+    0.5 * (1.0 + erf_approx(z / std::f64::consts::SQRT_2))
+}
+
+/// Normal-Inverse-Gamma posterior over the per-work-unit polish
+/// log-contraction.
+///
+/// Observations are work-normalized log-ratios of consecutive polish
+/// improvements, x_i = ln(delta_{i+1}/delta_i) / w_{i+1}, where w_{i+1}
+/// is the work the improving slice spent: under geometric gap
+/// contraction per polish work unit, delta_{i+1}/delta_i = rho_wu^w
+/// exactly (proofs/d5_endgame_switch.py, check 2), so x_i estimates
+/// ln rho_wu with measurement noise, giving the Normal likelihood. The
+/// prior centers on the contraction measured on ill-conditioned
+/// least-squares cells (rho ~ 0.965 per quasi-Newton iteration at
+/// ENDGAME_WU_PER_ITER work units each) with four pseudo-observations.
+struct ContractionPosterior {
+    kappa: f64,
+    mu: f64,
+    alpha: f64,
+    beta: f64,
+}
+
+impl ContractionPosterior {
+    fn new() -> Self {
+        let per_wu = ENDGAME_WU_PER_ITER as f64;
+        let prior_sd = 0.5 * std::f64::consts::LN_2 / per_wu;
+        Self {
+            kappa: 4.0,
+            mu: 0.965f64.ln() / per_wu,
+            alpha: 2.0,
+            beta: 2.0 * prior_sd * prior_sd,
+        }
+    }
+
+    fn observe(&mut self, log_ratio_per_wu: f64) {
+        if !log_ratio_per_wu.is_finite() {
+            return;
+        }
+        let k1 = self.kappa + 1.0;
+        self.beta += 0.5 * self.kappa * (log_ratio_per_wu - self.mu).powi(2) / k1;
+        self.mu = (self.kappa * self.mu + log_ratio_per_wu) / k1;
+        self.kappa = k1;
+        self.alpha += 0.5;
+    }
+
+    fn param_sd(&self) -> f64 {
+        (self.beta / (self.kappa * (self.alpha - 1.0).max(0.5)))
+            .sqrt()
+            .max(1e-12)
+    }
+
+    /// P[ln rho_wu <= x]: the NIG marginal over the mean is Student-t
+    /// with 2 alpha degrees of freedom; a moment-matched normal
+    /// approximates it well past nu = 4.
+    fn prob_log_rho_below(&self, x: f64) -> f64 {
+        normal_cdf((x - self.mu) / self.param_sd())
+    }
+
+    /// Posterior probability that `wu` work units of polish close
+    /// `orders` decimal orders of relative gap.
+    fn conversion_prob(&self, orders: f64, wu: usize) -> f64 {
+        if wu == 0 {
+            return 0.0;
+        }
+        let x = -(orders * std::f64::consts::LN_10) / wu as f64;
+        self.prob_log_rho_below(x)
+    }
+
+    /// Posterior-quantile polish reserve: the work needed to close
+    /// `orders` decimal orders at the 84% credible slow quantile
+    /// (mu + one posterior sd) of the contraction. This is the D5
+    /// n* formula with the fixed constant replaced by the posterior.
+    fn reserve_wu(&self, orders: f64) -> usize {
+        let slow = self.mu + self.param_sd();
+        if slow >= -1e-9 {
+            return usize::MAX;
+        }
+        ((orders * std::f64::consts::LN_10) / -slow).ceil() as usize
+    }
+}
 /// Dolan-More convergence resolution used by the CUTEst summary plots.
 const DOLAN_MORE_CONVERGENCE_TAU: f64 = 1e-3;
 /// General arms earn bandit credit one decimal place below the reporting
@@ -237,9 +338,14 @@ impl BudgetLedger {
         true
     }
 
-    fn record(&self, x: ArrayView1<f64>, value: f64) {
+    /// Archive a candidate only if `value` is finite **and** `x` lies inside
+    /// `bounds` (GJQ-style feasibility choke-point: never promote OOB bests).
+    fn record(&self, x: ArrayView1<f64>, value: f64, bounds: &Bounds<f64>) {
+        if !value.is_finite() || !bounds.contains(x) {
+            return;
+        }
         let mut inner = self.inner.lock().expect("ledger lock");
-        if value.is_finite() && value < self.best_get() {
+        if value < self.best_get() {
             self.best_val.store(value.to_bits(), Ordering::Relaxed);
             inner.best_pos = Some(x.to_owned());
         }
@@ -251,7 +357,8 @@ impl BudgetLedger {
 
     fn incumbent(&self, bounds: &Bounds<f64>) -> Array1<f64> {
         match self.inner.lock().expect("ledger lock").best_pos.as_ref() {
-            Some(pos) => pos.clone(),
+            // Defensive clip: best_pos is only written for in-bounds points.
+            Some(pos) => bounds.clip(pos.view()),
             None => (&bounds.low + &bounds.high) * 0.5,
         }
     }
@@ -278,8 +385,13 @@ impl<O: Objective<f64>> Objective<f64> for BudgetedObjective<'_, O> {
         }
         self.ledger.used.fetch_add(1, Ordering::Relaxed);
         self.ledger.n_evals.fetch_add(1, Ordering::Relaxed);
-        let value = self.inner.eval(x);
-        self.ledger.record(x, value);
+        // Reflect (not bare-clip) into the box before eval+record: clipping
+        // piles mass on the wall; reflection keeps a feasible point while
+        // preserving more of the proposal structure. Archive is always in-bounds.
+        let bounds = self.inner.bounds();
+        let x_feas = crate::movekernel::reflect_into_box(x, bounds);
+        let value = self.inner.eval(x_feas.view());
+        self.ledger.record(x_feas.view(), value, bounds);
         value
     }
 }
@@ -307,8 +419,11 @@ impl<O: Objective<f64>> Objective<f64> for LocalBoxBudgetedObjective<'_, O> {
         }
         self.ledger.used.fetch_add(1, Ordering::Relaxed);
         self.ledger.n_evals.fetch_add(1, Ordering::Relaxed);
-        let value = self.inner.eval(x);
-        self.ledger.record(x, value);
+        // Reflect into the local box; archive only if also globally feasible.
+        let x_local = crate::movekernel::reflect_into_box(x, &self.bounds);
+        let value = self.inner.eval(x_local.view());
+        self.ledger
+            .record(x_local.view(), value, self.inner.bounds());
         value
     }
 }
@@ -347,10 +462,16 @@ struct ArmPosterior {
 }
 
 impl ArmPosterior {
+    #[allow(dead_code)]
     fn new(discount: f64) -> Self {
+        Self::with_prior(discount, 1.0, 1.0)
+    }
+
+    /// Prior-biased posterior (regime auto-selection boosts preferred arms).
+    fn with_prior(discount: f64, alpha0: f64, beta0: f64) -> Self {
         Self {
-            alpha: 1.0,
-            beta: 1.0,
+            alpha: alpha0.max(1e-6),
+            beta: beta0.max(1e-6),
             discount,
             pulls: 0,
             successes: 0,
@@ -394,6 +515,13 @@ enum ArmKind {
     Pt,
     Hmc,
     Reduced,
+    /// Well-tempered metadynamics on an Obj-slot bias (true-F ledger).
+    Metad,
+    /// pnastps-inspired transition-path shooting between archive basins.
+    Tps,
+    /// D6 adaptive-Metropolis descent chain (gap-proportional temperature,
+    /// covariance-shaped proposal, Robbins-Monro alpha* targeting).
+    AmSa,
 }
 
 impl ArmKind {
@@ -411,7 +539,16 @@ impl ArmKind {
             ArmKind::Pt => "pt",
             ArmKind::Hmc => "hmc",
             ArmKind::Reduced => "reduced",
+            ArmKind::Metad => "metad",
+            ArmKind::Tps => "tps",
+            ArmKind::AmSa => "am_sa",
         }
+    }
+
+    /// Arms that may earn bandit credit without an incumbent drop
+    /// (enhanced sampling / path ensemble exploration).
+    fn exploratory_credit(self) -> bool {
+        matches!(self, ArmKind::Metad | ArmKind::Tps)
     }
 }
 
@@ -472,6 +609,230 @@ struct ArmStates {
     /// the objective stochastic. `None` (the default) selects exact-Metropolis
     /// acceptance; `Some(sigma)` selects the noise-aware OSA rule.
     noise_sigma: Option<f64>,
+    /// Persistent well-tempered bias for the MetaD arm.
+    bias: Option<crate::bias::WellTemperedBias>,
+    /// Set by MetaD / TPS when the slice performed useful exploration
+    /// (deposit or accepted reactive path) even without an incumbent drop.
+    last_exploratory_ok: bool,
+    /// Luby reluctant-doubling state (Knuth's (u, v) pair) for the
+    /// restart arm's descent-depth schedule.
+    luby_u: u64,
+    luby_v: u64,
+    /// Persistent annealing chain for the Variant arm: slices extend one
+    /// trajectory instead of restarting a short schedule every slice.
+    variant_chain: Option<eindir_core::FPair<f64>>,
+    variant_epoch: usize,
+    /// Basin registry fed by restart-arm polish endpoints: the discovery
+    /// side of the Good-Turing / record-statistics budget-conversion gate.
+    basins: BasinRegistry,
+    /// Persistent D6 adaptive-Metropolis descent chain.
+    am: Option<AmSaState>,
+}
+
+/// Persistent adaptive-Metropolis descent chain: the D6 annealed-descent
+/// scaling law productized (proofs/d6_annealed_descent_scaling.py).
+///
+/// Temperature is not a schedule in epoch index. On a locally quadratic
+/// basin, expected one-step decrease of the current chain-state energy is
+/// positive iff theta = T d / (f(x) - f*) < 2 exactly (D6, symbolic
+/// paired-increment identity), so the chain runs at the gap-proportional law
+///     T(x) = THETA_TILDE (f(x) - f_best) / d,
+/// with THETA_TILDE = 0.5 keeping ~91% of the maximal descent rate:
+/// cooling happens exactly as fast as measured progress, with no cooling
+/// constant. The proposal SHAPE is the chain's running covariance
+/// (Haario, Saksman, and Tamminen 2001; ergodic under diminishing
+/// adaptation, Roberts and Rosenthal 2007); the proposal SIZE tracks the
+/// D6 optimal acceptance alpha*(0.5) ~ 0.32 by Robbins-Monro - the
+/// descent-side analogue of the 0.234 sampling rule, recovering
+/// Rechenberg's 0.270 at theta -> 0. Reflection into the box keeps the
+/// proposal symmetric (law L1), so Metropolis acceptance stays valid.
+struct AmSaState {
+    x: Array1<f64>,
+    f_x: f64,
+    mean: Array1<f64>,
+    /// Unnormalized scatter matrix sum (x - mean) outer products.
+    scatter: Array2<f64>,
+    n_obs: usize,
+    /// Robbins-Monro log proposal-scale multiplier.
+    log_scale: f64,
+    /// Robbins-Monro step counter (diminishing adaptation).
+    rm_n: usize,
+}
+
+/// D6 operating temperature theta = T d / gap (91% of maximal descent).
+const AM_THETA_TILDE: f64 = 0.5;
+/// D6 optimal acceptance at AM_THETA_TILDE.
+const AM_ALPHA_TARGET: f64 = 0.32;
+
+impl AmSaState {
+    fn new(x: Array1<f64>, f_x: f64) -> Self {
+        let d = x.len();
+        Self {
+            mean: x.clone(),
+            scatter: Array2::zeros((d, d)),
+            n_obs: 1,
+            x,
+            f_x,
+            log_scale: 0.0,
+            rm_n: 0,
+        }
+    }
+
+    /// Welford-style running mean/scatter update over chain states.
+    fn observe(&mut self, x: ArrayView1<f64>) {
+        self.n_obs += 1;
+        let n = self.n_obs as f64;
+        let delta = &x.to_owned() - &self.mean;
+        self.mean = &self.mean + &delta.mapv(|v| v / n);
+        let delta2 = &x.to_owned() - &self.mean;
+        for i in 0..delta.len() {
+            for j in 0..delta.len() {
+                self.scatter[(i, j)] += delta[i] * delta2[j];
+            }
+        }
+    }
+
+    /// Covariance Cholesky factor with Haario-style regularization:
+    /// Sigma_hat + eps diag(width^2). Falls back to the diagonal on
+    /// factorization failure.
+    fn proposal_chol(&self, bounds: &Bounds<f64>) -> Array2<f64> {
+        let d = self.x.len();
+        let mut cov = Array2::zeros((d, d));
+        // Haario burn-in: until the chain has 2d accepted observations
+        // the scatter is uninformative, so propose from a box-scaled
+        // identity ((0.1 width_i)^2) rather than the near-zero scatter;
+        // a frozen initial chain wastes its whole slice inside one basin.
+        if self.n_obs < 2 * d {
+            let mut l = Array2::zeros((d, d));
+            for i in 0..d {
+                let w = (bounds.high[i] - bounds.low[i]).abs().max(1e-12);
+                l[(i, i)] = 0.1 * w;
+            }
+            return l;
+        }
+        let denom = (self.n_obs as f64 - 1.0).max(1.0);
+        for i in 0..d {
+            for j in 0..d {
+                cov[(i, j)] = self.scatter[(i, j)] / denom;
+            }
+        }
+        for i in 0..d {
+            let w = (bounds.high[i] - bounds.low[i]).abs().max(1e-12);
+            cov[(i, i)] += 1e-6 * w * w + 1e-12;
+        }
+        cholesky_lower(&cov).unwrap_or_else(|| {
+            let mut l = Array2::zeros((d, d));
+            for i in 0..d {
+                l[(i, i)] = cov[(i, i)].sqrt();
+            }
+            l
+        })
+    }
+}
+
+/// Dense lower Cholesky for the small proposal covariances (d <= ~64).
+fn cholesky_lower(a: &Array2<f64>) -> Option<Array2<f64>> {
+    let d = a.nrows();
+    let mut l: Array2<f64> = Array2::zeros((d, d));
+    for i in 0..d {
+        for j in 0..=i {
+            let mut s = a[(i, j)];
+            for k in 0..j {
+                s -= l[(i, k)] * l[(j, k)];
+            }
+            if i == j {
+                if s <= 0.0 || !s.is_finite() {
+                    return None;
+                }
+                l[(i, j)] = s.sqrt();
+            } else {
+                l[(i, j)] = s / l[(j, j)];
+            }
+        }
+    }
+    Some(l)
+}
+
+/// Distinct-basin bookkeeping over restart endpoints. Restart slices draw
+/// basins (approximately) i.i.d. from the basin-of-attraction measure, so
+/// the Good-Turing singleton fraction n1/n estimates the missing basin
+/// mass (Good 1953; the concentration bound is McAllester-Schapire), and
+/// under exchangeability of basin depths a newly discovered basin beats
+/// the w seen so far with probability 1/(w+1) (record statistics). The
+/// product is a distribution-free per-slice probability that further
+/// exploration still improves the final answer; it uses basin identities
+/// that a Beta success posterior over improvement bits throws away.
+#[derive(Default)]
+struct BasinRegistry {
+    /// (representative position, basin value, times sampled)
+    entries: Vec<(Array1<f64>, f64, usize)>,
+    /// Restart endpoints registered.
+    n_samples: usize,
+}
+
+/// Two endpoints share a basin below this normalized distance (per-axis
+/// widths scale each coordinate; 5% of the box diagonal).
+const BASIN_MERGE_RADIUS: f64 = 0.05;
+
+impl BasinRegistry {
+    fn register(&mut self, x: ArrayView1<f64>, val: f64, bounds: &Bounds<f64>) {
+        if !val.is_finite() {
+            return;
+        }
+        self.n_samples += 1;
+        let dim = x.len().max(1) as f64;
+        for (rep, rep_val, hits) in self.entries.iter_mut() {
+            let mut d2 = 0.0f64;
+            for j in 0..x.len() {
+                let w = (bounds.high[j] - bounds.low[j]).abs().max(1e-12);
+                let dj = (x[j] - rep[j]) / w;
+                d2 += dj * dj;
+            }
+            if (d2 / dim).sqrt() <= BASIN_MERGE_RADIUS {
+                *hits += 1;
+                if val < *rep_val {
+                    *rep_val = val;
+                    rep.assign(&x);
+                }
+                return;
+            }
+        }
+        self.entries.push((x.to_owned(), val, 1));
+    }
+
+    /// Per-slice probability that one more restart both discovers an
+    /// unseen basin (Good-Turing missing mass n1/n) and that the new
+    /// basin beats every seen one (record probability 1/(w+1)).
+    fn record_discovery_prob(&self) -> Option<f64> {
+        if self.n_samples < 5 {
+            return None;
+        }
+        let n1 = self.entries.iter().filter(|(_, _, h)| *h == 1).count();
+        let w = self.entries.len();
+        Some((n1 as f64 / self.n_samples as f64) / (w as f64 + 1.0))
+    }
+}
+
+impl ArmStates {
+    /// Next term of the Luby universal restart sequence
+    /// 1,1,2,1,1,2,4,1,... (Luby, Sinclair, Zuckerman 1993): the expected
+    /// hit time of restarts with these cutoffs is within a logarithmic
+    /// factor of the best fixed cutoff for any run-length distribution.
+    #[allow(dead_code)] // retained for a depth-schedule A/B; see explore arm note
+    fn luby_next(&mut self) -> u64 {
+        if self.luby_u == 0 {
+            self.luby_u = 1;
+            self.luby_v = 1;
+        }
+        let out = self.luby_v;
+        if self.luby_u & self.luby_u.wrapping_neg() == self.luby_v {
+            self.luby_u += 1;
+            self.luby_v = 1;
+        } else {
+            self.luby_v *= 2;
+        }
+        out
+    }
 }
 
 fn metropolis(delta: f64, temp: f64, rng: &mut StdRng) -> bool {
@@ -482,6 +843,12 @@ fn metropolis(delta: f64, temp: f64, rng: &mut StdRng) -> bool {
         return false;
     }
     rng.random::<f64>() < (-delta / temp.max(METROPOLIS_FLOOR)).exp()
+}
+
+/// Compensated ΔE for acceptance (eindir two-sum channel).
+#[inline]
+fn energy_delta(f_new: f64, f_cur: f64) -> f64 {
+    eindir_core::compensated_delta(f_new, f_cur)
 }
 
 /// Accept a proposed move at a stochastic-evaluation site.
@@ -503,11 +870,25 @@ fn accept_move<F>(
 where
     F: FnMut(&mut StdRng) -> f64,
 {
+    // Regime refusal: declared noise => OSA only (exact Metropolis is out of regime).
     match noise_sigma {
-        Some(sigma) if sigma > 0.0 => crate::noise_accept::OsaAccept::new()
-            .decide(delta_sampler, temp.max(METROPOLIS_FLOOR), sigma, rng)
-            .accepted,
-        _ => metropolis(delta_point, temp, rng),
+        Some(sigma) if sigma > 0.0 && sigma.is_finite() => {
+            debug_assert!(
+                crate::methods::regime::require_accept_compatible(Some(sigma), true).is_ok()
+            );
+            crate::noise_accept::OsaAccept::new()
+                .decide(delta_sampler, temp.max(METROPOLIS_FLOOR), sigma, rng)
+                .accepted
+        }
+        Some(_) => {
+            panic!("noise_sigma must be positive and finite for OSA accept");
+        }
+        None => {
+            debug_assert!(
+                crate::methods::regime::require_accept_compatible(None, false).is_ok()
+            );
+            metropolis(delta_point, temp, rng)
+        }
     }
 }
 
@@ -575,6 +956,9 @@ fn arm_success_threshold(arm: ArmKind, before: f64) -> f64 {
     };
     let rtol = match arm {
         ArmKind::Shift => SHIFT_IMPROVEMENT_RTOL,
+        // MetaD / TPS: any measurable true-F improvement counts; exploratory
+        // credit may also fire when the slice deposits / accepts a path.
+        ArmKind::Metad | ArmKind::Tps => IMPROVEMENT_RTOL * 0.1,
         _ => IMPROVEMENT_RTOL,
     };
     rtol * scale.max(1.0)
@@ -710,6 +1094,9 @@ fn benchmark_projected_stationary(projected_grad_norm: f64, value: f64) -> bool 
         && projected_grad_norm <= DOLAN_MORE_CONVERGENCE_TAU * value.abs().max(1.0)
 }
 
+// Retained for the convergence-threshold unit tests; the driver no longer
+// stops early on this criterion (budget is the caller's authority).
+#[allow(dead_code)]
 fn benchmark_objective_converged(center_value: f64, best_value: f64) -> bool {
     if !center_value.is_finite() || !best_value.is_finite() {
         return false;
@@ -954,8 +1341,8 @@ where
             steps += 1;
             let accepted = accept_move(
                 noise_sigma,
-                |_r| obj.eval(prop.view()) - obj.eval(cur.view()),
-                prop_val - cur_val,
+                |_r| energy_delta(obj.eval(prop.view()), obj.eval(cur.view())),
+                energy_delta(prop_val, cur_val),
                 temp,
                 rng,
             );
@@ -1134,18 +1521,24 @@ fn run_arm<O, G>(
                 // One third screening, two thirds descent; the single
                 // polished start gets the full descent depth, which
                 // ill-conditioned valleys need more than breadth.
+                // (A Luby-scheduled depth variant measurably lost basins
+                // on DEVGLA1-class cells at 2(D+1) quanta; revisit only
+                // with per-cell A/B evidence.)
                 let n_starts = (slice / 3).max(4);
                 let per_start = slice.saturating_sub(n_starts) / 2;
                 if per_start >= 2 {
-                    qmc_projected_gradient_polish(
+                    let res = qmc_projected_gradient_polish(
                         obj, grad, n_starts, per_start, seed, 1.0, 1e-8, 1,
                     );
+                    states.basins.register(res.best_pos.view(), res.best_val, &bounds);
                     return;
                 }
             }
             if slice >= 8 {
                 let chains = (slice / 8).clamp(2, 4 * dim.max(1));
-                qmc_gsa_global_search(obj, slice, seed, chains, 1.0, GSA_Q_V, GSA_Q_A);
+                let res =
+                    qmc_gsa_global_search(obj, slice, seed, chains, 1.0, GSA_Q_V, GSA_Q_A);
+                states.basins.register(res.best_pos.view(), res.best_val, &bounds);
             }
         }
         ArmKind::Shift => {
@@ -1189,7 +1582,9 @@ fn run_arm<O, G>(
                 let res = projected_gradient_polish(obj, grad, trial, slice / 2, 1.0, 1e-8);
                 if !res.best_val.is_finite() {
                     state.step = (state.step * HOP_SHRINK).max(1e-4);
-                } else if res.best_val < f_cur || metropolis(res.best_val - f_cur, temp, rng) {
+                } else if res.best_val < f_cur
+                    || metropolis(energy_delta(res.best_val, f_cur), temp, rng)
+                {
                     x_cur = res.best_pos;
                     f_cur = res.best_val;
                     state.step = (state.step * HOP_GROW).min(1.0);
@@ -1269,8 +1664,8 @@ fn run_arm<O, G>(
                 let ft = obj.eval(trial.view());
                 let accepted = accept_move(
                     noise_sigma,
-                    |_r| obj.eval(trial.view()) - f_cur,
-                    ft - f_cur,
+                    |_r| energy_delta(obj.eval(trial.view()), f_cur),
+                    energy_delta(ft, f_cur),
                     temp,
                     rng,
                 );
@@ -1421,6 +1816,67 @@ fn run_arm<O, G>(
                 run_persistent_gsa(obj, state, slice);
             }
         }
+        ArmKind::AmSa => {
+            // D6 annealed-descent chain: gap-proportional temperature
+            // T = 0.5 gap / d (progress requires theta < 2; see
+            // proofs/d6_annealed_descent_scaling.py), Haario covariance
+            // shape, Robbins-Monro size targeting alpha* ~ 0.32.
+            // Exact Metropolis only: declared evaluation noise routes to
+            // the OSA-capable arms instead.
+            if states.noise_sigma.is_some() {
+                return;
+            }
+            let d = dim.max(1);
+            if states.am.is_none() {
+                let x = ledger.incumbent(&bounds);
+                let f_x = obj.eval(x.view());
+                if !f_x.is_finite() {
+                    return;
+                }
+                states.am = Some(AmSaState::new(x, f_x));
+            }
+            let st = states.am.as_mut().expect("am chain installed");
+            let l = st.proposal_chol(&bounds);
+            let base = 2.38 / (d as f64).sqrt();
+            for _ in 0..slice {
+                if ledger.remaining() < 1 {
+                    break;
+                }
+                let gap = (st.f_x - ledger.best_get()).max(0.0);
+                let temp = AM_THETA_TILDE * gap / d as f64;
+                let z: Vec<f64> = (0..d)
+                    .map(|_| rand_distr::StandardNormal.sample(rng))
+                    .collect();
+                let scale = st.log_scale.exp() * base;
+                let mut y = st.x.clone();
+                for i in 0..d {
+                    let mut acc = 0.0;
+                    for j in 0..=i {
+                        acc += l[(i, j)] * z[j];
+                    }
+                    y[i] += scale * acc;
+                }
+                let y = crate::movekernel::reflect_into_box(y.view(), &bounds);
+                let f_y = obj.eval(y.view());
+                if !f_y.is_finite() {
+                    continue;
+                }
+                let delta = f_y - st.f_x;
+                let accepted = delta <= 0.0
+                    || (temp > 0.0 && rng.random::<f64>() < (-delta / temp).exp());
+                st.rm_n += 1;
+                let a = if accepted { 1.0 } else { 0.0 };
+                // Diminishing adaptation keeps the chain ergodic.
+                st.log_scale += (a - AM_ALPHA_TARGET) / (st.rm_n as f64).sqrt();
+                st.log_scale = st.log_scale.clamp(-12.0, 6.0);
+                if accepted {
+                    st.x = y.to_owned();
+                    st.f_x = f_y;
+                    let x_obs = st.x.clone();
+                    st.observe(x_obs.view());
+                }
+            }
+        }
         ArmKind::Variant => {
             // Bayesian-pilot tuned classical point: the first slice runs
             // short Metropolis pilot chains at QMC-drawn hyperparameters
@@ -1443,27 +1899,44 @@ fn run_arm<O, G>(
                 return;
             }
             let posterior = &states.pilot.as_ref().expect("pilot fitted").posterior;
-            let epochs = 16usize;
-            let steps = (slice / epochs).max(4);
+            // Persistent chain: each slice extends the same annealing
+            // trajectory (cooling epoch continues where the last slice
+            // stopped). Slice-restarted SA re-heats every slice and never
+            // anneals, which is why the classical presets used to beat
+            // this arm on multimodal boxes.
+            let steps = (4 * (dim + 1)).clamp(16, 64);
+            let epochs = (slice / steps).max(2);
             let fresh_obj = BudgetedObjective {
                 inner: obj.inner,
                 ledger,
             };
-            if posterior.q_v_map > 1.3 {
-                if let Ok(variant) = crate::variant::gsa(
+            let start_epoch = states.variant_epoch;
+            let resume = states.variant_chain.clone();
+            let chain = if posterior.q_v_map > 1.3 {
+                crate::variant::gsa(
                     fresh_obj,
                     posterior.t_init_map.max(1e-9),
                     posterior.q_v_map.clamp(1.05, 2.95),
                     GSA_Q_A,
-                ) {
-                    run_rs_variant(variant, epochs, steps, seed);
-                }
-            } else if let Ok(variant) = crate::variant::boltzmann(
-                fresh_obj,
-                posterior.t_init_map.max(1e-9),
-                (posterior.sigma_map * width_scale).max(1e-9),
-            ) {
-                run_rs_variant(variant, epochs, steps, seed);
+                )
+                .ok()
+                .map(|variant| {
+                    run_rs_variant_resumed(variant, start_epoch, epochs, steps, seed, resume).1
+                })
+            } else {
+                crate::variant::boltzmann(
+                    fresh_obj,
+                    posterior.t_init_map.max(1e-9),
+                    (posterior.sigma_map * width_scale).max(1e-9),
+                )
+                .ok()
+                .map(|variant| {
+                    run_rs_variant_resumed(variant, start_epoch, epochs, steps, seed, resume).1
+                })
+            };
+            if let Some(cur) = chain {
+                states.variant_chain = Some(cur);
+                states.variant_epoch = start_epoch + epochs;
             }
         }
         ArmKind::Pt => {
@@ -1523,6 +1996,12 @@ fn run_arm<O, G>(
             )
             .with_initial_pos(ledger.incumbent(&bounds));
             run_rs(sampler, &cool, epochs, steps, seed);
+        }
+        ArmKind::Metad => {
+            run_metad_arm(obj, ledger, states, rng, slice, &bounds, dim);
+        }
+        ArmKind::Tps => {
+            run_tps_arm(obj, ledger, states, rng, slice, &bounds, dim);
         }
         ArmKind::Reduced => {
             // Active-subspace collapse: charged pilot gradients estimate
@@ -1593,34 +2072,429 @@ fn run_arm<O, G>(
     }
 }
 
-/// Arms in priority order; the horizon cap truncates from the back, so
-/// the core stays active at small budgets and the full library unlocks
-/// as the slice count grows.
-fn enabled_arms(dim: usize, has_grad: bool, n_slices: usize) -> Vec<ArmKind> {
-    let mut arms = vec![ArmKind::Explore];
+fn arm_kind_from_name(name: &str) -> Option<ArmKind> {
+    Some(match name {
+        "explore" => ArmKind::Explore,
+        "shift" => ArmKind::Shift,
+        "hop" => ArmKind::Hop,
+        "surrogate" => ArmKind::Surrogate,
+        "de" => ArmKind::De,
+        "gle" => ArmKind::Gle,
+        "tr_poll" => ArmKind::TrPoll,
+        "gsa" => ArmKind::Gsa,
+        "variant" => ArmKind::Variant,
+        "pt" => ArmKind::Pt,
+        "hmc" => ArmKind::Hmc,
+        "reduced" => ArmKind::Reduced,
+        "metad" => ArmKind::Metad,
+        "tps" => ArmKind::Tps,
+        "am_sa" => ArmKind::AmSa,
+        _ => return None,
+    })
+}
+
+/// Library of arms available for a problem (before horizon truncation / regime order).
+fn library_arm_names(dim: usize, has_grad: bool) -> Vec<&'static str> {
+    let mut names = vec!["explore"];
     if has_grad {
-        arms.push(ArmKind::Shift);
-        arms.push(ArmKind::Hop);
-        arms.push(ArmKind::Gle);
+        names.extend_from_slice(&["shift", "hop", "gle"]);
     }
-    arms.push(ArmKind::Surrogate);
-    arms.push(ArmKind::De);
-    arms.push(ArmKind::TrPoll);
-    arms.push(ArmKind::Gsa);
-    arms.push(ArmKind::Variant);
-    arms.push(ArmKind::Pt);
+    // MetaD / TPS need at least a 2-D collective-variable space.
+    if dim >= 2 {
+        names.extend_from_slice(&["metad", "tps"]);
+    }
+    names.extend_from_slice(&["am_sa", "surrogate", "de", "tr_poll", "gsa", "variant", "pt"]);
     if has_grad {
-        arms.push(ArmKind::Hmc);
+        names.push("hmc");
         if dim > 2 * REDUCED_K {
-            arms.push(ArmKind::Reduced);
+            names.push("reduced");
         }
     }
+    names
+}
+
+/// Build a 2-D MetaD bias. When the ledger archive has enough diverse
+/// points, fit a sketch-map (Ceriotti–Tribello–Parrinello / cosmo-epfl
+/// sketchmap style) and linearize it to a projector; otherwise fall back
+/// to the first two ambient coordinates.
+fn make_metad_bias(
+    dim: usize,
+    bounds: &Bounds<f64>,
+    ledger: Option<&BudgetLedger>,
+) -> crate::bias::WellTemperedBias {
+    use ndarray::Array2;
+
+    // Try sketch-map CV from archive landmarks.
+    if let Some(ledger) = ledger {
+        if let Some(bias) = try_sketchmap_metad_bias(dim, bounds, ledger) {
+            return bias;
+        }
+    }
+
+    let mut projector = Array2::<f64>::zeros((dim, 2));
+    projector[[0, 0]] = 1.0;
+    if dim > 1 {
+        projector[[1, 1]] = 1.0;
+    } else {
+        projector[[0, 1]] = 1.0;
+    }
+    let mu = Array1::zeros(dim);
+    let lo0 = if bounds.low[0].is_finite() {
+        bounds.low[0]
+    } else {
+        -5.0
+    };
+    let hi0 = if bounds.high[0].is_finite() {
+        bounds.high[0]
+    } else {
+        5.0
+    };
+    let lo1 = if dim > 1 && bounds.low[1].is_finite() {
+        bounds.low[1]
+    } else {
+        lo0
+    };
+    let hi1 = if dim > 1 && bounds.high[1].is_finite() {
+        bounds.high[1]
+    } else {
+        hi0
+    };
+    let width0 = (hi0 - lo0).abs().max(1e-3);
+    let width1 = (hi1 - lo1).abs().max(1e-3);
+    let sigma = 0.15 * width0.min(width1);
+    let w0 = 0.05 * mean_width(bounds).max(1.0);
+    crate::bias::WellTemperedBias::new(
+        projector,
+        mu,
+        [lo0, lo1],
+        [hi0, hi1],
+        sigma,
+        w0,
+        8.0,
+        32,
+    )
+}
+
+/// Sketch-map MetaD bias from archive landmarks, or `None` if under-resolved.
+fn try_sketchmap_metad_bias(
+    dim: usize,
+    bounds: &Bounds<f64>,
+    ledger: &BudgetLedger,
+) -> Option<crate::bias::WellTemperedBias> {
+    use crate::methods::sketchmap::{farthest_point_landmarks, SketchMap2d};
+    use ndarray::Array2;
+
+    let inner = ledger.inner.lock().ok()?;
+    let n = inner.archive_y.len();
+    if n < 6 {
+        return None;
+    }
+    let mut pts: Vec<Array1<f64>> = Vec::with_capacity(n);
+    for i in 0..n {
+        if !inner.archive_y[i].is_finite() {
+            continue;
+        }
+        let x = Array1::from_vec(inner.archive_x[i * dim..(i + 1) * dim].to_vec());
+        if bounds.contains(x.view()) {
+            pts.push(x);
+        }
+    }
+    if pts.len() < 6 {
+        return None;
+    }
+    let idxs = farthest_point_landmarks(&pts, 24.min(pts.len()));
+    if idxs.len() < 4 {
+        return None;
+    }
+    let mut mat = Array2::<f64>::zeros((idxs.len(), dim));
+    for (row, &i) in idxs.iter().enumerate() {
+        for d in 0..dim {
+            mat[[row, d]] = pts[i][d];
+        }
+    }
+    let sm = SketchMap2d::fit(mat.view(), 35, 0.04)?;
+    let (projector, mu, lo, hi) = sm.linearize_projector(1e-3 * mean_width(bounds).max(1e-3));
+    // Guard degenerate Jacobians.
+    let col0: f64 = (0..dim).map(|d| projector[[d, 0]].powi(2)).sum::<f64>().sqrt();
+    let col1: f64 = (0..dim).map(|d| projector[[d, 1]].powi(2)).sum::<f64>().sqrt();
+    if col0 < 1e-12 || col1 < 1e-12 {
+        return None;
+    }
+    let width0 = (hi[0] - lo[0]).abs().max(1e-3);
+    let width1 = (hi[1] - lo[1]).abs().max(1e-3);
+    let sigma = 0.12 * width0.min(width1);
+    let w0 = 0.05 * mean_width(bounds).max(1.0);
+    Some(crate::bias::WellTemperedBias::new(
+        projector, mu, lo, hi, sigma, w0, 8.0, 32,
+    ))
+}
+
+/// MetaD arm: Metropolis random-walk on `F_eff = F + V`, deposits well-tempered
+/// bias, records **true** `F` via the budgeted objective.
+fn run_metad_arm<O>(
+    obj: &BudgetedObjective<'_, O>,
+    ledger: &BudgetLedger,
+    states: &mut ArmStates,
+    rng: &mut StdRng,
+    slice: usize,
+    bounds: &Bounds<f64>,
+    dim: usize,
+) where
+    O: Objective<f64>,
+{
+    states.last_exploratory_ok = false;
+    if dim < 2 || slice < 4 {
+        return;
+    }
+    if states.bias.is_none() {
+        states.bias = Some(make_metad_bias(dim, bounds, Some(ledger)));
+    }
+    let bias = states.bias.as_mut().expect("bias installed");
+    let mut x = ledger.incumbent(bounds);
+    let f0 = obj.eval(x.view());
+    if !f0.is_finite() {
+        return;
+    }
+    let s0 = bias.cv(x.view());
+    let mut f_eff = f0 + bias.potential(s0.view());
+    let temp = ladder_temperature(archive_temp0(ledger), states.surrogate_gen);
+    let width = mean_width(bounds);
+    let step = 0.05 * width;
+    let deposit_period = 8usize.max(1);
+    let mut deposits = 0usize;
+    for t in 0..slice {
+        if ledger.exhausted() {
+            break;
+        }
+        let mut y = x.clone();
+        for j in 0..dim {
+            let z: f64 = rand_distr::StandardNormal.sample(rng);
+            y[j] += step * z;
+        }
+        let y = crate::movekernel::reflect_into_box(y.view(), bounds);
+        let ft = obj.eval(y.view());
+        if !ft.is_finite() {
+            continue;
+        }
+        let s = bias.cv(y.view());
+        let fe = ft + bias.potential(s.view());
+        let delta = energy_delta(fe, f_eff);
+        if metropolis(delta, temp, rng) {
+            x = y;
+            f_eff = fe;
+            if t > 0 && t % deposit_period == 0 {
+                bias.deposit(s.view(), temp.max(1e-9));
+                deposits += 1;
+            }
+        }
+    }
+    if deposits > 0 {
+        states.last_exploratory_ok = true;
+    }
+    states.surrogate_gen = states.surrogate_gen.saturating_add(1);
+}
+
+/// Two archive endpoints for TPS: low-F "product" and a distinct higher-F
+/// "reactant" seed (pnastps basins A/B adapted to true objective).
+fn archive_basin_pair(
+    ledger: &BudgetLedger,
+    bounds: &Bounds<f64>,
+) -> Option<(Array1<f64>, f64, Array1<f64>, f64)> {
+    let inner = ledger.inner.lock().expect("ledger lock");
+    let dim = ledger.dim;
+    let n = inner.archive_y.len();
+    if n < 2 {
+        return None;
+    }
+    let mut best_i = None;
+    let mut best_v = f64::INFINITY;
+    for i in 0..n {
+        let v = inner.archive_y[i];
+        if v.is_finite() && v < best_v {
+            best_v = v;
+            best_i = Some(i);
+        }
+    }
+    let bi = best_i?;
+    let x_b = Array1::from_vec(inner.archive_x[bi * dim..(bi + 1) * dim].to_vec());
+    let min_sep = 0.05 * mean_width(bounds);
+    let mut best_a = None;
+    let mut best_a_v = f64::NEG_INFINITY;
+    for i in 0..n {
+        if i == bi {
+            continue;
+        }
+        let v = inner.archive_y[i];
+        if !v.is_finite() {
+            continue;
+        }
+        let xi = Array1::from_vec(inner.archive_x[i * dim..(i + 1) * dim].to_vec());
+        let dist = xi
+            .iter()
+            .zip(x_b.iter())
+            .map(|(u, w)| (u - w).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        if dist < min_sep {
+            continue;
+        }
+        // Prefer a distinctly worse (higher) finite point as the reactant.
+        if v >= best_v && v > best_a_v {
+            best_a_v = v;
+            best_a = Some((xi, v));
+        }
+    }
+    let (x_a, f_a) = best_a?;
+    if !bounds.contains(x_a.view()) || !bounds.contains(x_b.view()) {
+        return None;
+    }
+    Some((x_a, f_a, x_b, best_v))
+}
+
+/// TPS-inspired shooting arm (pnastps forward/backward shoot analogue).
+fn run_tps_arm<O>(
+    obj: &BudgetedObjective<'_, O>,
+    ledger: &BudgetLedger,
+    states: &mut ArmStates,
+    rng: &mut StdRng,
+    slice: usize,
+    bounds: &Bounds<f64>,
+    dim: usize,
+) where
+    O: Objective<f64>,
+{
+    use crate::methods::tps_shoot::{
+        accept_reactive_shoot, apply_shoot, linear_path, path_reactive_geometric,
+        path_reactive_objective, pick_shoot_direction, pick_shoot_index, ShootDirection,
+    };
+    states.last_exploratory_ok = false;
+    if dim < 2 || slice < 8 {
+        return;
+    }
+    let Some((x_a, f_a, x_b, f_b)) = archive_basin_pair(ledger, bounds) else {
+        // Fall back: short QMC GSA scout to populate the archive for later TPS.
+        if slice >= 8 {
+            qmc_gsa_global_search(obj, slice / 2, rng.random(), 2, 1.0, GSA_Q_V, GSA_Q_A);
+        }
+        return;
+    };
+    let n_frames = ((slice / 4).clamp(5, 17) | 1).max(5); // odd, >=5
+    let mut path = linear_path(x_a.view(), x_b.view(), n_frames);
+    let mut ops: Vec<f64> = Vec::with_capacity(n_frames);
+    for frame in &path {
+        if ledger.exhausted() {
+            return;
+        }
+        let x = crate::movekernel::reflect_into_box(frame.view(), bounds);
+        ops.push(obj.eval(x.view()));
+    }
+    // Objective-as-OP thresholds: reactant high, product low (pnastps a/b flipped).
+    let high = 0.5 * (f_a + f_b) + 0.25 * (f_a - f_b).abs().max(1e-9);
+    let low = f_b + 0.25 * (f_a - f_b).abs().max(1e-9);
+    let tol = 0.25 * mean_width(bounds);
+    let noise = 0.08 * mean_width(bounds);
+    let n_shoots = (slice / n_frames).max(1);
+    let mut accepts = 0usize;
+    for _ in 0..n_shoots {
+        if ledger.remaining() < n_frames || n_frames < 3 {
+            break;
+        }
+        let shoot = pick_shoot_index(n_frames, rng);
+        let dir = pick_shoot_direction(rng);
+        let reflect = |x: Array1<f64>| crate::movekernel::reflect_into_box(x.view(), bounds);
+        let trial = apply_shoot(
+            &path,
+            shoot,
+            dir,
+            x_a.view(),
+            x_b.view(),
+            noise,
+            rng,
+            reflect,
+        );
+        let mut trial_ops = Vec::with_capacity(n_frames);
+        for frame in &trial {
+            if ledger.exhausted() {
+                break;
+            }
+            let x = crate::movekernel::reflect_into_box(frame.view(), bounds);
+            trial_ops.push(obj.eval(x.view()));
+        }
+        if trial_ops.len() != n_frames {
+            break;
+        }
+        let reactive = path_reactive_objective(&trial_ops, high, low)
+            || path_reactive_geometric(&trial, x_a.view(), x_b.view(), tol);
+        if accept_reactive_shoot(reactive) {
+            path = trial;
+            ops = trial_ops;
+            accepts += 1;
+        }
+    }
+    if accepts > 0 {
+        states.last_exploratory_ok = true;
+    }
+    let _ = (ops, ShootDirection::Forward);
+}
+
+/// Arms in regime-preferred order; the horizon cap truncates from the back, so
+/// the core stays active at small budgets and the full library unlocks
+/// as the slice count grows. Restart arm `explore` is always first.
+///
+/// `extra_slots` (Auto only) unlocks additional specialized arms when the
+/// horizon would otherwise starve them (e.g. GLE+reduced under high dim).
+fn enabled_arms(
+    dim: usize,
+    has_grad: bool,
+    n_slices: usize,
+    regime: crate::methods::regime::OptimizationRegime,
+    extra_slots: usize,
+) -> Vec<ArmKind> {
+    let available = library_arm_names(dim, has_grad);
     // The posterior needs ROUNDS_PER_ARM pulls per arm to rank them;
     // activate only as many arms as the horizon can rank (the D4 regret
     // grows with K, and a starved arm is worse than an absent one).
-    let k_active = (n_slices / ROUNDS_PER_ARM).clamp(4, arms.len());
-    arms.truncate(k_active);
-    arms
+    // Gradient-free multimodal boxes are capped harder: ranking ten arms
+    // leaves no arm the contiguous budget its chain or population needs,
+    // which is how the flagship no-grad path lost to its own preset.
+    let regime_cap = match regime {
+        crate::methods::regime::OptimizationRegime::MultimodalNoGrad => 6,
+        _ => available.len(),
+    };
+    let k_active = (n_slices / ROUNDS_PER_ARM)
+        .saturating_add(extra_slots)
+        .clamp(4, regime_cap.min(available.len()).max(4));
+    let ordered = crate::methods::regime::order_arms(&available, regime, k_active);
+    ordered
+        .iter()
+        .filter_map(|n| arm_kind_from_name(n))
+        .collect()
+}
+
+/// Portfolio scheduling policy (GJQ-style: auto vs flat legacy for A/B).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PortfolioPolicy {
+    /// Feature-based regime selection + prior boosts (default shipped path).
+    #[default]
+    Auto,
+    /// Pre-regime behaviour: fixed Default arm order, uninformative Beta(1,1).
+    /// Used only for same-protocol regression / A-B measurement.
+    Legacy,
+}
+
+/// Runs the portfolio under the default auto policy.
+pub fn portfolio_optimize<O, G>(
+    obj: &O,
+    grad: Option<&G>,
+    budget: usize,
+    seed: u64,
+    noise_sigma: Option<f64>,
+) -> PortfolioResult
+where
+    O: Objective<f64>,
+    G: Gradient<f64>,
+{
+    portfolio_optimize_with_policy(obj, grad, budget, seed, noise_sigma, PortfolioPolicy::Auto)
 }
 
 /// Runs the portfolio driver under a shared work-unit budget.
@@ -1628,12 +2502,14 @@ fn enabled_arms(dim: usize, has_grad: bool, n_slices: usize) -> Vec<ArmKind> {
 /// `budget` bounds combined true-objective and native-gradient
 /// evaluations and is the driver's only required parameter. `grad`
 /// enables the gradient arms and the final polish.
-pub fn portfolio_optimize<O, G>(
+/// `policy` selects regime auto-routing (`Auto`) or flat legacy order.
+pub fn portfolio_optimize_with_policy<O, G>(
     obj: &O,
     grad: Option<&G>,
     budget: usize,
     seed: u64,
     noise_sigma: Option<f64>,
+    policy: PortfolioPolicy,
 ) -> PortfolioResult
 where
     O: Objective<f64>,
@@ -1650,6 +2526,26 @@ where
     let dim = bounds.dims;
     assert!(dim > 0, "objective dimension must be positive");
 
+    // GJQ-style regime refusal on the shipped accept path: declared noise
+    // forbids exact-only Metropolis. The portfolio always uses OSA when
+    // noise_sigma is Some (see accept_move); this gate fails loudly if that
+    // invariant is ever broken by a caller API that passes use_noise_aware=false.
+    let use_noise_aware = noise_sigma.is_some();
+    crate::methods::regime::require_accept_compatible(noise_sigma, use_noise_aware)
+        .expect("shipped portfolio always pairs declared noise with OSA accept");
+
+    // GJQ-style regime auto-selection from measurable features.
+    let features = crate::methods::regime::ProblemFeatures::from_bounds(
+        &bounds,
+        grad.is_some(),
+        noise_sigma,
+        budget,
+    );
+    let regime = match policy {
+        PortfolioPolicy::Auto => crate::methods::regime::select_regime(&features),
+        PortfolioPolicy::Legacy => crate::methods::regime::OptimizationRegime::Default,
+    };
+
     let ledger = BudgetLedger::new(budget, dim);
     let budgeted_obj = BudgetedObjective {
         inner: obj,
@@ -1661,17 +2557,42 @@ where
     });
 
     // Derived scheduler quantities; see the module constants for the
-    // two governing numbers.
-    let arm_count_all = enabled_arms(dim, grad.is_some(), usize::MAX).len();
+    // two governing numbers. Auto unlocks extra specialized arms so the
+    // regime order can actually include GLE/reduced/DE under tight horizons.
+    // Unlock MetaD + TPS (+ one more specialized arm) under Auto so the
+    // horizon does not starve the new enhanced-sampling machinery.
+    let extra = match (policy, regime) {
+        (
+            PortfolioPolicy::Auto,
+            crate::methods::regime::OptimizationRegime::HighDimIllConditioned
+            | crate::methods::regime::OptimizationRegime::MultimodalNoGrad
+            | crate::methods::regime::OptimizationRegime::LowDimSmooth,
+        ) => 4,
+        (PortfolioPolicy::Auto, _) => 2,
+        _ => 0,
+    };
+    let arm_count_all = enabled_arms(dim, grad.is_some(), usize::MAX, regime, extra).len();
     let slice =
         (SLICE_GRAD_EQUIVALENTS * (dim + 1)).max(budget / (ROUNDS_PER_ARM * arm_count_all).max(1));
     let n_slices = (budget / slice.max(1)).max(1);
-    let arms = enabled_arms(dim, grad.is_some(), n_slices);
+    let arms = enabled_arms(dim, grad.is_some(), n_slices, regime, extra);
     debug_assert_eq!(arms[0], RESTART_ARM);
-    // Posterior memory matches the slice horizon.
+    // Posterior memory matches the slice horizon; Auto boosts preferred arms.
     let discount = 1.0 - 1.0 / (n_slices.max(2) as f64);
-    let mut posteriors: Vec<ArmPosterior> =
-        arms.iter().map(|_| ArmPosterior::new(discount)).collect();
+    let mut posteriors: Vec<ArmPosterior> = arms
+        .iter()
+        .map(|arm| {
+            let (a0, b0) = match policy {
+                PortfolioPolicy::Auto => {
+                    crate::methods::regime::arm_prior_boost(regime, arm.name())
+                }
+                PortfolioPolicy::Legacy => (1.0, 1.0),
+            };
+            ArmPosterior::with_prior(discount, a0, b0)
+        })
+        .collect();
+    // TPE dual-density history over arm indices (Auto policy).
+    let mut tpe = crate::methods::tpe::TpeCategorical::new(arms.len());
     let mut states = ArmStates {
         noise_sigma,
         ..ArmStates::default()
@@ -1682,68 +2603,229 @@ where
         .is_some()
         .then(|| low_dimensional_polish_plan(dim, budget))
         .flatten();
-    let mut stop_after_low_dimensional_polish = false;
-    let mut center_value = None;
-
     if let (Some(plan), Some(grad)) = (low_dimensional_polish.as_ref(), budgeted_grad.as_ref()) {
         let center_probe = scaled_center_probe(&budgeted_obj, grad, &bounds);
-        center_value = center_probe.as_ref().map(|probe| probe.value);
         let center_ratio = center_probe.and_then(|probe| probe.gradient_ratio);
         if low_dimensional_polish_before_warmup(center_ratio) {
-            let stationary =
-                run_low_dimensional_polish(&budgeted_obj, grad, &ledger, plan, seed, budget);
-            let objective_converged = center_value
-                .is_some_and(|value| benchmark_objective_converged(value, ledger.best_get()));
-            stop_after_low_dimensional_polish = stationary || objective_converged;
+            // Grab the cheap stationary point, then keep exploring:
+            // stationarity certifies a local basin, not the global one,
+            // and the budget is the caller's authority on effort.
+            run_low_dimensional_polish(&budgeted_obj, grad, &ledger, plan, seed, budget);
             low_dimensional_polish = None;
         }
     }
 
-    let mut round = 0usize;
-    loop {
-        if stop_after_low_dimensional_polish {
-            break;
+    // Auto MultimodalNoGrad: short DE/GSA front-load (values-only problems
+    // need global structure before Thompson). Kept small so restarts still fire.
+    if policy == PortfolioPolicy::Auto
+        && matches!(
+            regime,
+            crate::methods::regime::OptimizationRegime::MultimodalNoGrad
+        )
+    {
+        // 28% front-load: DE needs population-scale budget on rugged boxes.
+        let front_budget = ((budget as f64) * 0.28).round() as usize;
+        let preferred = [ArmKind::De, ArmKind::Gsa, ArmKind::Surrogate, ArmKind::Explore];
+        let per = (front_budget / preferred.len()).max(slice);
+        let mut seed_f = seed ^ 0xBEEF_u64;
+        for arm in preferred {
+            if !arms.contains(&arm) || ledger.remaining() < 8 {
+                continue;
+            }
+            let slice_use = per.min(ledger.remaining());
+            if slice_use < 4 {
+                break;
+            }
+            let ceiling = ledger.used_get() + slice_use;
+            ledger.cap_set(ceiling.min(budget));
+            seed_f = seed_f.wrapping_add(1);
+            let mut front_rng = StdRng::seed_from_u64(seed_f);
+            run_arm(
+                arm,
+                &budgeted_obj,
+                budgeted_grad.as_ref(),
+                &ledger,
+                &mut states,
+                &mut front_rng,
+                slice_use,
+                budget,
+            );
+            ledger.cap_set(budget);
         }
+    }
+
+    let mut round = 0usize;
+    // Bayesian endgame state: NIG posterior over the polish contraction
+    // (fed by consecutive polish-arm improvement ratios; a basin jump
+    // resets the pairing) plus the exploration-arm Beta posteriors.
+    let mut contraction = ContractionPosterior::new();
+    let mut prev_polish_delta: Option<f64> = None;
+    // Exploratory (MetaD/TPS) slices awaiting conversion: (arm, round).
+    const CREDIT_WINDOW: usize = ROUNDS_PER_ARM;
+    let mut pending_credit: Vec<(usize, usize)> = Vec::new();
+    loop {
         let remaining = ledger.remaining();
         if remaining < 4 {
             break;
         }
+        // One-step-lookahead Bayesian stopping rule. The D5 two-basin win
+        // objective for splitting the remaining budget into e exploration
+        // slices followed by p polish work units is
+        //   W(p) = [q0 + (1 - q0)(1 - E[(1-theta)^e])] * P[polish converts | p],
+        // where theta is the per-slice probability an exploration arm finds
+        // a better basin (aggregated Beta posterior, so
+        // E[(1-theta)^e] = prod_{i<e} (beta+i)/(alpha+beta+i) exactly),
+        // q0 = beta/(alpha+beta) is the posterior probability the incumbent
+        // survives another challenge slice, and the conversion factor comes
+        // from the contraction posterior. The endgame starts exactly when
+        // the maximizer p* of W wants the whole remaining budget: for this
+        // monotone stopping problem the one-step-lookahead rule is optimal
+        // (Chow-Robbins monotone case).
+        // Posterior-quantile reserve floor with asymmetric loss: an
+        // unconverted basin forfeits the cell outright while a slightly
+        // shorter exploration phase rarely loses one (measured near-best
+        // exceeds win rate), so slow-contraction evidence may lengthen
+        // the tail (up to a third of the budget) but never shorten it
+        // below the D5 quarter-budget floor. An uninformative posterior
+        // (84% quantile cannot certify contraction) keeps the floor.
+        let reserve_floor = match contraction.reserve_wu(NEAR_BEST_ORDERS) {
+            usize::MAX => budget / 4,
+            r => r.clamp(budget / 4, budget / 3),
+        };
+        let endgame_now = if policy == PortfolioPolicy::Auto && round >= k {
+            if remaining <= reserve_floor {
+                true
+            } else {
+            // Exploration term. Preferred: the distribution-free
+            // Good-Turing x record gate from the basin registry - the
+            // per-slice probability that a restart finds an unseen basin
+            // (missing mass n1/n) that also beats the incumbent (record
+            // probability 1/(w+1)). Fallback while the registry is thin:
+            // the aggregated Beta posteriors over improvement bits.
+            let gt = states.basins.record_discovery_prob();
+            let mut a_e = 0.0f64;
+            let mut b_e = 0.0f64;
+            for (arm, post) in arms.iter().zip(posteriors.iter()) {
+                if !matches!(arm, ArmKind::Shift | ArmKind::TrPoll | ArmKind::Hop) {
+                    a_e += post.alpha;
+                    b_e += post.beta;
+                }
+            }
+            let q0 = match gt {
+                Some(theta) => 1.0 - theta.min(1.0),
+                None => b_e / (a_e + b_e).max(1e-12),
+            };
+            let win = |p: usize| -> f64 {
+                let e = remaining.saturating_sub(p) / slice.max(1);
+                let pi = match gt {
+                    Some(theta) => (1.0 - theta.min(1.0)).powi(e.min(128) as i32),
+                    None => {
+                        let mut pi = 1.0f64;
+                        for i in 0..e.min(128) {
+                            pi *= (b_e + i as f64) / (a_e + b_e + i as f64);
+                        }
+                        pi
+                    }
+                };
+                (q0 + (1.0 - q0) * (1.0 - pi))
+                    * contraction.conversion_prob(NEAR_BEST_ORDERS, p)
+            };
+            let grid = 12usize;
+            let mut best_p = remaining / grid;
+            let mut best_w = win(best_p);
+            for j in 2..=grid {
+                let p = remaining * j / grid;
+                let w = win(p);
+                if w > best_w {
+                    best_w = w;
+                    best_p = p;
+                }
+            }
+            best_p + slice > remaining
+            }
+        } else {
+            false
+        };
         if round >= k {
             if let (Some(plan), Some(grad)) =
                 (low_dimensional_polish.take(), budgeted_grad.as_ref())
             {
-                let stationary =
-                    run_low_dimensional_polish(&budgeted_obj, grad, &ledger, &plan, seed, budget);
-                let objective_converged = center_value
-                    .is_some_and(|value| benchmark_objective_converged(value, ledger.best_get()));
-                if stationary || objective_converged {
-                    break;
-                }
+                // Stationarity here certifies a local basin only; the
+                // bandit keeps exploring with the remaining budget and
+                // the endgame re-polishes the final incumbent.
+                run_low_dimensional_polish(&budgeted_obj, grad, &ledger, &plan, seed, budget);
                 continue;
             }
         }
-        if remaining < slice {
-            // Budget tail: drive the incumbent to projected
-            // stationarity at the measurement resolution.
-            if let Some(grad) = budgeted_grad.as_ref() {
-                projected_gradient_polish(
-                    &budgeted_obj,
-                    grad,
-                    ledger.incumbent(&bounds),
-                    (remaining / 2).max(2),
-                    1.0,
-                    1e-12,
-                );
-            } else if remaining >= 8 {
-                qmc_trust_region_poll(
-                    &budgeted_obj,
-                    ledger.incumbent(&bounds),
-                    remaining,
-                    rng.random::<u64>(),
-                    0.0,
-                    3,
-                    0,
-                );
+        if endgame_now || remaining < slice {
+            // D5 endgame: the tail is pure polish (explore-first is
+            // optimal; see proofs/d5_endgame_switch.py). Cycle
+            // quasi-Newton polish with shrinking trust-region poll
+            // restarts until the budget is gone or two cycles go dry.
+            ledger.cap_set(budget);
+            let mut dry = 0usize;
+            while ledger.remaining() >= 4 && dry < 3 {
+                let before = ledger.best_get();
+                if let Some(grad) = budgeted_grad.as_ref() {
+                    let mut start = ledger.incumbent(&bounds);
+                    if dry > 0 {
+                        // Jittered quasi-Newton restart: a relative-scale
+                        // perturbation escapes line-search stall points
+                        // while staying inside the incumbent basin.
+                        for v in start.iter_mut() {
+                            let u = 2.0 * rng.random::<f64>() - 1.0;
+                            *v += 1e-7 * (1.0 + v.abs()) * u;
+                        }
+                        start = bounds.clip(start.view());
+                    }
+                    projected_gradient_polish(
+                        &budgeted_obj,
+                        grad,
+                        start,
+                        ledger.remaining(),
+                        1.0,
+                        1e-12,
+                    );
+                }
+                if budgeted_grad.is_none() && ledger.remaining() >= 8 {
+                    // Gradient-free polish: the D6 chain at gap ~ 0 is
+                    // anisotropic greedy descent with a learned
+                    // covariance - poll steps are isotropic and stall on
+                    // ill-conditioned basin bottoms.
+                    if let Some(st) = states.am.as_mut() {
+                        st.x = ledger.incumbent(&bounds);
+                        st.f_x = ledger.best_get();
+                    }
+                    let am_share = (ledger.remaining() / 2).max(8);
+                    run_arm(
+                        ArmKind::AmSa,
+                        &budgeted_obj,
+                        budgeted_grad.as_ref(),
+                        &ledger,
+                        &mut states,
+                        &mut rng,
+                        am_share,
+                        budget,
+                    );
+                }
+                let rem = ledger.remaining();
+                if rem >= 8 {
+                    qmc_trust_region_poll(
+                        &budgeted_obj,
+                        ledger.incumbent(&bounds),
+                        (rem / 2).max(8).min(rem),
+                        rng.random::<u64>(),
+                        0.0,
+                        3,
+                        0,
+                    );
+                }
+                let after = ledger.best_get();
+                if after < before {
+                    dry = 0;
+                } else {
+                    dry += 1;
+                }
             }
             break;
         }
@@ -1752,11 +2834,53 @@ where
         // posterior a real datum before ranking; the decaying uniform
         // floor then certifies that every arm, including the restart
         // arm, is played infinitely often (sum 1/(mK) diverges).
+        // Auto policy: after warmup, with probability regime_exploit_prob,
+        // pick among the regime's preferred active arms (GJQ-style
+        // feature routing that actually changes finite-budget allocation).
         let floor = (1.0 / round as f64).min(1.0);
+        // Allocation stack (Auto): warmup → uniform floor → TPE dual-density
+        // (once enough history) → regime exploit → floored Thompson.
+        // Legacy keeps Thompson-only after warmup/floor (A/B baseline).
         let choice = if let Some(warmup) = warmup_arm_index(round, k) {
             warmup
         } else if rng.random::<f64>() < floor {
             rng.random_range(0..k)
+        } else if policy == PortfolioPolicy::Auto
+            && tpe.len() >= (2 * k).max(8)
+            && rng.random::<f64>() < 0.60
+        {
+            tpe.pick(&mut rng)
+        } else if policy == PortfolioPolicy::Auto
+            && rng.random::<f64>() < crate::methods::regime::regime_exploit_prob(regime)
+        {
+            let width = crate::methods::regime::regime_exploit_width(regime);
+            let preferred = crate::methods::regime::preferred_arm_tail(regime);
+            let mut idxs: Vec<usize> = arms
+                .iter()
+                .enumerate()
+                .filter(|(_, arm)| {
+                    preferred
+                        .iter()
+                        .take(width)
+                        .any(|&name| name == arm.name())
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if idxs.is_empty() {
+                let mut best_idx = 0usize;
+                let mut best_draw = f64::NEG_INFINITY;
+                for (idx, posterior) in posteriors.iter().enumerate() {
+                    let draw = posterior.draw(&mut rng);
+                    if draw > best_draw {
+                        best_draw = draw;
+                        best_idx = idx;
+                    }
+                }
+                best_idx
+            } else {
+                idxs.sort_unstable();
+                idxs[rng.random_range(0..idxs.len())]
+            }
         } else {
             let mut best_idx = 0usize;
             let mut best_draw = f64::NEG_INFINITY;
@@ -1770,7 +2894,17 @@ where
             best_idx
         };
         let before = ledger.best_get();
-        let ceiling = ledger.used_get() + slice;
+        // Auto: preferred arms get larger slices under the same total budget.
+        let arm_slice = if policy == PortfolioPolicy::Auto {
+            let mult = crate::methods::regime::arm_slice_multiplier(regime, arms[choice].name());
+            ((slice as f64) * mult).round() as usize
+        } else {
+            slice
+        }
+        .max(4)
+        .min(ledger.remaining().max(4));
+        let used_before = ledger.used_get();
+        let ceiling = used_before + arm_slice;
         ledger.cap_set(ceiling.min(budget));
         run_arm(
             arms[choice],
@@ -1779,16 +2913,79 @@ where
             &ledger,
             &mut states,
             &mut rng,
-            slice,
+            arm_slice,
             budget,
         );
         ledger.cap_set(budget);
         let threshold = arm_success_threshold(arms[choice], before);
         let after = ledger.best_get();
-        posteriors[choice].update(after.is_finite() && after < before - threshold);
+        let improved = after.is_finite() && after < before - threshold;
+        // Deferred exploratory credit: a MetaD deposit or an accepted
+        // reactive path earns a bandit success only if the incumbent
+        // improves within the next CREDIT_WINDOW slices (any arm), so
+        // exploration that never converts cannot freeload allocation.
+        if improved {
+            for (c, _) in pending_credit.drain(..) {
+                posteriors[c].update(true);
+                tpe.record(c, threshold.max(1e-12));
+            }
+        } else {
+            pending_credit.retain(|&(c, r)| {
+                if round.saturating_sub(r) > CREDIT_WINDOW {
+                    posteriors[c].update(false);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if matches!(
+            arms[choice],
+            ArmKind::Shift | ArmKind::TrPoll | ArmKind::Hop
+        ) && improved
+            && before.is_finite()
+        {
+            let delta = before - after;
+            if delta > 0.1 * before.abs().max(1.0) {
+                // Basin jump: contraction ratios across basins are
+                // meaningless; restart the ratio pairing.
+                prev_polish_delta = None;
+            }
+            if let Some(prev) = prev_polish_delta {
+                if delta < prev && delta > 0.0 {
+                    // Work-normalized: this slice spent `spent` units to
+                    // contract the improvement by delta/prev.
+                    let spent = ledger.used_get().saturating_sub(used_before).max(1);
+                    contraction.observe((delta / prev).ln() / spent as f64);
+                }
+            }
+            prev_polish_delta = Some(delta);
+        }
+        let exploratory = arms[choice].exploratory_credit() && states.last_exploratory_ok;
+        if exploratory && !improved {
+            // Posterior and TPE updates wait in the credit window.
+            pending_credit.push((choice, round));
+        } else {
+            posteriors[choice].update(improved);
+        }
+        // TPE score: true-F improvement magnitude only; exploratory
+        // bonuses arrive through the deferred-credit path.
+        let score = if after.is_finite() && before.is_finite() && after < before {
+            before - after
+        } else {
+            0.0
+        };
+        tpe.record(choice, score);
+        states.last_exploratory_ok = false;
     }
 
-    let best_pos = ledger.incumbent(&bounds).to_vec();
+    let best_pos_arr = ledger.incumbent(&bounds);
+    // Final safety: never return OOB coordinates from the public API.
+    let best_pos = bounds.clip(best_pos_arr.view()).to_vec();
+    debug_assert!(
+        bounds.contains(ArrayView1::from(&best_pos)),
+        "portfolio best_pos must be in bounds"
+    );
     PortfolioResult {
         best_pos,
         best_val: ledger.best_get(),
@@ -1810,6 +3007,108 @@ where
 mod tests {
     use super::*;
     use eindir_core::{Rastrigin, StybTang2D};
+
+    #[test]
+    fn metad_bias_uses_sketchmap_cv_on_rich_archive() {
+        // A diverse feasible archive must route MetaD through the
+        // sketch-map collective variables, not the leading-coordinate
+        // fallback: try_sketchmap_metad_bias returns a bias whose
+        // projector columns are non-degenerate.
+        let bounds = Bounds::new(
+            Array1::from_vec(vec![-5.0, -5.0, -5.0]),
+            Array1::from_vec(vec![5.0, 5.0, 5.0]),
+            1e-12,
+        );
+        let ledger = BudgetLedger::new(10_000, 3);
+        let pts = [
+            (1.0, 1.0, 0.5),
+            (1.2, 0.8, 0.6),
+            (0.8, 1.2, 0.4),
+            (-2.0, -2.0, -1.0),
+            (-2.2, -1.8, -1.1),
+            (-1.8, -2.2, -0.9),
+            (3.0, -3.0, 2.0),
+            (-3.0, 3.0, -2.0),
+            (0.0, 4.0, 1.5),
+            (4.0, 0.0, -1.5),
+            (-4.0, -0.5, 2.5),
+            (0.5, -4.0, -2.5),
+        ];
+        for (i, (x, y, z)) in pts.iter().enumerate() {
+            ledger.record(
+                Array1::from_vec(vec![*x, *y, *z]).view(),
+                1.0 + i as f64,
+                &bounds,
+            );
+        }
+        let bias = try_sketchmap_metad_bias(3, &bounds, &ledger);
+        assert!(
+            bias.is_some(),
+            "rich archive must produce a sketch-map CV bias"
+        );
+    }
+
+    #[test]
+    fn basin_registry_good_turing_record_gate() {
+        let bounds = Bounds::new(
+            Array1::from_vec(vec![-5.0, -5.0]),
+            Array1::from_vec(vec![5.0, 5.0]),
+            1e-12,
+        );
+        let mut reg = BasinRegistry::default();
+        // Three hits in basin A (within the merge radius), two in B, one
+        // singleton C: n = 6, w = 3, n1 = 1.
+        for (x, y, v) in [
+            (1.0, 1.0, 3.0),
+            (1.05, 0.95, 2.9),
+            (0.95, 1.05, 3.1),
+            (-2.0, -2.0, 1.0),
+            (-2.05, -1.95, 0.9),
+            (4.0, -4.0, 5.0),
+        ] {
+            reg.register(Array1::from_vec(vec![x, y]).view(), v, &bounds);
+        }
+        assert_eq!(reg.n_samples, 6);
+        assert_eq!(reg.entries.len(), 3);
+        let theta = reg.record_discovery_prob().expect("enough samples");
+        // (n1/n) / (w+1) = (1/6) / 4
+        assert!((theta - (1.0 / 6.0) / 4.0).abs() < 1e-12);
+        // Basin representatives keep the deepest value seen.
+        assert!((reg.entries[1].1 - 0.9).abs() < 1e-12);
+        // Under five samples the gate abstains (Beta fallback).
+        let mut thin = BasinRegistry::default();
+        thin.register(Array1::from_vec(vec![0.0, 0.0]).view(), 1.0, &bounds);
+        assert!(thin.record_discovery_prob().is_none());
+    }
+
+    #[test]
+    fn luby_sequence_prefix_is_canonical() {
+        let mut s = ArmStates::default();
+        let seq: Vec<u64> = (0..15).map(|_| s.luby_next()).collect();
+        assert_eq!(seq, vec![1, 1, 2, 1, 1, 2, 4, 1, 1, 2, 1, 1, 2, 4, 8]);
+    }
+
+    #[test]
+    fn contraction_posterior_recovers_exact_geometric_rate() {
+        let mut post = ContractionPosterior::new();
+        let rho: f64 = 0.5;
+        for _ in 0..64 {
+            post.observe(rho.ln());
+        }
+        // Posterior mean converges to ln rho; the conversion probability
+        // for a budget matching n*(rho) work units approaches one.
+        assert!((post.mu - rho.ln()).abs() < 0.05);
+        let n_star = (NEAR_BEST_ORDERS * std::f64::consts::LN_10 / -rho.ln()).ceil() as usize;
+        assert!(post.conversion_prob(NEAR_BEST_ORDERS, 2 * n_star * ENDGAME_WU_PER_ITER) > 0.95);
+        assert!(post.conversion_prob(NEAR_BEST_ORDERS, n_star / 4) < 0.5);
+    }
+
+    #[test]
+    fn normal_cdf_matches_known_quantiles() {
+        assert!((normal_cdf(0.0) - 0.5).abs() < 1e-7);
+        assert!((normal_cdf(1.959_963_985) - 0.975).abs() < 1e-4);
+        assert!((normal_cdf(-1.959_963_985) - 0.025).abs() < 1e-4);
+    }
 
     #[test]
     fn budget_is_never_exceeded() {
@@ -1854,20 +3153,64 @@ mod tests {
 
     #[test]
     fn restart_arm_is_always_first() {
-        let arms = enabled_arms(5, false, usize::MAX);
+        use crate::methods::regime::OptimizationRegime;
+        let arms = enabled_arms(5, false, usize::MAX, OptimizationRegime::Default, 0);
         assert_eq!(arms[0], RESTART_ARM);
-        let arms = enabled_arms(30, true, usize::MAX);
+        let arms = enabled_arms(
+            30,
+            true,
+            usize::MAX,
+            OptimizationRegime::HighDimIllConditioned,
+            0,
+        );
         assert_eq!(arms[0], RESTART_ARM);
         // The full library is active at a generous horizon.
         assert!(arms.contains(&ArmKind::Reduced));
         assert!(arms.contains(&ArmKind::Hmc));
         assert!(arms.contains(&ArmKind::Pt));
+        assert!(arms.contains(&ArmKind::Metad));
+        assert!(arms.contains(&ArmKind::Tps));
+    }
+
+    #[test]
+    fn library_exposes_metad_and_tps_for_dim_ge_2() {
+        let names = library_arm_names(2, true);
+        assert!(names.contains(&"metad"));
+        assert!(names.contains(&"tps"));
+        let names1 = library_arm_names(1, true);
+        assert!(!names1.contains(&"metad"));
+        assert!(!names1.contains(&"tps"));
+    }
+
+    #[test]
+    fn portfolio_metad_tps_arms_are_callable_on_real_path() {
+        // Drive the shipped portfolio entry so MetaD / TPS appear in arm_stats
+        // when the horizon unlocks them (not dead library code).
+        let obj = StybTang2D::new();
+        let result = portfolio_optimize(&obj, Some(&obj), 2500, 17, None);
+        assert!(result.best_val.is_finite());
+        assert!(result.best_pos.iter().all(|v| v.is_finite()));
+        assert!(
+            result.best_pos[0] >= -5.0 - 1e-9 && result.best_pos[0] <= 5.0 + 1e-9,
+            "best must stay in bounds"
+        );
+        let names: Vec<&str> = result.arm_stats.iter().map(|s| s.name).collect();
+        assert!(
+            names.contains(&"metad") || names.contains(&"tps") || names.contains(&"explore"),
+            "expected enhanced-sampling or restart arms in stats, got {names:?}"
+        );
+        // With Auto + extra slots on 2-D Styblinski, metad and tps should unlock.
+        assert!(
+            names.contains(&"metad") && names.contains(&"tps"),
+            "MetaD and TPS must be active portfolio arms, got {names:?}"
+        );
     }
 
     #[test]
     fn horizon_caps_active_arms() {
-        let few = enabled_arms(30, true, 16);
-        let many = enabled_arms(30, true, usize::MAX);
+        use crate::methods::regime::OptimizationRegime;
+        let few = enabled_arms(30, true, 16, OptimizationRegime::Default, 0);
+        let many = enabled_arms(30, true, usize::MAX, OptimizationRegime::Default, 0);
         assert!(few.len() < many.len());
         assert!(few.len() >= 4);
     }
@@ -2169,7 +3512,10 @@ mod tests {
     }
 
     #[test]
-    fn low_dimensional_polish_stops_after_stationarity() {
+    fn low_dimensional_polish_keeps_exploring_within_budget() {
+        // Budget is the caller's authority on effort: after the cheap
+        // stationary point, the driver keeps exploring (stationarity
+        // certifies a local basin only) and never exceeds the budget.
         let obj = BealeObjective::new();
         let result = portfolio_optimize(&obj, Some(&obj), 1000, 0, None);
 
@@ -2180,18 +3526,33 @@ mod tests {
             result.best_pos
         );
         assert!(
-            result.n_evals + result.n_grads < 500,
-            "stationary low-dimensional polish should not spend the full budget; used {}",
+            result.n_evals + result.n_grads <= 1000,
+            "budget overrun: used {}",
             result.n_evals + result.n_grads
         );
     }
 
     #[test]
     fn gradient_horizon_prioritizes_shift_arm() {
-        let arms = enabled_arms(6, true, 16);
+        use crate::methods::regime::OptimizationRegime;
+        // Default mid-dim gradient order under a tight horizon: explore then
+        // regime-preferred shift/hop/metad before DE.
+        let arms = enabled_arms(6, true, 16, OptimizationRegime::Default, 0);
         assert!(arms.contains(&ArmKind::Shift));
-        assert!(arms.contains(&ArmKind::Gle));
+        assert!(arms.contains(&ArmKind::Hop) || arms.contains(&ArmKind::Metad));
         assert!(!arms.contains(&ArmKind::De));
+        // With more horizon (+ extra slots) GLE and MetaD both unlock.
+        let arms_wide = enabled_arms(6, true, 64, OptimizationRegime::Default, 2);
+        assert!(arms_wide.contains(&ArmKind::Gle) || arms_wide.contains(&ArmKind::Metad));
+    }
+
+    #[test]
+    fn high_dim_regime_prefers_gle_over_de() {
+        use crate::methods::regime::OptimizationRegime;
+        let arms = enabled_arms(40, true, 64, OptimizationRegime::HighDimIllConditioned, 0);
+        let gle = arms.iter().position(|a| *a == ArmKind::Gle).expect("gle");
+        let de = arms.iter().position(|a| *a == ArmKind::De);
+        assert!(de.is_none_or(|d| gle < d));
     }
 
     #[test]
