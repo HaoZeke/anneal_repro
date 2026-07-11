@@ -23,7 +23,6 @@ from dataclasses import dataclass
 import numpy as np
 
 from experiments.benchmarks.catalog import CATALOG, Problem, list_problems
-from experiments.shared.runner import sa_run
 
 
 @dataclass
@@ -42,27 +41,31 @@ def _tolerance(p: Problem, atol: float = 1e-6, rtol: float = 0.01) -> float:
     return max(atol, rtol * abs(p.f_star))
 
 
-def _run_anneal(p: Problem, variant: str, seed: int, n_epochs: int,
-                steps_per_epoch: int, dtype: str = "float64") -> RunResult:
+def _run_anneal(
+    p: Problem,
+    variant: str,
+    seed: int,
+    n_epochs: int,
+    steps_per_epoch: int,
+    dtype: str = "float64",
+) -> RunResult:
     t0 = time.perf_counter()
     # Use a problem-specific objective registration is not the path here;
     # we drive sa_run via direct callable rather than its registry so the
     # benchmarks stay self-contained.
-    from experiments.shared.runner import sa_run as _sa_run
     rng = np.random.default_rng(seed)
 
     # Mirror sa_run inline so we can use any catalog problem.
     np_dtype = np.dtype(dtype)
     cur_pos = rng.uniform(p.low, p.high, size=p.low.shape).astype(np_dtype)
     cur_val = np_dtype.type(p.fn(cur_pos))
-    best_pos = cur_pos.copy()
     best_val = cur_val
     n_calls = 1
 
     sigma = max(0.05, 0.1 * float(np.linalg.norm(p.high - p.low)) / np.sqrt(p.dim))
     gamma = sigma
     t_init = max(1.0, abs(p.f_star) / 10.0) if p.f_star != 0 else 1.0
-    q_v, q_a = 2.62, 1.7
+    q_v = 2.62
 
     from experiments.shared.runner import (
         cauchy_propose,
@@ -100,7 +103,6 @@ def _run_anneal(p: Problem, variant: str, seed: int, n_epochs: int,
                 cur_val = proposal_val
                 if proposal_val < best_val:
                     best_val = proposal_val
-                    best_pos = proposal.copy()
 
     wall = time.perf_counter() - t0
     tol = _tolerance(p)
@@ -134,14 +136,25 @@ def run_benchmarks(
         p = CATALOG[name]
         for solver in solvers:
             for seed in range(seeds):
-                rows.append(_run_anneal(p, solver, seed, n_epochs, steps_per_epoch, dtype))
+                rows.append(
+                    _run_anneal(p, solver, seed, n_epochs, steps_per_epoch, dtype)
+                )
     if out_path:
         os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
         with open(out_path, "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=[
-                "problem", "dim", "solver", "seed",
-                "fevals", "best_val", "wall_time_s", "solved",
-            ])
+            w = csv.DictWriter(
+                f,
+                fieldnames=[
+                    "problem",
+                    "dim",
+                    "solver",
+                    "seed",
+                    "fevals",
+                    "best_val",
+                    "wall_time_s",
+                    "solved",
+                ],
+            )
             w.writeheader()
             for r in rows:
                 w.writerow(r.__dict__)
