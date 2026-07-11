@@ -2,43 +2,49 @@
 #+AUTHOR: Rohit Goswami
 #+OPTIONS: toc:nil
 
-Snakemake + pixi reproducibility harness for the typed simulated-annealing
-paper ("Typed Component Algebras for Simulated Annealing and Markov-Chain
-Search").
+Snakemake + Pixi reproducibility harness for the ACM TOMS algorithm paper
+"anneal: A Typed Component Algebra for Simulated Annealing and MCMC with a
+Budget-Only Portfolio Optimizer".
 
 It follows the shape of the other repro entries in this collection (e.g.
-=rsx_bmc_repro=): pixi envs, a Snakemake workflow, smoke vs full configs,
-=results/=, and an archive tarball for deposition. The harness clones the
-=anneal= source at a pinned ref and drives its in-tree scripts; nothing here
-needs a system install of anneal or CUTEst.
+=rsx_bmc_repro=): Pixi environments, a Snakemake workflow, smoke and full
+configs, =results/=, and an archive tarball for deposition. The harness carries
+a git-subrepo snapshot of =anneal= and drives its in-tree scripts; nothing here
+needs a system installation of anneal or CUTEst.
 
 * What this reproduces
-- *Mechanized equivalences* (Section 4): the four SymPy theorem witnesses and
-  the negative sign-convention witness, via =proofs/= and its pytest suite.
-- *TLA+ specification* (Section 5): the four safety invariants on the finite
-  TLC instance.
-- *Finite precision* (Section 6): the underflow grid (exp1), the cancellation
+- *Certified composition*: Rust compile-fail tests for sealed structural
+  certificates, sampled validation provenance, reflected box support, and
+  rejection of infeasible proposals before objective evaluation.
+- *Executable mathematics*: the classical GSA limits plus D1--D7 SymPy and
+  numerical witnesses, including the paired-density proof of the D6
+  chain-state drift boundary.
+- *TLA+ specification*: the safety invariants on the finite TLC instance.
+- *Finite precision*: the underflow grid (exp1), the cancellation
   table referenced against the exact energy difference (exp2), and the paired
   32-seed trajectory shift with and without compensated update + log-domain
   acceptance (exp3/exp4, summarized).
-- *CUTEst benchmark* (Section 7): the full unconstrained + bound-constrained
-  suite at native sizes, summarized as a driver table plus Dolan--More
-  performance, More--Wild data, and accuracy--cost Pareto profiles. High-
-  dimensional problems are wrapped by the dimension-collapse + Chebyshev
-  surrogate (the typed =Obj=-transform shared by the SA and MCMC drivers).
+- *TOMS comparison*: a frozen, hash-selected CUTEst population stratified by
+  constraint class and dimension. Every problem--seed--method cell retains a
+  status and split objective/gradient counts. The matrix includes annealing,
+  CMA-ES, differential evolution, SciPy, Py-BOBYQA, Nevergrad NGOpt, and
+  TuRBO-1 controls.
+- *Exploratory full CUTEst study*: the native-size unconstrained and
+  bound-constrained suite, summarized with performance, data, and
+  accuracy--cost profiles.
 
-Every number and figure in the paper comes from the configured Snakemake
-results directory after a full run. The default directory is =results/=; the
-deposited elja run uses =results_split/= so that the final shard matrix is kept
-separate from exploratory scheduler attempts.
+Generated tables use paired bootstrap intervals over problem--seed cells and
+failure-aware average ranks. The shard combiner rejects incomplete matrices,
+duplicates, and cells outside the declared manifest product. The default output
+directory is =results/=.
 
 * Quick start (heavy builder)
 #+begin_src bash
 cd /path/to/anneal_repro
 pixi install
-# smoke: tiny matrix, validates the whole harness in a few minutes
+# smoke: reduced matrix and budgets
 pixi run smoke
-# full paper reproduction (long; runs the CUTEst suite)
+# full paper reproduction
 pixi run bench
 #+end_src
 
@@ -53,7 +59,7 @@ pixi run bench-elja
 #+end_src
 
 On elja, =profiles/elja= submits CUTEst shards as capped Slurm jobs and keeps
-the proof, summary, figure, and manifest rules on the login node. The profile
+the proof, summary, figure, and manifest rules on the controller. The profile
 uses the =chem-ui= Slurm account and =s-normal= partition by default. The elja
 login user is =rog32=.
 
@@ -87,15 +93,17 @@ so the package is self-contained: the exact pinned commit is recorded in
 submodule or network fetch needed. The =pixi.toml= tasks never run git:
 - =build-anneal= builds and installs the anneal extension from =./anneal=;
 - =bootstrap-cutest= builds SIFDecode + CUTEst + MASTSIF into the cloned tree's
-  =.bench/= so =pycutest= can decode problems (first run compiles the Fortran
-  stack, ~5-10 min);
+  =.bench/= so =pycutest= can decode problems;
 - =smoke= / =bench= run the Snakemake workflow against the =smoke= / full config;
 - =package-archive= writes =anneal_repro_archive_<date>.tar.xz= plus its sha256
   for the Zenodo deposit. For the elja deposit archive, include
   =results_split/= and exclude incomplete exploratory result directories.
 
 * Layout
-- =workflow/Snakefile= -- the rules (proofs, tla, exp1-4, cutest_*, manifest).
+- =workflow/Snakefile= -- contracts, proofs, experiments, CUTEst campaigns,
+  generated tables, figures, and checksums.
+- =config/toms_cutest_manifest.csv= -- frozen TOMS problem selection.
+- =config/toms_cutest_census.csv= -- eligible population from which it is drawn.
 - =config/config.yaml= -- full run; =config/smoke.yaml= -- tiny smoke.
 - =profiles/builder/= -- the Snakemake profile for a single builder.
 - =profiles/elja/= -- the Snakemake Slurm profile for elja.

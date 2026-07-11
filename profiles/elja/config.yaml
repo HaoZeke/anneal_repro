@@ -32,3 +32,8 @@ set-resources:
     mem_mb: 12000
     tasks: 1
     cpus_per_task: 1
+  sota_shard:
+    runtime: 720
+    mem_mb: 16000
+    tasks: 1
+    cpus_per_task: 4
