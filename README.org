@@ -102,8 +102,8 @@ submodule or network fetch needed. The =pixi.toml= tasks never run git:
 * Layout
 - =workflow/Snakefile= -- contracts, proofs, experiments, CUTEst campaigns,
   generated tables, figures, and checksums.
-- =config/toms_cutest_manifest.csv= -- frozen TOMS problem selection.
-- =config/toms_cutest_census.csv= -- eligible population from which it is drawn.
+- =config/toms_cutest_census.csv= -- complete frozen 209-problem TOMS population.
+- =config/toms_cutest_manifest.csv= -- retained 49-problem stratified diagnostic sample.
 - =config/config.yaml= -- full run; =config/smoke.yaml= -- tiny smoke.
 - =profiles/builder/= -- the Snakemake profile for a single builder.
 - =profiles/elja/= -- the Snakemake Slurm profile for elja.
