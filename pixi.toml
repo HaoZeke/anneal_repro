@@ -24,7 +24,7 @@ pip = "*"
 # Verify env: run the proofs, the TLA+ checks, the experiments, and CUTEst.
 [feature.verify.dependencies]
 python = ">=3.11,<3.13"
-numpy = ">=1.26"
+numpy = ">=1.26,<2"
 array-api-compat = ">=1.12"
 scipy = ">=1.11"
 pandas = ">=2.2,<3"
