@@ -124,7 +124,7 @@ rule repro_tests:
     output:
         RESULTS / "repro_tests.txt",
     shell:
-        "mkdir -p {RESULTS} && pytest workflow/tests -q | tee {output}"
+        "mkdir -p {RESULTS} && python -m pytest workflow/tests -q | tee {output}"
 
 
 rule provenance:
