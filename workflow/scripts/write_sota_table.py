@@ -45,7 +45,10 @@ def paired_indicators(rows, methods):
         cells[(row["problem"], row["seed"])][row["method"]] = row
     win = {method: [] for method in methods}
     near = {method: [] for method in methods}
-    for cell in cells.values():
+    problems = []
+    for problem, seed in sorted(cells):
+        cell = cells[(problem, seed)]
+        problems.append(problem)
         finite = {
             method: float(row["best"]) for method, row in cell.items() if valid(row)
         }
@@ -68,13 +71,26 @@ def paired_indicators(rows, methods):
             near[method].append(
                 int(value is not None and value <= best + DM_TAU * spread)
             )
-    return win, near, len(cells)
+    return win, near, problems
 
 
-def interval(values, rng, samples):
-    data = np.asarray(values, dtype=float)
-    indices = rng.integers(0, len(data), size=(samples, len(data)))
-    draws = data[indices].mean(axis=1) * 100.0
+def cluster_bootstrap_draws(values, problems, rng, samples):
+    if len(values) != len(problems) or not values:
+        raise ValueError("bootstrap values and problem labels must be nonempty and aligned")
+    grouped = defaultdict(list)
+    for problem, value in zip(problems, values, strict=True):
+        grouped[problem].append(float(value))
+    cluster_means = np.asarray(
+        [np.mean(grouped[problem]) for problem in sorted(grouped)], dtype=float
+    )
+    indices = rng.integers(
+        0, len(cluster_means), size=(samples, len(cluster_means))
+    )
+    return cluster_means[indices].mean(axis=1) * 100.0
+
+
+def interval(values, problems, rng, samples):
+    draws = cluster_bootstrap_draws(values, problems, rng, samples)
     return np.quantile(draws, [0.025, 0.975])
 
 
@@ -94,7 +110,8 @@ def main() -> int:
     methods = sorted({row["method"] for row in rows})
     summary = summarize_rows(rows)
     penalized_ranks = failure_aware_mean_ranks(rows)
-    wins, near, n_cells = paired_indicators(rows, methods)
+    wins, near, problems = paired_indicators(rows, methods)
+    n_cells = len(problems)
     if n_cells == 0:
         raise ValueError("SOTA input contains no problem-seed cells")
     work = defaultdict(list)
@@ -107,8 +124,12 @@ def main() -> int:
     rng = np.random.default_rng(args.seed)
     output = []
     for method in methods:
-        win_low, win_high = interval(wins[method], rng, args.bootstrap_samples)
-        near_low, near_high = interval(near[method], rng, args.bootstrap_samples)
+        win_low, win_high = interval(
+            wins[method], problems, rng, args.bootstrap_samples
+        )
+        near_low, near_high = interval(
+            near[method], problems, rng, args.bootstrap_samples
+        )
         metrics = summary.get(method, {})
         output.append(
             {
@@ -134,7 +155,7 @@ def main() -> int:
         writer.writerows(output)
 
     lines = [
-        "#+CAPTION: Frozen CUTEst campaign. Percentages include failed cells as non-wins.",
+        "#+CAPTION: Frozen CUTEst campaign. Intervals use paired problem-cluster bootstrap resampling; percentages include failed cells as non-wins.",
         "| Method | Wins | Win % [95% CI] | Mean rank | Near-best % [95% CI] | Median work | Failures |",
         "|-",
     ]
