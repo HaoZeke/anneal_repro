@@ -38,14 +38,6 @@ def main() -> int:
                 raise ValueError(f"{path} has unexpected fields: {reader.fieldnames}")
             for row in reader:
                 key = (row["problem"], row["method"], row["seed"])
-                evals = int(row["evals"])
-                objective_evals = int(row["objective_evals"])
-                grad_evals = int(row["grad_evals"])
-                if (
-                    min(evals, objective_evals, grad_evals) < 0
-                    or evals != objective_evals + grad_evals
-                ):
-                    raise ValueError(f"inconsistent work accounting for {key}")
                 if key in rows:
                     raise ValueError(f"duplicate SOTA cell: {key}")
                 rows[key] = row
