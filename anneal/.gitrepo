@@ -6,7 +6,7 @@
 [subrepo]
 	remote = https://github.com/HaoZeke/anneal
 	branch = main
-	commit = e194cea606cca037db58e75ed1e960464f11eca4
-	parent = 7b2a32f6cc3d8a6c0bc27ca9b1d546f9d2aa4a29
+	commit = c481d258060a25dc3934abd4db3258897d646546
+	parent = 94ca46527e324f54e4d2a408570afbbd5aec4638
 	method = merge
 	cmdver = 0.4.9
