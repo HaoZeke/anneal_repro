@@ -38,8 +38,8 @@ def main() -> int:
                 raise ValueError(f"{path} has unexpected fields: {reader.fieldnames}")
             for row in reader:
                 key = (row["problem"], row["method"], row["seed"])
-                if key in rows and rows[key] != row:
-                    raise ValueError(f"conflicting duplicate SOTA cell: {key}")
+                if key in rows:
+                    raise ValueError(f"duplicate SOTA cell: {key}")
                 rows[key] = row
     expected = {
         (problem, method, str(seed))
