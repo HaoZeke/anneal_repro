@@ -27,3 +27,12 @@ surrogate_degree: 6
 # Finite-precision experiments
 exp_samples: 200000
 exp_trajectory_seeds: 32
+
+# TOMS algorithm comparison: deterministic stratified population.
+sota_manifest: config/toms_cutest_manifest.csv
+sota_seeds: 3
+sota_shards: 60
+sota_dim_cap: 30
+sota_max_problems: 60
+sota_budget: 8000
+sota_methods: "portfolio,portfolio_legacy,hybrid_de,basinhopping,dual_annealing,diff_evol,cma_es,cma_es_ipop,bobyqa,turbo,ngopt,classical"

@@ -1,6 +1,5 @@
-# Tiny smoke run: validates the whole harness in a few minutes. A handful of
-# small CUTEst problems, a low-dim surrogate threshold so the reduction path is
-# exercised, and short experiment budgets.
+# Small smoke run: validates the graph with a handful of CUTEst problems, a
+# low-dimensional surrogate threshold, and reduced experiment budgets.
 anneal_dir: anneal
 results_dir: results
 
@@ -20,3 +19,11 @@ surrogate_degree: 4
 exp_samples: 20000
 exp_trajectory_seeds: 8
 trajectory_check: false   # 8-seed smoke; the 32-seed manuscript bias does not apply
+
+sota_manifest: config/toms_cutest_manifest.csv
+sota_seeds: 1
+sota_shards: 2
+sota_dim_cap: 30
+sota_max_problems: 6
+sota_budget: 128
+sota_methods: "portfolio,portfolio_legacy,basinhopping,cma_es,turbo,classical"
