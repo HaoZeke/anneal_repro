@@ -33,8 +33,8 @@ needs a system installation of anneal or CUTEst.
   bound-constrained suite, summarized with performance, data, and
   accuracy--cost profiles.
 
-Generated tables use paired bootstrap intervals over problem--seed cells and
-failure-aware average ranks. The shard combiner rejects incomplete matrices,
+Generated tables use paired problem-cluster bootstrap intervals that retain all
+seeds and failure-aware average ranks. The shard combiner rejects incomplete matrices,
 duplicates, and cells outside the declared manifest product. The default output
 directory is =results/=.
 
@@ -108,6 +108,8 @@ submodule or network fetch needed. The =pixi.toml= tasks never run git:
 - =profiles/builder/= -- the Snakemake profile for a single builder.
 - =profiles/elja/= -- the Snakemake Slurm profile for elja.
 - =results/= -- generated CSVs, figures, and =MANIFEST.txt= (sha256 of all).
+- =results_split/= -- tracked, checksum-bearing paper results selected from a
+  validated full campaign for archival deposition.
 
 * Citation
 See =CITATION.cff=. The deposited archive carries the Zenodo DOI.
