@@ -1,0 +1,21 @@
+#+TITLE: Deposited TOMS campaign results
+
+This directory contains the checksum-bearing outputs selected from the complete
+frozen CUTEst campaign. The source population is
+=config/toms_cutest_census.csv=; the declared method list and seed count are in
+=config/config.yaml=. Generated scratch files and incomplete campaigns remain
+under the ignored =results/= hierarchy and are not deposit evidence.
+
+The archival set contains:
+
+- =sota_full.csv=: one status-bearing row for every problem--method--seed cell;
+- =sota_table.csv=, =sota_table.org=, and =sota_table.tex=: deterministic
+  summaries with paired problem-cluster bootstrap intervals;
+- =sota_summary.txt=: human-readable failure-aware ranks and attainment rates;
+- =PROVENANCE.txt=: configuration and source-tree fingerprints; and
+- =MANIFEST.txt=: SHA-256 checksums for the files above.
+
+The Snakemake combiner rejects duplicate, missing, and extra cells before any
+summary is produced. A campaign shard exits nonzero when a problem fails to
+load, a solver raises an unrecovered exception, or a returned result is
+non-finite.
