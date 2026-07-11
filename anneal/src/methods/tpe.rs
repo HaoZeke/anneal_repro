@@ -54,11 +54,6 @@ impl TpeCategorical {
         self.history.is_empty()
     }
 
-    /// True when no observations have been recorded.
-    pub fn is_empty(&self) -> bool {
-        self.history.is_empty()
-    }
-
     /// Record one (category, score) observation. Higher score = better.
     pub fn record(&mut self, category: usize, score: f64) {
         assert!(
@@ -185,6 +180,11 @@ impl TpeContinuous1d {
     /// Number of recorded `(x, score)` pairs.
     pub fn len(&self) -> usize {
         self.history.len()
+    }
+
+    /// Returns `true` when no observations have been recorded.
+    pub fn is_empty(&self) -> bool {
+        self.history.is_empty()
     }
 
     fn split(&self) -> (Vec<f64>, Vec<f64>) {
