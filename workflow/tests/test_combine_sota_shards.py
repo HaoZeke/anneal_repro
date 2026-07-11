@@ -85,3 +85,29 @@ def test_combiner_rejects_identical_duplicate_cells(tmp_path: Path) -> None:
 
     assert result.returncode != 0
     assert "duplicate SOTA cell" in result.stderr
+
+
+def test_combiner_rejects_inconsistent_work_accounting(tmp_path: Path) -> None:
+    shard = tmp_path / "shard.csv"
+    write_csv(
+        shard,
+        [
+            {
+                "problem": "P",
+                "dim": 2,
+                "method": "portfolio",
+                "seed": 0,
+                "initial": 10.0,
+                "best": 1.0,
+                "evals": 8,
+                "objective_evals": 6,
+                "grad_evals": 1,
+                "status": "ok",
+            }
+        ],
+    )
+
+    result = run_combiner(tmp_path, shard)
+
+    assert result.returncode != 0
+    assert "inconsistent work accounting" in result.stderr
