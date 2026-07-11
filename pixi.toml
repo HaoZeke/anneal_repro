@@ -41,6 +41,9 @@ pip = "*"
 pycutest = "*"
 chemparseplot = ">=1.7"
 cma = ">=4.4"
+botorch = "==0.18.1"
+nevergrad = "==1.0.12"
+py-bobyqa = "==1.5.0"
 
 # Optional GPU env for the batched ensemble benchmark (CUDA 12 / CuPy). The
 # [ctk] extra bundles the CUDA runtime + nvrtc headers via pip so CuPy can JIT
