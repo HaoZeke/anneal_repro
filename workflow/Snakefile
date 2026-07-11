@@ -178,14 +178,15 @@ rule derivations:
 
 
 rule tla:
+    input:
+        ROOT / "tools" / "tla2tools-1.7.4.jar",
     output:
         RESULTS / "tla.txt",
     shell:
         """
-        mkdir -p {RESULTS} {ANNEAL}/.verify
+        mkdir -p {RESULTS}
         cd {ANNEAL}
-        test -f .verify/tla2tools.jar || curl -L -o .verify/tla2tools.jar https://nightly.tlapl.us/dist/tla2tools.jar
-        java -cp .verify/tla2tools.jar tlc2.TLC tla/Workflow.tla \
+        java -cp {ROOT}/tools/tla2tools-1.7.4.jar tlc2.TLC tla/Workflow.tla \
           -config tla/small.cfg -workers auto -depth 30 | tee {ROOT}/{output}
         """
 
