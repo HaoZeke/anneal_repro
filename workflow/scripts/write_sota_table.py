@@ -79,9 +79,7 @@ def paired_indicators(rows, methods):
                     and value <= best + WIN_ATOL + WIN_RTOL * abs(best)
                 )
             )
-            near[method].append(
-                int(value is not None and value <= target)
-            )
+            near[method].append(int(value is not None and value <= target))
     return win, near, problems
 
 
