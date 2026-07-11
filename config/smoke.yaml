@@ -2,6 +2,7 @@
 # low-dimensional surrogate threshold, and reduced experiment budgets.
 anneal_dir: anneal
 results_dir: results
+campaign_config: config/smoke.yaml
 
 cutest_seeds: 1
 cutest_shards: 2

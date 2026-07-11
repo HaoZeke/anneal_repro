@@ -10,6 +10,7 @@ ANNEAL = Path(config.get("anneal_dir", "anneal")).resolve()
 EXP = ANNEAL / "experiments"
 RESULTS = Path(config.get("results_dir", "results"))
 FIG = RESULTS / "figures"
+CAMPAIGN_CONFIG = Path(config.get("campaign_config", "config/config.yaml"))
 
 SEEDS = int(config.get("cutest_seeds", 3))
 SHARDS = int(config.get("cutest_shards", 1))
@@ -50,6 +51,8 @@ rule all:
     input:
         RESULTS / "proofs.txt",
         RESULTS / "contracts.txt",
+        RESULTS / "repro_tests.txt",
+        RESULTS / "PROVENANCE.txt",
         RESULTS / "d1_d7_derivations.txt",
         RESULTS / "derivations.txt",
         RESULTS / "tla.txt",
@@ -71,6 +74,8 @@ rule all:
 
 localrules:
     proofs,
+    repro_tests,
+    provenance,
     d1_d7_derivations,
     derivations,
     tla,
@@ -113,6 +118,30 @@ rule contracts:
           --test sweep_catches_buggy_accept --test variant_checked -- --nocapture \
           | tee {ROOT}/{output}
         """
+
+
+rule repro_tests:
+    output:
+        RESULTS / "repro_tests.txt",
+    shell:
+        "mkdir -p {RESULTS} && pytest workflow/tests -q | tee {output}"
+
+
+rule provenance:
+    input:
+        "pixi.toml",
+        "pixi.lock",
+        CAMPAIGN_CONFIG,
+        SOTA_MANIFEST,
+        "config/toms_cutest_census.csv",
+        "anneal/Cargo.toml",
+        "anneal/Cargo.lock",
+        "anneal/.gitrepo",
+    output:
+        RESULTS / "PROVENANCE.txt",
+    shell:
+        "python workflow/scripts/write_provenance.py --root {ROOT} "
+        "--config {CAMPAIGN_CONFIG} --out {output}"
 
 
 rule d1_d7_derivations:
@@ -321,6 +350,8 @@ rule manifest:
     input:
         RESULTS / "proofs.txt",
         RESULTS / "contracts.txt",
+        RESULTS / "repro_tests.txt",
+        RESULTS / "PROVENANCE.txt",
         RESULTS / "d1_d7_derivations.txt",
         RESULTS / "derivations.txt",
         RESULTS / "tla.txt",

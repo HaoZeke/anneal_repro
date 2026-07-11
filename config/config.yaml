@@ -8,6 +8,7 @@
 # surrogate_dim_threshold > 0 to run that study.
 anneal_dir: anneal
 results_dir: results
+campaign_config: config/config.yaml
 
 # CUTEst benchmark
 cutest_seeds: 3
