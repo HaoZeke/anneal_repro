@@ -232,7 +232,7 @@ rule cutest_shard:
     output:
         RESULTS / "shards" / "cutest_shard_{i}.csv",
     params:
-        cache=lambda w: f"results/shards/.cache-{w.i}",
+        cache=lambda w: f"{RESULTS}/shards/.cache-{w.i}",
         maxp=_maybe("--max-problems", MAX_PROBLEMS),
         maxt=(
             f"--max-timeouts-per-target {MAX_TIMEOUTS_PER_TARGET}"
@@ -303,7 +303,7 @@ rule sota_shard:
     output:
         RESULTS / "sota-shards" / "sota_shard_{i}.csv",
     params:
-        cache=lambda w: f"results/sota-shards/.cache-{w.i}",
+        cache=lambda w: f"{RESULTS}/sota-shards/.cache-{w.i}",
     shell:
         """
         mkdir -p {RESULTS}/sota-shards {ROOT}/{params.cache}
