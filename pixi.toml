@@ -52,11 +52,11 @@ numpy = ">=1.26,<2"
 [feature.pdfo.pypi-dependencies]
 pdfo = "==2.2.0"
 
-# Optional GPU env for the batched ensemble benchmark (CUDA 12 / CuPy). The
-# [ctk] extra bundles the CUDA runtime + nvrtc headers via pip so CuPy can JIT
-# its kernels without a system CUDA toolkit.
-[feature.gpu.pypi-dependencies]
-cupy-cuda12x = { version = ">=13,<15", extras = ["ctk"] }
+# Optional GPU env for the batched ensemble benchmark. The conda-forge CuPy
+# package supplies its CUDA runtime libraries; the host supplies the driver.
+[feature.gpu.dependencies]
+cupy = ">=13,<15"
+cuda-version = "12.*"
 
 [environments]
 # Single default env carries the build toolchain and the run/verify stack, so
