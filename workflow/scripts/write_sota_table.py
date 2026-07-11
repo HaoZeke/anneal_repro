@@ -58,8 +58,19 @@ def paired_indicators(rows, methods):
                 near[method].append(0)
             continue
         best = min(finite.values())
-        worst = max(finite.values())
-        spread = max(worst - best, 1.0)
+        starts = {
+            float(row["initial"])
+            for row in cell.values()
+            if math.isfinite(float(row["initial"]))
+        }
+        if len(starts) != 1:
+            raise ValueError(
+                f"problem-seed cell has inconsistent starting objectives: {starts}"
+            )
+        initial = starts.pop()
+        if best > initial + WIN_ATOL + WIN_RTOL * abs(initial):
+            raise ValueError("best observed value is worse than the retained start")
+        target = best + DM_TAU * (initial - best)
         for method in methods:
             value = finite.get(method)
             win[method].append(
@@ -69,7 +80,7 @@ def paired_indicators(rows, methods):
                 )
             )
             near[method].append(
-                int(value is not None and value <= best + DM_TAU * spread)
+                int(value is not None and value <= target)
             )
     return win, near, problems
 
