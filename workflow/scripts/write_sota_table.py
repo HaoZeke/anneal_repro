@@ -76,16 +76,16 @@ def paired_indicators(rows, methods):
 
 def cluster_bootstrap_draws(values, problems, rng, samples):
     if len(values) != len(problems) or not values:
-        raise ValueError("bootstrap values and problem labels must be nonempty and aligned")
+        raise ValueError(
+            "bootstrap values and problem labels must be nonempty and aligned"
+        )
     grouped = defaultdict(list)
     for problem, value in zip(problems, values, strict=True):
         grouped[problem].append(float(value))
     cluster_means = np.asarray(
         [np.mean(grouped[problem]) for problem in sorted(grouped)], dtype=float
     )
-    indices = rng.integers(
-        0, len(cluster_means), size=(samples, len(cluster_means))
-    )
+    indices = rng.integers(0, len(cluster_means), size=(samples, len(cluster_means)))
     return cluster_means[indices].mean(axis=1) * 100.0
 
 
