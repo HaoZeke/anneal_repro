@@ -15,6 +15,7 @@ from experiments.scripts.summarize_sota import (
     VALID_STATUSES,
     WIN_ATOL,
     WIN_RTOL,
+    failure_aware_mean_ranks,
     summarize_rows,
 )
 
@@ -92,6 +93,7 @@ def main() -> int:
         raise ValueError("SOTA input contains no solver cells")
     methods = sorted({row["method"] for row in rows})
     summary = summarize_rows(rows)
+    penalized_ranks = failure_aware_mean_ranks(rows)
     wins, near, n_cells = paired_indicators(rows, methods)
     if n_cells == 0:
         raise ValueError("SOTA input contains no problem-seed cells")
@@ -115,7 +117,7 @@ def main() -> int:
                 "win_pct": 100.0 * sum(wins[method]) / n_cells,
                 "win_ci_low": win_low,
                 "win_ci_high": win_high,
-                "mean_rank": metrics.get("mean_rank", float("nan")),
+                "mean_rank": penalized_ranks[method],
                 "near_best_pct": 100.0 * sum(near[method]) / n_cells,
                 "near_ci_low": near_low,
                 "near_ci_high": near_high,
