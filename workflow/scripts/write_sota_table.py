@@ -103,11 +103,39 @@ def interval(values, problems, rng, samples):
     return np.quantile(draws, [0.025, 0.975])
 
 
+def latex_table(rows):
+    """Render the validated campaign summary as an acmart table."""
+
+    lines = [
+        r"\begin{table*}[t]",
+        r"\caption{Frozen CUTEst campaign. Intervals use paired problem-cluster bootstrap resampling; percentages retain unsuccessful cells as non-wins.}",
+        r"\label{tbl:sota}",
+        r"\centering",
+        r"\small",
+        r"\begin{tabular}{@{}lrrrrrr@{}}",
+        r"\toprule",
+        r"Method & Wins & Win \% [95\% CI] & Mean rank & Near-best \% [95\% CI] & Median work & Failures \\",
+        r"\midrule",
+    ]
+    for row in rows:
+        method = str(row["method"]).replace("_", r"\_")
+        lines.append(
+            f"{method} & {row['wins']} & {row['win_pct']:.1f} "
+            f"[{row['win_ci_low']:.1f}, {row['win_ci_high']:.1f}] & "
+            f"{row['mean_rank']:.2f} & {row['near_best_pct']:.1f} "
+            f"[{row['near_ci_low']:.1f}, {row['near_ci_high']:.1f}] & "
+            f"{row['median_work']:.0f} & {row['failures']} \\\\"
+        )
+    lines.extend([r"\bottomrule", r"\end{tabular}", r"\end{table*}"])
+    return "\n".join(lines) + "\n"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("input", type=Path)
     parser.add_argument("--out-csv", required=True, type=Path)
     parser.add_argument("--out-org", required=True, type=Path)
+    parser.add_argument("--out-tex", required=True, type=Path)
     parser.add_argument("--bootstrap-samples", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=20260710)
     args = parser.parse_args()
@@ -177,6 +205,7 @@ def main() -> int:
             f"{row['median_work']:.0f} | {row['failures']} |"
         )
     args.out_org.write_text("\n".join(lines) + "\n")
+    args.out_tex.write_text(latex_table(output), encoding="utf-8")
     return 0
 
 

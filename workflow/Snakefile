@@ -66,6 +66,7 @@ rule all:
         RESULTS / "sota_summary.txt",
         RESULTS / "sota_table.csv",
         RESULTS / "sota_table.org",
+        RESULTS / "sota_table.tex",
         FIG / "cutest_performance_profile.png",
         FIG / "cutest_data_profile.png",
         FIG / "cutest_pareto.png",
@@ -343,8 +344,10 @@ rule sota_table:
     output:
         csv=RESULTS / "sota_table.csv",
         org=RESULTS / "sota_table.org",
+        tex=RESULTS / "sota_table.tex",
     shell:
-        "PYTHONPATH={ANNEAL} python workflow/scripts/write_sota_table.py {input} --out-csv {output.csv} --out-org {output.org}"
+        "PYTHONPATH={ANNEAL} python workflow/scripts/write_sota_table.py {input} "
+        "--out-csv {output.csv} --out-org {output.org} --out-tex {output.tex}"
 
 
 rule manifest:
@@ -366,6 +369,7 @@ rule manifest:
         RESULTS / "sota_summary.txt",
         RESULTS / "sota_table.csv",
         RESULTS / "sota_table.org",
+        RESULTS / "sota_table.tex",
         FIG / "cutest_performance_profile.png",
         FIG / "cutest_data_profile.png",
         FIG / "cutest_pareto.png",
