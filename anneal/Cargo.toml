@@ -1,6 +1,6 @@
 [package]
 name = "anneal-core"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -15,14 +15,14 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
 default = []
-capi = []
+capi = ["eindir-core/capi"]
 python = ["dep:pyo3", "dep:numpy", "dlpk/pyo3", "eindir-core/py-objective"]
 
 [dependencies]
 thiserror   = "2"
 ndarray     = "0.17"
 dlpk        = { version = "0.1.5", features = ["ndarray", "half"] }
-eindir-core = { version = "0.5.2", path = "../eindir" }
+eindir-core = { version = "0.5.2" }
 num-traits  = "0.2"
 rand        = "0.9"
 rand_distr  = "0.5"
@@ -69,3 +69,7 @@ lto      = "thin"
 [[bench]]
 name    = "sa_bench"
 harness = false
+
+[[example]]
+name = "rgpot_minimize"
+required-features = ["capi"]
