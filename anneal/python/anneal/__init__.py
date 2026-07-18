@@ -42,6 +42,9 @@ from anneal._core import (
     gle_langevin_preconditioned_objective as _core_gle_langevin_preconditioned_objective,
     global_optimize as _core_global_optimize,
     global_optimize_objective as _core_global_optimize_objective,
+    dmc_population_optimize as _core_dmc_population_optimize,
+    gpmd_optimize as _core_gpmd_optimize,
+    bfwt_optimize as _core_bfwt_optimize,
     run,
     run_hmc,
     run_qmc,
@@ -516,6 +519,100 @@ def gle_langevin_preconditioned_objective(
     return out
 
 
+def gpmd_optimize(
+    obj_fn,
+    low,
+    high,
+    budget: int,
+    seed: int = 0,
+    grad_fn=None,
+    x0=None,
+):
+    """Local Metropolis with T = ½ · (f − f_best) / d (D6 packaging).
+
+    Implementation helper / portfolio arm material — not a global SOTA
+    solver. See docs/derivations/gpmd_algorithm.org.
+    """
+    low_arr = np.asarray(low, dtype=np.float64)
+    high_arr = np.asarray(high, dtype=np.float64)
+    x0_arr = None if x0 is None else np.asarray(x0, dtype=np.float64)
+    out = _core_gpmd_optimize(
+        obj_fn,
+        low_arr,
+        high_arr,
+        int(budget),
+        int(seed),
+        grad_fn,
+        x0_arr,
+    )
+    return out
+
+
+def bfwt_optimize(
+    obj_fn,
+    low,
+    high,
+    budget: int,
+    seed: int = 0,
+    barrier_hat: float = 0.0,
+    grad_fn=None,
+    x0=None,
+):
+    """Local Metropolis with D11 budget-feasible window temperature.
+
+    Clamps design T into the D6∩D7 window. Standalone is not the SOTA
+    driver; competitive wins use ``global_optimize`` (portfolio). See
+    docs/derivations/bfwt_d11.md.
+    """
+    low_arr = np.asarray(low, dtype=np.float64)
+    high_arr = np.asarray(high, dtype=np.float64)
+    x0_arr = None if x0 is None else np.asarray(x0, dtype=np.float64)
+    out = _core_bfwt_optimize(
+        obj_fn,
+        low_arr,
+        high_arr,
+        int(budget),
+        int(seed),
+        float(barrier_hat),
+        grad_fn,
+        x0_arr,
+    )
+    return out
+
+
+def dmc_population_optimize(
+    obj_fn,
+    low,
+    high,
+    budget: int,
+    seed: int = 0,
+    grad_fn=None,
+    target_n: int = 16,
+    steps_per_control: int = 4,
+    x0=None,
+):
+    """Population-controlled diffusion search (DMC-inspired; classical objective).
+
+    Parameters
+    ----------
+    x0 :
+        Optional starting point for walker 0 (protocol anchor / incumbent).
+    """
+    out = _core_dmc_population_optimize(
+        obj_fn,
+        np.asarray(low, dtype=np.float64),
+        np.asarray(high, dtype=np.float64),
+        int(budget),
+        int(seed),
+        grad_fn,
+        int(target_n),
+        int(steps_per_control),
+        None if x0 is None else np.asarray(x0, dtype=np.float64),
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    return out
+
+
 def global_optimize(
     obj_fn,
     low,
@@ -626,6 +723,9 @@ __all__ = [
     "gle_langevin_objective",
     "gle_langevin_preconditioned",
     "gle_langevin_preconditioned_objective",
+    "dmc_population_optimize",
+    "gpmd_optimize",
+    "bfwt_optimize",
     "global_optimize",
     "global_optimize_objective",
     "run",

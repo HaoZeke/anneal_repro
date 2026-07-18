@@ -4,9 +4,9 @@
 ; git-subrepo command. See https://github.com/ingydotnet/git-subrepo#readme
 ;
 [subrepo]
-	remote = https://github.com/HaoZeke/anneal
+	remote = git@github.com:HaoZeke/anneal
 	branch = main
-	commit = 1fb052a1545d530a982dcadcb6f1ebdcef3e5d1f
-	parent = 69f73dc6b4108c67fe7cb7262cb29965a5d6b88b
+	commit = 4fddb151766047782afbcb43073cfb2f72e0ac6a
+	parent = 
 	method = merge
 	cmdver = 0.4.9

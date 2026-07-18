@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import multiprocessing as mp
 import os
 import sys
 import warnings
@@ -27,6 +28,11 @@ from scipy.optimize import (
     differential_evolution,
     dual_annealing,
 )
+
+# BoTorch TuRBO and Nevergrad NGOpt have been observed to SIGSEGV inside
+# native backends on some CUTEst cells. Run those cells in a spawn child so
+# a crash becomes status=error:crash and the shard continues.
+_ISOLATED_METHODS = frozenset({"turbo", "ngopt"})
 
 from experiments.anneal_sota import (
     DEFAULT_HYBRID_K_POLISH,
@@ -48,30 +54,68 @@ class _Budget(Exception):
 
 
 class Counter:
-    def __init__(self, fn, budget):
+    """Budgeted objective for SOTA cells.
+
+    ``eval_batch`` is the multi-walker entry used by ``dmc_population_optimize``.
+    For true CUTEst scaling pass a ``ProcessWalkerPool`` (one problem clone per
+    worker process). Set ``ANNEAL_WALKER_WORKERS`` to the process count.
+    """
+
+    def __init__(self, fn, budget, *, walker_pool=None):
         self.fn = fn
         self.budget = budget
         self.n = 0
         self.objective_evals = 0
         self.grad_evals = 0
         self.best = float("inf")
+        self._walker_pool = walker_pool
 
-    def _consume(self):
-        if self.n >= self.budget:
+    def _consume(self, k: int = 1):
+        if self.n + k > self.budget:
             raise _Budget()
-        self.n += 1
+        self.n += k
 
     def __call__(self, x):
-        self._consume()
+        self._consume(1)
         self.objective_evals += 1
         v = float(self.fn(np.asarray(x, float).reshape(-1)))
         if math.isfinite(v) and v < self.best:
             self.best = v
         return v
 
+    def eval_batch(self, X):
+        """Evaluate a (n, dim) walker proposal matrix; returns length-n vector.
+
+        Called from Rust dmc_pop each generation. Charges ``n`` work units,
+        then evaluates all walker proposals (process pool when configured).
+        """
+        X = np.asarray(X, dtype=float)
+        if X.ndim == 1:
+            X = X.reshape(1, -1)
+        n = int(X.shape[0])
+        if n == 0:
+            return np.zeros(0, dtype=float)
+        self._consume(n)
+        self.objective_evals += n
+
+        if self._walker_pool is not None and n > 1:
+            vals = np.asarray(self._walker_pool.eval_matrix(X), dtype=float)
+        else:
+            vals = np.asarray(
+                [float(self.fn(np.asarray(X[i], float).reshape(-1))) for i in range(n)],
+                dtype=float,
+            )
+
+        best = self.best
+        for v in vals:
+            if math.isfinite(v) and v < best:
+                best = v
+        self.best = best
+        return vals
+
     def record_initial(self, value):
         """Charge and retain the protocol's common starting objective."""
-        self._consume()
+        self._consume(1)
         self.objective_evals += 1
         value = float(value)
         if math.isfinite(value) and value < self.best:
@@ -79,7 +123,7 @@ class Counter:
 
     def counted_grad(self, grad):
         def jac(x):
-            self._consume()
+            self._consume(1)
             self.grad_evals += 1
             return np.asarray(grad(np.asarray(x, float).reshape(-1)), float)
 
@@ -216,6 +260,104 @@ def portfolio(counter, low, high, dim, grad, rng, anchor=None, policy="auto"):
 def portfolio_legacy(counter, low, high, dim, grad, rng, anchor=None):
     """Pre-regime portfolio (flat order, Beta(1,1)) for same-protocol A/B."""
     return portfolio(counter, low, high, dim, grad, rng, anchor=anchor, policy="legacy")
+
+
+def dmc_pop(counter, low, high, dim, grad, rng, anchor=None):
+    """Population-controlled diffusion arm under the shared work-unit budget."""
+    del dim
+    import anneal
+
+    remaining = counter.budget - counter.n
+    if remaining <= 0:
+        return counter.best
+    jac = counter.counted_grad(grad) if grad is not None else None
+    try:
+        # Walker count ~sqrt(budget), floors for DE/crossover proposals.
+        tn = max(8, min(40, int(remaining**0.5 * 0.9), remaining // 4))
+        out = anneal.dmc_population_optimize(
+            counter,
+            low,
+            high,
+            budget=remaining,
+            seed=int(rng.integers(1 << 31)),
+            grad_fn=jac,
+            target_n=tn,
+            steps_per_control=3,
+            x0=anchor,
+        )
+        best = float(out.get("best_val", float("inf")))
+        pos = np.asarray(out.get("best_pos", []), dtype=float).reshape(-1)
+        if pos.size == low.size:
+            if np.any(pos < low - 1e-8) or np.any(pos > high + 1e-8):
+                best = float("inf")
+        if math.isfinite(best) and best < counter.best:
+            counter.best = best
+    except _Budget:
+        pass
+    return counter.best
+
+
+def gpmd(counter, low, high, dim, grad, rng, anchor=None):
+    """Gap-Proportional Metropolis Descent (derived: T = ½ gap / d)."""
+    del dim
+    import anneal
+
+    remaining = counter.budget - counter.n
+    if remaining <= 0:
+        return counter.best
+    jac = counter.counted_grad(grad) if grad is not None else None
+    try:
+        out = anneal.gpmd_optimize(
+            counter,
+            low,
+            high,
+            budget=remaining,
+            seed=int(rng.integers(1 << 31)),
+            grad_fn=jac,
+            x0=anchor,
+        )
+        best = float(out.get("best_val", float("inf")))
+        pos = np.asarray(out.get("best_pos", []), dtype=float).reshape(-1)
+        if pos.size == low.size:
+            if np.any(pos < low - 1e-8) or np.any(pos > high + 1e-8):
+                best = float("inf")
+        if math.isfinite(best) and best < counter.best:
+            counter.best = best
+    except _Budget:
+        pass
+    return counter.best
+
+
+def bfwt(counter, low, high, dim, grad, rng, anchor=None, barrier_hat=0.0):
+    """Budget-Feasible Window Temperature (D11). Standalone — not the SOTA driver."""
+    del dim
+    import anneal
+
+    remaining = counter.budget - counter.n
+    if remaining <= 0:
+        return counter.best
+    jac = counter.counted_grad(grad) if grad is not None else None
+    try:
+        out = anneal.bfwt_optimize(
+            counter,
+            low,
+            high,
+            budget=remaining,
+            seed=int(rng.integers(1 << 31)),
+            barrier_hat=float(barrier_hat),
+            grad_fn=jac,
+            x0=anchor,
+        )
+        best = float(out.get("best_val", float("inf")))
+        pos = np.asarray(out.get("best_pos", []), dtype=float).reshape(-1)
+        if pos.size == low.size:
+            if np.any(pos < low - 1e-8) or np.any(pos > high + 1e-8):
+                best = float("inf")
+        if math.isfinite(best) and best < counter.best:
+            counter.best = best
+    except _Budget:
+        pass
+    return counter.best
 
 
 def sci_dual_annealing(counter, low, high, dim, grad, rng, anchor=None):
@@ -579,6 +721,9 @@ def cma_es_ipop(counter, low, high, dim, grad, rng, anchor=None):
 METHODS = {
     "portfolio": portfolio,
     "portfolio_legacy": portfolio_legacy,
+    "dmc_pop": dmc_pop,
+    "gpmd": gpmd,
+    "bfwt": bfwt,
     "hybrid_de": hybrid_de,
     "basinhopping": sci_basinhopping,
     "dual_annealing": sci_dual_annealing,
@@ -656,6 +801,115 @@ def run_method_cell(
         "grad_evals": counter.grad_evals,
         "status": status,
     }
+
+
+def _crash_row(problem, dim, method_name, seed, initial, status="error:crash"):
+    return {
+        "problem": problem,
+        "dim": dim,
+        "method": method_name,
+        "seed": seed,
+        "initial": initial,
+        "best": float("inf"),
+        "evals": 0,
+        "objective_evals": 0,
+        "grad_evals": 0,
+        "status": status,
+    }
+
+
+def _isolated_cell_worker(conn, payload):
+    """Child entry: reload CUTEst problem and run one method cell."""
+    try:
+        config = default_cutest_config(
+            payload["bench_root"], cache_dir=payload["pycutest_cache"]
+        )
+        prob = load(payload["problem"], sif_params=None, config=config)
+        low = np.asarray(payload["low"], dtype=float)
+        high = np.asarray(payload["high"], dtype=float)
+        anchor = np.asarray(payload["anchor"], dtype=float)
+        counter = Counter(prob.fn, payload["budget"])
+        method = METHODS[payload["method_name"]]
+        row = run_method_cell(
+            method_name=payload["method_name"],
+            method=method,
+            problem=payload["problem"],
+            dim=payload["dim"],
+            seed=payload["seed"],
+            initial=payload["initial"],
+            counter=counter,
+            low=low,
+            high=high,
+            grad=prob.grad,
+            anchor=anchor,
+        )
+        conn.send(row)
+    except Exception as exc:  # noqa: BLE001
+        conn.send(
+            _crash_row(
+                payload["problem"],
+                payload["dim"],
+                payload["method_name"],
+                payload["seed"],
+                payload["initial"],
+                status=f"error:{type(exc).__name__}",
+            )
+        )
+    finally:
+        conn.close()
+
+
+def run_method_cell_isolated(
+    *,
+    method_name,
+    problem,
+    dim,
+    seed,
+    initial,
+    budget,
+    low,
+    high,
+    anchor,
+    bench_root,
+    pycutest_cache,
+):
+    """Run turbo/ngopt in a spawn child so native SIGSEGV does not kill the shard."""
+    payload = {
+        "method_name": method_name,
+        "problem": problem,
+        "dim": dim,
+        "seed": seed,
+        "initial": initial,
+        "budget": budget,
+        "low": np.asarray(low, dtype=float),
+        "high": np.asarray(high, dtype=float),
+        "anchor": np.asarray(anchor, dtype=float),
+        "bench_root": bench_root,
+        "pycutest_cache": pycutest_cache,
+    }
+    ctx = mp.get_context("spawn")
+    parent_conn, child_conn = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_isolated_cell_worker, args=(child_conn, payload))
+    proc.start()
+    child_conn.close()
+    proc.join()
+    if proc.exitcode != 0:
+        status = f"error:crash_exit_{proc.exitcode}"
+        if parent_conn.poll():
+            try:
+                parent_conn.recv()
+            except Exception:  # noqa: BLE001
+                pass
+        parent_conn.close()
+        return _crash_row(problem, dim, method_name, seed, initial, status=status)
+    if not parent_conn.poll(timeout=1.0):
+        parent_conn.close()
+        return _crash_row(
+            problem, dim, method_name, seed, initial, status="error:no_result"
+        )
+    row = parent_conn.recv()
+    parent_conn.close()
+    return row
 
 
 def _shard_targets(targets, shard_index: int, shard_count: int):
@@ -738,6 +992,13 @@ def main():
         default=None,
         help="Committed CSV with problem, kind, and dimension columns.",
     )
+    p.add_argument(
+        "--strict-exit",
+        action="store_true",
+        help="Exit non-zero if any cell status is not ok/budget_exhausted. "
+        "Default is to exit 0 after writing the status-bearing matrix so "
+        "campaign harnesses keep failed cells as non-wins.",
+    )
     args = p.parse_args()
     if args.problem_manifest and args.problems_file:
         p.error("use only one of --problem-manifest and --problems-file")
@@ -817,25 +1078,67 @@ def main():
             initial = float(prob.fn(anchor))
             if not math.isfinite(initial):
                 raise ValueError(f"non-finite starting objective for {t.name}")
-            for s in range(args.seeds):
-                for name, fnc in methods.items():
-                    c = Counter(prob.fn, args.budget)
-                    row = run_method_cell(
-                        method_name=name,
-                        method=fnc,
-                        problem=t.name,
-                        dim=dim,
-                        seed=s,
-                        initial=initial,
-                        counter=c,
-                        low=low,
-                        high=high,
-                        grad=prob.grad,
-                        anchor=anchor,
-                    )
-                    rows.append(row)
-                    _write_sota_row(w, f, row)
-            print(f"  {t.name} (dim {dim}) done", flush=True)
+            # Process-pool walker clones for dmc_pop (true multi-walker scaling).
+            from experiments.benchmarks.walker_pool import (
+                ProcessWalkerPool,
+                default_worker_count,
+            )
+
+            n_workers = default_worker_count()
+            walker_pool = None
+            if n_workers > 1 and "dmc_pop" in methods:
+                walker_pool = ProcessWalkerPool.create(
+                    t.name,
+                    n_workers=n_workers,
+                    config=config,
+                    sif_params=None,
+                )
+            try:
+                for s in range(args.seeds):
+                    for name, fnc in methods.items():
+                        if name in _ISOLATED_METHODS:
+                            row = run_method_cell_isolated(
+                                method_name=name,
+                                problem=t.name,
+                                dim=dim,
+                                seed=s,
+                                initial=initial,
+                                budget=args.budget,
+                                low=low,
+                                high=high,
+                                anchor=anchor,
+                                bench_root=args.bench_root,
+                                pycutest_cache=args.pycutest_cache,
+                            )
+                        else:
+                            c = Counter(
+                                prob.fn,
+                                args.budget,
+                                walker_pool=walker_pool if name == "dmc_pop" else None,
+                            )
+                            row = run_method_cell(
+                                method_name=name,
+                                method=fnc,
+                                problem=t.name,
+                                dim=dim,
+                                seed=s,
+                                initial=initial,
+                                counter=c,
+                                low=low,
+                                high=high,
+                                grad=prob.grad,
+                                anchor=anchor,
+                            )
+                        rows.append(row)
+                        _write_sota_row(w, f, row)
+            finally:
+                if walker_pool is not None:
+                    walker_pool.shutdown()
+            print(
+                f"  {t.name} (dim {dim}) done"
+                + (f" [walker_workers={n_workers}]" if n_workers > 1 else ""),
+                flush=True,
+            )
 
     # win-rate summary: per (problem, seed), which method reached the lowest best
     wins = {m: 0 for m in methods}
@@ -857,6 +1160,15 @@ def main():
     if exit_code:
         failures = sum(row["status"] not in {"ok", "budget_exhausted"} for row in rows)
         print(f"Campaign contains {failures} unsuccessful cells", file=sys.stderr)
+        if not args.strict_exit:
+            # Protocol: unsuccessful cells are ranked as non-wins, not harness
+            # aborts. Snakemake deletes outputs on non-zero exit, which would
+            # discard a complete status-bearing shard.
+            print(
+                "Non-strict exit: keeping status-bearing CSV (pass --strict-exit to fail)",
+                file=sys.stderr,
+            )
+            return 0
     return exit_code
 
 

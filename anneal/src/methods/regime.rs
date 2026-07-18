@@ -22,6 +22,8 @@ pub struct ProblemFeatures {
     pub noise_sigma: Option<f64>,
     /// Box aspect ratio (max/min side length).
     pub aspect_ratio: f64,
+    /// Mean finite side length of the design box (Schwefel-class signal).
+    pub mean_width: f64,
     /// Shared work-unit budget.
     pub budget: usize,
 }
@@ -50,10 +52,18 @@ impl ProblemFeatures {
             has_grad,
             noise_sigma,
             aspect_ratio: geom.aspect_ratio,
+            mean_width: geom.mean_width,
             budget,
         }
     }
 }
+
+/// Half-width threshold: boxes this wide are treated as global multimodal
+/// (Schwefel [-500,500], Rastrigin-scale multi-basin domains). Below this,
+/// LowDimSmooth / Default polish routing stays appropriate.
+// Styblinski/Rastrigin (~10) and Schwefel (1000) are MultimodalGlobal.
+// Unit-test ShiftQuadratic uses width 4 to stay LowDimSmooth.
+const MULTIMODAL_MEAN_WIDTH: f64 = 9.0;
 
 /// Named optimization regimes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,6 +76,9 @@ pub enum OptimizationRegime {
     StochasticNoise,
     /// No gradient; multimodal / elongated box: DE / GSA / surrogate.
     MultimodalNoGrad,
+    /// Large design box (Schwefel-class): global GSA/DE first even with grads.
+    /// dual_annealing wins the synthetic protocol when LowDimSmooth starves GSA.
+    MultimodalGlobal,
     /// Safe fallback when no specialized regime matches.
     Default,
 }
@@ -95,6 +108,11 @@ pub fn select_regime(f: &ProblemFeatures) -> OptimizationRegime {
     if f.noise_sigma.is_some_and(|s| s.is_finite() && s > 0.0) {
         return OptimizationRegime::StochasticNoise;
     }
+    // Wide boxes: dual_annealing/GSA class — do not route to LowDimSmooth
+    // polish-first even when dim ≤ 5 and gradients exist (Schwefel).
+    if f.mean_width.is_finite() && f.mean_width > MULTIMODAL_MEAN_WIDTH && f.dim >= 2 {
+        return OptimizationRegime::MultimodalGlobal;
+    }
     if f.has_grad && f.dim > 0 && f.dim <= 5 {
         return OptimizationRegime::LowDimSmooth;
     }
@@ -117,6 +135,7 @@ pub fn preferred_arm_tail(regime: OptimizationRegime) -> &'static [&'static str]
             "shift",
             "am_sa",
             "hop",
+            "dmc_pop",
             "metad",
             "tps",
             "gle",
@@ -132,6 +151,7 @@ pub fn preferred_arm_tail(regime: OptimizationRegime) -> &'static [&'static str]
             "am_sa",
             "gle",
             "hop",
+            "dmc_pop",
             "reduced",
             "shift",
             "metad",
@@ -146,6 +166,7 @@ pub fn preferred_arm_tail(regime: OptimizationRegime) -> &'static [&'static str]
         ],
         OptimizationRegime::StochasticNoise => &[
             "explore", // note: still de-duplicated when building full list
+            "dmc_pop",
             "gsa",
             "de",
             "surrogate",
@@ -160,6 +181,7 @@ pub fn preferred_arm_tail(regime: OptimizationRegime) -> &'static [&'static str]
             "reduced",
         ],
         OptimizationRegime::MultimodalNoGrad => &[
+            "dmc_pop",
             "de",
             "gsa",
             "am_sa",
@@ -170,10 +192,29 @@ pub fn preferred_arm_tail(regime: OptimizationRegime) -> &'static [&'static str]
             "tr_poll",
             "pt",
         ],
+        // Match dual_annealing's strength: heavy-tailed visit + population
+        // search before local polish (synthetic SOTA protocol losses).
+        OptimizationRegime::MultimodalGlobal => &[
+            "gsa",
+            "de",
+            "dmc_pop",
+            "hop",
+            "metad",
+            "tps",
+            "am_sa",
+            "variant",
+            "pt",
+            "surrogate",
+            "tr_poll",
+            "shift",
+            "gle",
+            "hmc",
+        ],
         OptimizationRegime::Default => &[
             "shift",
             "hop",
             "am_sa",
+            "dmc_pop",
             "metad",
             "tps",
             "gle",
@@ -218,6 +259,8 @@ pub fn regime_exploit_prob(regime: OptimizationRegime) -> f64 {
         OptimizationRegime::LowDimSmooth => 0.35,
         OptimizationRegime::HighDimIllConditioned => 0.40,
         OptimizationRegime::MultimodalNoGrad => 0.50,
+        // Dual-class boxes: strong GSA/DE exploit (synthetic protocol).
+        OptimizationRegime::MultimodalGlobal => 0.55,
         OptimizationRegime::StochasticNoise => 0.35,
         OptimizationRegime::Default => 0.20,
     }
@@ -229,12 +272,18 @@ pub fn regime_exploit_width(regime: OptimizationRegime) -> usize {
     match regime {
         OptimizationRegime::HighDimIllConditioned => 3,
         OptimizationRegime::LowDimSmooth => 3,
+        OptimizationRegime::MultimodalGlobal => 3,
         _ => 2,
     }
 }
 
 /// Slice-size multiplier for preferred arms (1.0 = baseline).
 pub fn arm_slice_multiplier(regime: OptimizationRegime, arm: &str) -> f64 {
+    // Dual-class multimodal: GSA is the dual_annealing analogue — give it
+    // the bulk of each budget slice so high-d Schwefel can anneal.
+    if matches!(regime, OptimizationRegime::MultimodalGlobal) && arm == "gsa" {
+        return 3.5;
+    }
     let preferred = preferred_arm_tail(regime);
     if let Some(rank) = preferred.iter().position(|&a| a == arm)
         && rank < 3
@@ -307,20 +356,28 @@ pub fn order_arms(available: &[&str], regime: OptimizationRegime, k_active: usiz
 mod tests {
     use super::*;
 
-    fn feats(dim: usize, has_grad: bool, noise: Option<f64>, aspect: f64) -> ProblemFeatures {
+    fn feats(
+        dim: usize,
+        has_grad: bool,
+        noise: Option<f64>,
+        aspect: f64,
+        mean_width: f64,
+    ) -> ProblemFeatures {
         ProblemFeatures {
             dim,
             has_grad,
             noise_sigma: noise,
             aspect_ratio: aspect,
+            mean_width,
             budget: 8000,
         }
     }
 
     #[test]
     fn low_dim_smooth_with_grad() {
+        // Tight box keeps LowDimSmooth (not MultimodalGlobal).
         assert_eq!(
-            select_regime(&feats(3, true, None, 1.0)),
+            select_regime(&feats(3, true, None, 1.0, 4.0)),
             OptimizationRegime::LowDimSmooth
         );
     }
@@ -328,7 +385,7 @@ mod tests {
     #[test]
     fn high_dim_grad() {
         assert_eq!(
-            select_regime(&feats(50, true, None, 1.0)),
+            select_regime(&feats(50, true, None, 1.0, 4.0)),
             OptimizationRegime::HighDimIllConditioned
         );
     }
@@ -336,7 +393,7 @@ mod tests {
     #[test]
     fn noise_dominates() {
         assert_eq!(
-            select_regime(&feats(3, true, Some(0.1), 1.0)),
+            select_regime(&feats(3, true, Some(0.1), 1.0, 4.0)),
             OptimizationRegime::StochasticNoise
         );
     }
@@ -344,9 +401,20 @@ mod tests {
     #[test]
     fn multimodal_no_grad() {
         assert_eq!(
-            select_regime(&feats(10, false, None, 1.0)),
+            select_regime(&feats(10, false, None, 1.0, 4.0)),
             OptimizationRegime::MultimodalNoGrad
         );
+    }
+
+    #[test]
+    fn wide_box_is_multimodal_global_even_with_grad() {
+        // Schwefel-class: width 1000 >> MULTIMODAL_MEAN_WIDTH.
+        assert_eq!(
+            select_regime(&feats(5, true, None, 1.0, 1000.0)),
+            OptimizationRegime::MultimodalGlobal
+        );
+        let tail = preferred_arm_tail(OptimizationRegime::MultimodalGlobal);
+        assert_eq!(tail[0], "gsa");
     }
 
     #[test]

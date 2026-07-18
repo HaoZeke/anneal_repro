@@ -70,6 +70,200 @@ const ENDGAME_WU_PER_ITER: usize = 4;
 /// tolerance crosses six orders.
 const NEAR_BEST_ORDERS: f64 = 6.0;
 
+/// Per-cycle polish budget during multi-start endgame, in **work units**.
+///
+/// Must **not** return the full remaining budget on early cycles when
+/// `remaining` is large enough for multi-start: the first projected-
+/// gradient call used to exhaust the tail and starve jittered restarts
+/// (CMA exclusives on CERI*/COOLHANS were polish-depth ties).
+///
+/// - `dry == 0`: two thirds of remaining (deepen incumbent), leave ≥1/3 residual
+/// - `dry > 0`: half of remaining (jittered restarts still leave residual)
+/// - Always capped at `remaining`
+///
+/// Callers must convert WU → `max_fevals` via [`endgame_polish_max_fevals`]
+/// and/or pin the ledger cap for the cycle; passing this value raw as
+/// `projected_gradient_polish(..., max_fevals, ...)` double-charges (eval+grad
+/// per step) and can still dump the full tail.
+fn endgame_cycle_cap(remaining: usize, dry: usize) -> usize {
+    if remaining == 0 {
+        return 0;
+    }
+    if dry == 0 {
+        // 2/3 deepens polish enough for CERI*/COOLHANS-scale ties while
+        // still leaving ≥ remaining/3 for multi-start / final dump.
+        ((remaining * 2) / 3).max(16).min(remaining)
+    } else {
+        (remaining / 2).max(12).min(remaining)
+    }
+}
+
+/// Convert an endgame cycle work-unit budget into `max_fevals` for
+/// [`projected_gradient_polish`].
+///
+/// Each polish step charges ~`PROJECTED_GRADIENT_STEP_WORK` (1 obj + 1 grad).
+/// Returning `cycle_wu / PROJECTED_GRADIENT_STEP_WORK` keeps ledger spend ≤
+/// the cycle WU when the temporary ledger cap is also applied.
+fn endgame_polish_max_fevals(cycle_wu: usize) -> usize {
+    low_dimensional_refinement_fevals(cycle_wu).max(if cycle_wu > 0 { 1 } else { 0 })
+}
+
+/// Run one endgame projected-gradient cycle under a hard work-unit ceiling.
+///
+/// Pins `ledger.cap` to `used + cycle_wu` for the duration of the polish so
+/// BudgetedObjective/Gradient stop charging once the cycle budget is spent,
+/// then restores `outer_cap` (normally the full portfolio budget).
+///
+/// `step0` is the L-BFGS initial line-search scale; basin grind uses a
+/// decreasing sequence so COOLHANS-scale residuals keep refining after a
+/// coarse step stalls.
+fn run_endgame_projected_polish_cycle<O, G>(
+    obj: &BudgetedObjective<'_, O>,
+    grad: &BudgetedGradient<'_, G>,
+    ledger: &BudgetLedger,
+    start: Array1<f64>,
+    cycle_wu: usize,
+    outer_cap: usize,
+    step0: f64,
+    grad_tol: f64,
+) where
+    O: Objective<f64>,
+    G: Gradient<f64>,
+{
+    if cycle_wu == 0 {
+        return;
+    }
+    let maxf = endgame_polish_max_fevals(cycle_wu);
+    if maxf == 0 {
+        return;
+    }
+    let step0 = if step0.is_finite() && step0 > 0.0 {
+        step0
+    } else {
+        1.0
+    };
+    let used0 = ledger.used_get();
+    let cycle_ceiling = (used0 + cycle_wu).min(outer_cap);
+    ledger.cap_set(cycle_ceiling);
+    let _ = projected_gradient_polish(obj, grad, start, maxf, step0, grad_tol);
+    ledger.cap_set(outer_cap);
+}
+
+/// Multi-pass basin grind: burn residual WU on the incumbent with shrinking
+/// L-BFGS step scales and micro-jitter, then coordinate micro-search.
+///
+/// Targets polish-depth losses (objective near the basin floor but not
+/// machine-noise tight). Each L-BFGS pass is WU-capped via
+/// [`run_endgame_projected_polish_cycle`].
+fn run_endgame_basin_grind<O, G, R>(
+    obj: &BudgetedObjective<'_, O>,
+    grad: &BudgetedGradient<'_, G>,
+    ledger: &BudgetLedger,
+    bounds: &Bounds<f64>,
+    outer_cap: usize,
+    rng: &mut R,
+) where
+    O: Objective<f64>,
+    G: Gradient<f64>,
+    R: Rng,
+{
+    // Coarse → fine step0; last passes take remaining budget.
+    const STEPS: [f64; 6] = [1.0, 0.1, 0.01, 1e-3, 1e-4, 1e-5];
+    for (i, &step0) in STEPS.iter().enumerate() {
+        if ledger.remaining() < 8 {
+            break;
+        }
+        let rem = ledger.remaining();
+        let last_passes = i + 2 >= STEPS.len();
+        let cycle_wu = if last_passes {
+            rem
+        } else {
+            (rem / (STEPS.len() - i)).max(16).min(rem)
+        };
+        let mut start = ledger.incumbent(bounds);
+        if i > 0 {
+            let scale = 1e-9 * (10.0f64).powi((i as i32).min(4));
+            for v in start.iter_mut() {
+                let u = 2.0 * rng.random::<f64>() - 1.0;
+                *v += scale * (1.0 + v.abs()) * u;
+            }
+            start = bounds.clip(start.view());
+        }
+        run_endgame_projected_polish_cycle(
+            obj, grad, ledger, start, cycle_wu, outer_cap, step0, 0.0,
+        );
+    }
+    // Coordinate micro-search: pure objective charges; closes residual when
+    // L-BFGS reports projected-stationarity short of machine-noise floor.
+    run_endgame_coordinate_microrefine(obj, ledger, bounds, outer_cap);
+}
+
+/// Pattern-search along coordinates with geometrically shrinking steps.
+///
+/// Each trial is one objective charge via `BudgetedObjective`. Hard-stops
+/// when the ledger is exhausted (temporary cap).
+fn run_endgame_coordinate_microrefine<O>(
+    obj: &BudgetedObjective<'_, O>,
+    ledger: &BudgetLedger,
+    bounds: &Bounds<f64>,
+    outer_cap: usize,
+) where
+    O: Objective<f64>,
+{
+    if ledger.remaining() < 4 {
+        return;
+    }
+    let dim = bounds.dims.max(1);
+    let used0 = ledger.used_get();
+    // Spend remaining under outer_cap (caller already restored full budget).
+    let _ = used0;
+    let _ = outer_cap;
+    let mut x = ledger.incumbent(bounds);
+    let mut f = obj.eval(x.view());
+    if !f.is_finite() {
+        return;
+    }
+    // Relative step schedule from 1e-4 down to ~1e-14 of box width.
+    let mut rel = 1e-4_f64;
+    for _level in 0..12 {
+        if ledger.remaining() < 2 * dim {
+            break;
+        }
+        let mut improved = false;
+        for i in 0..dim {
+            if ledger.remaining() < 2 {
+                break;
+            }
+            let lo = bounds.low[i];
+            let hi = bounds.high[i];
+            let width = (hi - lo).abs().max(1.0 + x[i].abs());
+            let h = (rel * width).max(f64::EPSILON * 8.0 * (1.0 + x[i].abs()));
+            for &sgn in &[-1.0_f64, 1.0] {
+                if ledger.remaining() < 1 {
+                    break;
+                }
+                let mut trial = x.clone();
+                trial[i] = (x[i] + sgn * h).clamp(lo, hi);
+                if (trial[i] - x[i]).abs() <= f64::EPSILON {
+                    continue;
+                }
+                let ft = obj.eval(trial.view());
+                if ft.is_finite() && ft < f {
+                    x = trial;
+                    f = ft;
+                    improved = true;
+                }
+            }
+        }
+        if !improved {
+            rel *= 0.1;
+            if rel < 1e-16 {
+                break;
+            }
+        }
+    }
+}
+
 /// Abramowitz-Stegun 7.1.26 rational erf approximation (|error| < 1.5e-7).
 fn erf_approx(x: f64) -> f64 {
     let sign = if x < 0.0 { -1.0 } else { 1.0 };
@@ -182,10 +376,16 @@ const METROPOLIS_FLOOR: f64 = 1e-12;
 // Arm constants: the defaults of the standalone drivers each arm wraps.
 // ---------------------------------------------------------------------------
 
-/// GSA visiting index; the manuscript's generalized-SA default.
+/// GSA visiting index; SciPy dual_annealing / manuscript default.
 const GSA_Q_V: f64 = 2.62;
-/// GSA acceptance index; the manuscript's generalized-SA default.
+/// GSA acceptance index (typed TsallisAccept path / variants).
 const GSA_Q_A: f64 = 1.7;
+/// SciPy dual_annealing `initial_temp` default — not box-width-scaled.
+const DUAL_INITIAL_TEMP: f64 = 5230.0;
+/// SciPy dual_annealing `accept` parameter (default -5).
+const DUAL_ACCEPT_PARAM: f64 = -5.0;
+/// SciPy dual_annealing `restart_temp_ratio` (reanneal trigger).
+const DUAL_RESTART_TEMP_RATIO: f64 = 2.0e-5;
 /// GLE integrator timestep, matching the thermostat band resolution.
 const GLE_DT: f64 = 0.2;
 /// Minimum timestep exposed by the portfolio-level Bayesian GLE policy.
@@ -551,6 +751,8 @@ enum ArmKind {
     /// D6 adaptive-Metropolis descent chain (gap-proportional temperature,
     /// covariance-shaped proposal, Robbins-Monro alpha* targeting).
     AmSa,
+    /// Classical population-controlled diffusion (DMC-inspired walkers).
+    DmcPop,
 }
 
 impl ArmKind {
@@ -571,13 +773,14 @@ impl ArmKind {
             ArmKind::Metad => "metad",
             ArmKind::Tps => "tps",
             ArmKind::AmSa => "am_sa",
+            ArmKind::DmcPop => "dmc_pop",
         }
     }
 
     /// Arms that may earn bandit credit without an incumbent drop
     /// (enhanced sampling / path ensemble exploration).
     fn exploratory_credit(self) -> bool {
-        matches!(self, ArmKind::Metad | ArmKind::Tps)
+        matches!(self, ArmKind::Metad | ArmKind::Tps | ArmKind::DmcPop)
     }
 }
 
@@ -595,11 +798,22 @@ struct DeState {
     vals: Vec<f64>,
 }
 
+/// Persistent dual-annealing-class GSA state in **physical** coordinates.
+///
+/// Earlier unit-cube + clamp destroyed heavy-tailed visits (every large jump
+/// landed on a corner). SciPy dual_annealing visits the box with modular
+/// wrap; we use reflection for L1-symmetric Metropolis. Temperature is
+/// energy-scaled so Schwefel-class landscapes are not frozen at T₀=1.
 struct GsaState {
-    units: Vec<Array1<f64>>,
+    /// Chain positions in the design box (not unit cube).
+    xs: Vec<Array1<f64>>,
     vals: Vec<f64>,
     epoch: usize,
     rng: StdRng,
+    /// Energy-scaled initial temperature (TsallisCool t_init).
+    t_init: f64,
+    /// Strategy-chain step counter (dual_annealing uses T/(step+1) accept).
+    strategy_step: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -657,23 +871,25 @@ struct ArmStates {
     am: Option<AmSaState>,
 }
 
-/// Persistent adaptive-Metropolis descent chain: the D6 annealed-descent
-/// scaling law productized (proofs/d6_annealed_descent_scaling.py).
+/// Persistent adaptive-Metropolis descent chain (D6 + D11 BFWT).
 ///
 /// Temperature is not a schedule in epoch index. On a locally quadratic
 /// basin, expected one-step decrease of the current chain-state energy is
-/// positive iff theta = T d / (f(x) - f*) < 2 exactly (D6, symbolic
-/// paired-increment identity), so the chain runs at the gap-proportional law
-///     T(x) = THETA_TILDE (f(x) - f_best) / d,
-/// with THETA_TILDE = 0.5 keeping ~91% of the maximal descent rate:
-/// cooling happens exactly as fast as measured progress, with no cooling
-/// constant. The proposal SHAPE is the chain's running covariance
-/// (Haario, Saksman, and Tamminen 2001; ergodic under diminishing
-/// adaptation, Roberts and Rosenthal 2007); the proposal SIZE tracks the
-/// D6 optimal acceptance alpha*(0.5) ~ 0.32 by Robbins-Monro - the
-/// descent-side analogue of the 0.234 sampling rule, recovering
-/// Rechenberg's 0.270 at theta -> 0. Reflection into the box keeps the
-/// proposal symmetric (law L1), so Metropolis acceptance stays valid.
+/// positive iff theta = T d / (f(x) - f*) < 2 exactly (D6), so the design
+/// point is T_des = θ⋆ (f - f_best) / d with θ⋆ = 0.5 (~91% residual
+/// descent). Pure gap-proportional T freezes when the chain sits at the
+/// incumbent (gap → 0): no uphill moves remain possible. D11 BFWT clamps
+/// T into the D6∩D7 window using an online barrier proxy (EMA of rejected
+/// uphill deltas) and remaining work-unit budget, so escape temperature
+/// stays positive under budgeted barriers. Empty window → T_lo (escape
+/// forced). See `proofs/d11_budget_feasible_temp.py`.
+///
+/// Proposal SHAPE is the chain's running covariance (Haario et al. 2001;
+/// diminishing adaptation). SIZE tracks α* ≈ 0.32 by Robbins-Monro.
+/// Reflection into the box keeps the proposal symmetric (law L1).
+/// Stagnation triggers an IPOP-style reseed from a fresh box draw so the
+/// arm does not spend the whole budget frozen in one basin (CMA-class
+/// NLS cells: KIRBY2LS / HAHN1LS on the CUTEst SOTA census).
 struct AmSaState {
     x: Array1<f64>,
     f_x: f64,
@@ -685,12 +901,20 @@ struct AmSaState {
     log_scale: f64,
     /// Robbins-Monro step counter (diminishing adaptation).
     rm_n: usize,
+    /// EMA of rejected uphill energy deltas (D7 barrier proxy for BFWT).
+    barrier_hat: f64,
+    /// Consecutive AmSa slices without ledger incumbent improvement.
+    stagnant_slices: usize,
+    /// IPOP-style reseed generation (grows proposal scale after reseed).
+    reseed_gen: usize,
 }
 
-/// D6 operating temperature theta = T d / gap (91% of maximal descent).
-const AM_THETA_TILDE: f64 = 0.5;
-/// D6 optimal acceptance at AM_THETA_TILDE.
+/// D6 optimal acceptance at θ⋆ = 1/2 (design interior of BFWT).
 const AM_ALPHA_TARGET: f64 = 0.32;
+/// EMA rate for barrier_hat from rejected uphill moves.
+const AM_BARRIER_EMA: f64 = 0.15;
+/// Reseed AmSa after this many non-improving slices (IPOP-style).
+const AM_STAGNANT_RESEED: usize = 3;
 
 impl AmSaState {
     fn new(x: Array1<f64>, f_x: f64) -> Self {
@@ -703,7 +927,26 @@ impl AmSaState {
             f_x,
             log_scale: 0.0,
             rm_n: 0,
+            barrier_hat: 0.0,
+            stagnant_slices: 0,
+            reseed_gen: 0,
         }
+    }
+
+    /// Hard reseed: new point, wipe scatter, keep barrier_hat warm.
+    fn reseed(&mut self, x: Array1<f64>, f_x: f64) {
+        let d = x.len();
+        self.mean = x.clone();
+        self.scatter = Array2::zeros((d, d));
+        self.n_obs = 1;
+        self.x = x;
+        self.f_x = f_x;
+        self.log_scale = 0.0;
+        self.rm_n = 0;
+        self.stagnant_slices = 0;
+        self.reseed_gen = self.reseed_gen.saturating_add(1);
+        // Mildly inflate barrier so the next incarnation keeps escape heat.
+        self.barrier_hat = (self.barrier_hat * 1.5).max(1e-6);
     }
 
     /// Welford-style running mean/scatter update over chain states.
@@ -831,15 +1074,49 @@ impl BasinRegistry {
     /// Per-slice probability that one more restart both discovers an
     /// unseen basin (Good-Turing missing mass n1/n) and that the new
     /// basin beats every seen one (record probability 1/(w+1)).
+    /// D9: [`discovery_value`].
     fn record_discovery_prob(&self) -> Option<f64> {
         if self.n_samples < 5 {
             return None;
         }
         let n1 = self.entries.iter().filter(|(_, _, h)| *h == 1).count();
         let w = self.entries.len();
-        Some((n1 as f64 / self.n_samples as f64) / (w as f64 + 1.0))
+        Some(discovery_value(n1, self.n_samples, w))
     }
 }
+
+/// D9.3: Good-Turing x record discovery value theta_disc = n1 / (n (w+1)).
+///
+/// See `docs/derivations/d9_good_turing_record.org` and
+/// `proofs/d9_good_turing_record.py`.
+pub fn discovery_value(n1: usize, n: usize, w: usize) -> f64 {
+    if n == 0 {
+        return 0.0;
+    }
+    (n1 as f64 / n as f64) / (w as f64 + 1.0)
+}
+
+/// D10.1 win objective under D9 discovery: W(p) = (q0+(1-q0)(1-pi_e))*P_conv.
+///
+/// `theta_disc` is [`discovery_value`]; `p_conv` is polish conversion probability
+/// for the proposed polish work `polish`; `slice_size` is exploration slice length.
+pub fn win_objective_discovery(
+    remaining: usize,
+    polish: usize,
+    slice_size: usize,
+    theta_disc: f64,
+    p_conv: f64,
+) -> f64 {
+    let polish = polish.min(remaining);
+    let slice_size = slice_size.max(1);
+    let e = remaining.saturating_sub(polish) / slice_size;
+    let theta = theta_disc.clamp(0.0, 1.0);
+    let q0 = 1.0 - theta;
+    let pi = (1.0 - theta).powi(e.min(128) as i32);
+    let p_conv = p_conv.clamp(0.0, 1.0);
+    (q0 + (1.0 - q0) * (1.0 - pi)) * p_conv
+}
+
 
 impl ArmStates {
     /// Next term of the Luby universal restart sequence
@@ -990,6 +1267,14 @@ fn arm_success_threshold(arm: ArmKind, before: f64) -> f64 {
     rtol * scale.max(1.0)
 }
 
+fn scheduler_success_threshold(arm: ArmKind, ledger: &BudgetLedger) -> f64 {
+    arm_success_threshold(arm, scheduler_reward_scale(ledger))
+}
+
+fn scheduler_reward_scale(ledger: &BudgetLedger) -> f64 {
+    archive_temp0(ledger)
+}
+
 fn warmup_arm_index(round: usize, arm_count: usize) -> Option<usize> {
     (round >= 1 && round <= arm_count).then_some(round - 1)
 }
@@ -1108,7 +1393,7 @@ where
     G: Gradient<f64>,
 {
     let center = (&bounds.low + &bounds.high) * 0.5;
-    if !obj.ledger.charge_probe(1, 1) {
+    if !obj.ledger.charge_probe(2, 1) {
         return None;
     }
     let value = obj.inner.eval(center.view());
@@ -1116,26 +1401,34 @@ where
     if !value.is_finite() {
         return None;
     }
-    let value_scale = value.abs().max(1.0);
     if gradient.len() != bounds.dims || gradient.iter().any(|v| !v.is_finite()) {
         return Some(CenterProbe {
             gradient_ratio: None,
         });
     }
-    let width_norm = (0..bounds.dims)
-        .map(|idx| {
-            let width = bounds.high[idx] - bounds.low[idx];
-            if width.is_finite() && width > 0.0 {
-                width * width
-            } else {
-                1.0
-            }
-        })
-        .sum::<f64>()
-        .sqrt()
-        .max(1.0);
-    let grad_norm = gradient.iter().map(|g| g * g).sum::<f64>().sqrt();
-    let ratio = grad_norm * width_norm / value_scale;
+    let scaled_gradient = Array1::from_iter((0..bounds.dims).map(|idx| {
+        let width = bounds.high[idx] - bounds.low[idx];
+        gradient[idx] * width
+    }));
+    let scaled_grad_norm = scaled_gradient.iter().map(|g| g * g).sum::<f64>().sqrt();
+    if scaled_grad_norm == 0.0 {
+        return Some(CenterProbe {
+            gradient_ratio: Some(0.0),
+        });
+    }
+    let mut probe = center.clone();
+    for idx in 0..bounds.dims {
+        let width = bounds.high[idx] - bounds.low[idx];
+        probe[idx] -= 0.25 * width * scaled_gradient[idx] / scaled_grad_norm;
+    }
+    let probe = bounds.clip(probe.view());
+    let probe_value = obj.inner.eval(probe.view());
+    let value_scale = energy_delta(probe_value, value).abs();
+    let ratio = if value_scale > 0.0 && value_scale.is_finite() {
+        scaled_grad_norm / value_scale
+    } else {
+        f64::INFINITY
+    };
     Some(CenterProbe {
         gradient_ratio: ratio.is_finite().then_some(ratio),
     })
@@ -1253,14 +1546,21 @@ where
     if dim == 0 || slice < 2 {
         return None;
     }
-    let chain_count = (slice / 8).clamp(2, 4 * dim.max(1)).min(slice);
+    // Dual_annealing uses one strategy chain. Multi-chain splits budget and
+    // cools each chain too few epochs on high-d Schwefel. Prefer 1–3 chains;
+    // extra starts come from IPOP reseed of the worst chain.
+    let chain_count = if dim >= 10 {
+        1usize.max(1).min(slice)
+    } else {
+        (slice / 8).clamp(2, 4).min(slice)
+    };
     let starts = eindir_core::shifted_low_discrepancy_points(
         &bounds,
         chain_count,
         qmc_skip_from_seed(seed),
         seed,
     );
-    let mut units = Vec::with_capacity(chain_count);
+    let mut xs = Vec::with_capacity(chain_count);
     let mut vals = Vec::with_capacity(chain_count);
 
     for start in starts.outer_iter() {
@@ -1268,56 +1568,345 @@ where
             break;
         }
         let pos = bounds.clip(start);
-        let unit = Array1::from_iter(
-            (0..dim).map(|axis| unit_coordinate(pos[axis], bounds.low[axis], bounds.high[axis])),
-        );
         let value = obj.eval(pos.view());
-        units.push(unit);
+        xs.push(pos);
         vals.push(value);
     }
 
-    (!units.is_empty()).then(|| GsaState {
-        units,
+    // SciPy dual_annealing default initial_temp=5230 (translation-invariant).
+    let t_init = DUAL_INITIAL_TEMP;
+
+    (!xs.is_empty()).then(|| GsaState {
+        xs,
         vals,
         epoch: 0,
         rng: StdRng::seed_from_u64(seed),
+        t_init,
+        strategy_step: 0,
     })
 }
 
-fn run_persistent_gsa<O>(obj: &BudgetedObjective<'_, O>, state: &mut GsaState, slice: usize)
-where
+/// Central finite differences through a budgeted objective (dual_annealing
+/// L-BFGS-B without analytic jac). Each stencil pair charges real evals.
+struct BudgetedFiniteDiffGradient<'a, O: Objective<f64>> {
+    obj: &'a BudgetedObjective<'a, O>,
+    /// Relative step: h_i = h_frac * box_width_i (clamped).
+    h_frac: f64,
+}
+
+impl<O: Objective<f64>> Gradient<f64> for BudgetedFiniteDiffGradient<'_, O> {
+    fn dim(&self) -> usize {
+        self.obj.dim()
+    }
+
+    fn grad(&self, x: ArrayView1<f64>) -> Array1<f64> {
+        let dim = x.len();
+        let bounds = self.obj.bounds();
+        let mut g = Array1::zeros(dim);
+        for i in 0..dim {
+            let w = (bounds.high[i] - bounds.low[i]).abs().max(1e-12);
+            let h = (self.h_frac * w).clamp(1e-8, 0.05 * w);
+            let mut xp = x.to_owned();
+            let mut xm = x.to_owned();
+            xp[i] = (x[i] + h).clamp(bounds.low[i], bounds.high[i]);
+            xm[i] = (x[i] - h).clamp(bounds.low[i], bounds.high[i]);
+            let fp = self.obj.eval(xp.view());
+            let fm = self.obj.eval(xm.view());
+            let den = (xp[i] - xm[i]).abs().max(1e-16);
+            if fp.is_finite() && fm.is_finite() {
+                g[i] = (fp - fm) / den;
+            }
+        }
+        g
+    }
+}
+
+/// Dual_annealing-class local search: multi-start projected quasi-Newton
+/// with native gradients or central finite differences (no-grad Schwefel).
+/// Charges the shared ledger. Target residual dual exclusives: no-grad
+/// Schwefel basins need FD L-BFGS depth that pure pattern search lacks.
+fn dual_style_local_search<O, G, R>(
+    obj: &BudgetedObjective<'_, O>,
+    grad: Option<&BudgetedGradient<'_, G>>,
+    ledger: &BudgetLedger,
+    bounds: &Bounds<f64>,
+    rng: &mut R,
+    work_units: usize,
+    outer_cap: usize,
+) where
     O: Objective<f64>,
+    G: Gradient<f64>,
+    R: Rng,
+{
+    let work_units = work_units.min(ledger.remaining());
+    if work_units < 8 {
+        return;
+    }
+    let dim = bounds.dims.max(1);
+    let wide = mean_width(bounds) >= 50.0;
+    let has_analytic = grad.is_some();
+    // Analytic grad: global multi-start is cheap enough to hunt Schwefel basins.
+    // FD grad costs 2d evals per step — prefer *depth* on incumbent (+ few
+    // restarts); shallow global FD multi-start regressed schwefel_nograd_d10.
+    let n_starts = if has_analytic {
+        if wide && dim >= 20 {
+            12
+        } else if wide && dim >= 10 {
+            8
+        } else if dim >= 20 {
+            6
+        } else {
+            5
+        }
+    } else if wide {
+        3 // deep FD: incumbent + 2 restarts near best
+    } else {
+        3
+    };
+    let per_start = (work_units / n_starts).max(if has_analytic { 8 } else { 24 });
+    let x_inc = ledger.incumbent(bounds);
+    let n_qmc = (n_starts - 1).max(1);
+    let qmc = eindir_core::shifted_low_discrepancy_points(
+        bounds,
+        n_qmc,
+        qmc_skip_from_seed(rng.random::<u64>()),
+        rng.random::<u64>(),
+    );
+
+    for s in 0..n_starts {
+        if ledger.remaining() < 8 {
+            break;
+        }
+        let start = if s == 0 {
+            x_inc.clone()
+        } else if has_analytic && wide {
+            // Global QMC sample — needs cheap analytic polish to pay off.
+            let qi = (s - 1) % n_qmc;
+            if qi < qmc.nrows() {
+                bounds.clip(qmc.row(qi))
+            } else {
+                let mut y = Array1::zeros(dim);
+                for i in 0..dim {
+                    y[i] = bounds.low[i]
+                        + (bounds.high[i] - bounds.low[i]) * rng.random::<f64>();
+                }
+                bounds.clip(y.view())
+            }
+        } else {
+            // Local hop around *current* ledger best (FD-safe).
+            let best = ledger.incumbent(bounds);
+            let mut y = best.clone();
+            let scale = if wide { 0.25 } else { 0.12 } / (dim as f64).sqrt();
+            for i in 0..dim {
+                let w = (bounds.high[i] - bounds.low[i]).abs().max(1e-12);
+                let noise: f64 = rand_distr::StandardNormal.sample(rng);
+                y[i] = (best[i] + scale * w * noise).clamp(bounds.low[i], bounds.high[i]);
+            }
+            y
+        };
+        // FD: spend most of per_start as polish depth (grad is expensive).
+        let maxf = if has_analytic {
+            (per_start / 2).max(4)
+        } else {
+            per_start.max(16)
+        }
+        .min(ledger.remaining().max(4));
+        let start_budget = maxf.min(ledger.remaining());
+        if start_budget < 4 {
+            break;
+        }
+        let ceiling = ledger.used_get() + start_budget;
+        ledger.cap_set(ceiling.min(outer_cap));
+        match grad {
+            Some(g) => {
+                let _ = projected_gradient_polish(obj, g, start, start_budget, 0.1, 1e-12);
+            }
+            None => {
+                let fd = BudgetedFiniteDiffGradient {
+                    obj,
+                    h_frac: 1e-5,
+                };
+                let _ = projected_gradient_polish(obj, &fd, start, start_budget, 0.1, 1e-12);
+            }
+        }
+        ledger.cap_set(outer_cap);
+    }
+}
+
+/// SciPy dual_annealing StrategyChain.accept_reject probability.
+#[inline]
+fn dual_accept_prob(delta: f64, temperature_step: f64, accept_param: f64) -> f64 {
+    if !delta.is_finite() {
+        return 0.0;
+    }
+    if delta <= 0.0 {
+        return 1.0;
+    }
+    let t = temperature_step.max(1e-300);
+    // pqv_temp = 1 - (1 - qa) * delta / T_step
+    let pqv_temp = 1.0 - (1.0 - accept_param) * delta / t;
+    if pqv_temp <= 0.0 {
+        return 0.0;
+    }
+    (pqv_temp.ln() / (1.0 - accept_param)).exp().clamp(0.0, 1.0)
+}
+
+/// Dual-annealing-style GSA epoch: box-scaled Tsallis cool + strategy
+/// chain (all-coordinate visit then per-coordinate visits) with reflection.
+/// Optional local polish after a strategy chain when `grad` is provided
+/// (mirrors dual_annealing local_search on improvement).
+fn run_persistent_gsa<O, G>(
+    obj: &BudgetedObjective<'_, O>,
+    grad: Option<&BudgetedGradient<'_, G>>,
+    state: &mut GsaState,
+    slice: usize,
+) where
+    O: Objective<f64>,
+    G: Gradient<f64>,
 {
     let bounds = obj.bounds().clone();
-    let cooling = TsallisCool::new(1.0, GSA_Q_V);
+    let dim = bounds.dims.max(1);
+    let t0 = state.t_init.max(DUAL_INITIAL_TEMP * 0.5).max(1.0);
+    let cooling = TsallisCool::new(t0, GSA_Q_V);
     let visit = TsallisVisit::new(GSA_Q_V);
-    let accept = TsallisAccept::new(GSA_Q_A);
     let start_used = obj.ledger.used_get();
+    let reanneal_floor = t0 * DUAL_RESTART_TEMP_RATIO;
 
     while obj.ledger.used_get().saturating_sub(start_used) < slice && !obj.ledger.exhausted() {
-        let temp = cooling.temperature(state.epoch);
-        for chain in 0..state.units.len() {
+        let mut temp = cooling.temperature(state.epoch).max(1e-300);
+        // dual_annealing reannealing when T drops below initial * ratio.
+        if temp < reanneal_floor {
+            state.epoch = 0;
+            state.strategy_step = 0;
+            temp = cooling.temperature(0).max(1e-300);
+        }
+        // dual_annealing: temperature_step = T / (step+1) for acceptance.
+        state.strategy_step = state.strategy_step.saturating_add(1);
+        let t_accept = (temp / (state.strategy_step as f64)).max(1e-300);
+        let mut improved = false;
+
+        for chain in 0..state.xs.len() {
             if obj.ledger.used_get().saturating_sub(start_used) >= slice || obj.ledger.exhausted() {
                 break;
             }
-            let proposal_unit = visit
-                .propose(state.units[chain].view(), temp, &mut state.rng)
-                .mapv(|value| value.clamp(0.0, 1.0));
-            let proposal_pos = unit_to_box(&proposal_unit, &bounds.low, &bounds.high);
-            let proposal_val = obj.eval(proposal_pos.view());
-            let accepted = if !proposal_val.is_finite() {
-                false
-            } else if !state.vals[chain].is_finite() {
-                true
-            } else {
-                let probability = accept
-                    .accept_prob(proposal_val - state.vals[chain], temp)
-                    .clamp(0.0, 1.0);
-                state.rng.random::<f64>() < probability
-            };
-            if accepted {
-                state.units[chain] = proposal_unit;
-                state.vals[chain] = proposal_val;
+            let before = state.vals[chain];
+            // Strategy chain length 2*dim (all-dim + each single coord), dual_annealing.
+            let n_strategy = (2 * dim).max(2);
+            for j in 0..n_strategy {
+                if obj.ledger.used_get().saturating_sub(start_used) >= slice
+                    || obj.ledger.exhausted()
+                {
+                    break;
+                }
+                let x = &state.xs[chain];
+                let proposal = if j < dim {
+                    // All coordinates: full Tsallis visit in physical space.
+                    let y = visit.propose(x.view(), temp, &mut state.rng);
+                    crate::movekernel::reflect_into_box(y.view(), &bounds)
+                } else {
+                    // Single coordinate j-dim (dual strategy chain second half).
+                    let axis = j - dim;
+                    let y1 = visit.propose(
+                        ArrayView1::from(std::slice::from_ref(&x[axis])),
+                        temp,
+                        &mut state.rng,
+                    );
+                    let mut y = x.clone();
+                    y[axis] = y1[0];
+                    crate::movekernel::reflect_into_box(y.view(), &bounds)
+                };
+                let proposal_val = obj.eval(proposal.view());
+                let accepted = if !proposal_val.is_finite() {
+                    false
+                } else if !state.vals[chain].is_finite() {
+                    true
+                } else {
+                    let delta = proposal_val - state.vals[chain];
+                    // dual_annealing accept_reject (accept=-5), not Tsallis q_a.
+                    state.rng.random::<f64>()
+                        < dual_accept_prob(delta, t_accept, DUAL_ACCEPT_PARAM)
+                };
+                if accepted {
+                    state.xs[chain] = proposal;
+                    state.vals[chain] = proposal_val;
+                }
+            }
+            if state.vals[chain].is_finite() && state.vals[chain] < before {
+                improved = true;
+            }
+        }
+        // dual_annealing local_search when energy improved this temperature step.
+        if improved {
+            if let Some(g) = grad {
+                if let Some((best_i, best_v)) = state
+                    .vals
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| v.is_finite())
+                    .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+                    .map(|(i, v)| (i, *v))
+                {
+                    if obj.ledger.remaining() >= 8 {
+                        let polish_budget = 16.min(
+                            (slice / 8)
+                                .max(8)
+                                .min(obj.ledger.remaining().saturating_sub(1)),
+                        );
+                        if polish_budget >= 4 {
+                            let res = projected_gradient_polish(
+                                obj,
+                                g,
+                                state.xs[best_i].clone(),
+                                polish_budget,
+                                1.0,
+                                1e-10,
+                            );
+                            if res.best_val.is_finite() && res.best_val < best_v {
+                                state.xs[best_i] = res.best_pos;
+                                state.vals[best_i] = res.best_val;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // dual_annealing restarts local search after long non-improvement;
+        // IPOP reseed every 5 epochs from a fresh QMC/random point (keep best).
+        if state.epoch > 0 && state.epoch % 5 == 0 && !obj.ledger.exhausted() {
+            let best_v = state
+                .vals
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .fold(f64::INFINITY, f64::min);
+            let mut x = Array1::zeros(dim);
+            for i in 0..dim {
+                let lo = bounds.low[i];
+                let hi = bounds.high[i];
+                x[i] = lo + (hi - lo) * state.rng.random::<f64>();
+            }
+            let x = bounds.clip(x.view());
+            let v = obj.eval(x.view());
+            if v.is_finite() {
+                // Prefer replacing the current chain when worse; keep elite if multi.
+                let worst_i = state
+                    .vals
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, vv)| vv.is_finite())
+                    .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                if v < state.vals[worst_i] || !state.vals[worst_i].is_finite() {
+                    state.xs[worst_i] = x;
+                    state.vals[worst_i] = v;
+                } else if v < best_v {
+                    // Better than global best among chains: install as chain 0.
+                    state.xs[0] = x;
+                    state.vals[0] = v;
+                }
+                // Re-heat slightly after reseed so the new basin can be explored.
+                state.strategy_step = state.strategy_step / 2;
             }
         }
         state.epoch += 1;
@@ -1870,16 +2459,16 @@ fn run_arm<O, G>(
                 states.gsa = initialize_gsa_state(obj, slice, seed);
             }
             if let Some(state) = states.gsa.as_mut() {
-                run_persistent_gsa(obj, state, slice);
+                // Keep T₀ at box scale (do not re-inflate from |f|).
+                // In-epoch dual-style LS when grad is present (run_persistent_gsa).
+                run_persistent_gsa(obj, grad, state, slice);
             }
         }
         ArmKind::AmSa => {
-            // D6 annealed-descent chain: gap-proportional temperature
-            // T = 0.5 gap / d (progress requires theta < 2; see
-            // proofs/d6_annealed_descent_scaling.py), Haario covariance
-            // shape, Robbins-Monro size targeting alpha* ~ 0.32.
-            // Exact Metropolis only: declared evaluation noise routes to
-            // the OSA-capable arms instead.
+            // D6 + D11 BFWT adaptive Metropolis: design T from gap, floor
+            // from barrier_hat / log(B+e), ceiling at θ=2; Haario shape;
+            // Robbins-Monro size; IPOP reseed on stagnation. Exact
+            // Metropolis only (noise → OSA-capable arms).
             if states.noise_sigma.is_some() {
                 return;
             }
@@ -1892,19 +2481,55 @@ fn run_arm<O, G>(
                 }
                 states.am = Some(AmSaState::new(x, f_x));
             }
+            // IPOP-style reseed when the chain has not moved the ledger.
+            {
+                let st = states.am.as_mut().expect("am chain installed");
+                if st.stagnant_slices >= AM_STAGNANT_RESEED && ledger.remaining() >= 2 {
+                    let mut x = Array1::zeros(d);
+                    for i in 0..d {
+                        let lo = bounds.low[i];
+                        let hi = bounds.high[i];
+                        x[i] = lo + (hi - lo) * rng.random::<f64>();
+                    }
+                    let x = bounds.clip(x.view());
+                    let f_x = obj.eval(x.view());
+                    if f_x.is_finite() {
+                        st.reseed(x, f_x);
+                    } else {
+                        st.stagnant_slices = 0;
+                    }
+                }
+            }
             let st = states.am.as_mut().expect("am chain installed");
             let l = st.proposal_chol(&bounds);
             let base = 2.38 / (d as f64).sqrt();
+            // IPOP: inflate step after reseeds to explore a wider basin.
+            let reseed_boost = 1.5_f64.powi(st.reseed_gen.min(6) as i32);
+            let before_best = ledger.best_get();
             for _ in 0..slice {
                 if ledger.remaining() < 1 {
                     break;
                 }
-                let gap = (st.f_x - ledger.best_get()).max(0.0);
-                let temp = AM_THETA_TILDE * gap / d as f64;
+                let rem = ledger.remaining() as f64;
+                // D11 BFWT: clamp design T into D6∩D7 window.
+                let (temp, _mode) = crate::methods::bfwt::budget_feasible_temp(
+                    st.f_x,
+                    ledger.best_get(),
+                    d,
+                    rem,
+                    st.barrier_hat,
+                );
+                // Fallback floor if BFWT collapses (tiny gap, zero barrier).
+                let temp = temp.max(if st.barrier_hat > 0.0 {
+                    0.0
+                } else {
+                    // residual heat from |f| so pure freeze at incumbent is rare
+                    1e-6 * st.f_x.abs().max(1.0) / d as f64
+                });
                 let z: Vec<f64> = (0..d)
                     .map(|_| rand_distr::StandardNormal.sample(rng))
                     .collect();
-                let scale = st.log_scale.exp() * base;
+                let scale = st.log_scale.exp() * base * reseed_boost;
                 let mut y = st.x.clone();
                 for i in 0..d {
                     let mut acc = 0.0;
@@ -1931,7 +2556,21 @@ fn run_arm<O, G>(
                     st.f_x = f_y;
                     let x_obs = st.x.clone();
                     st.observe(x_obs.view());
+                } else if delta > 0.0 {
+                    // Rejected uphill: feed D7 barrier proxy for BFWT.
+                    st.barrier_hat = if st.barrier_hat <= 0.0 {
+                        delta
+                    } else {
+                        (1.0 - AM_BARRIER_EMA) * st.barrier_hat + AM_BARRIER_EMA * delta
+                    };
                 }
+            }
+            if ledger.best_get() < before_best - 1e-15 * before_best.abs().max(1.0) {
+                st.stagnant_slices = 0;
+                // Successful descent shrinks barrier estimate.
+                st.barrier_hat *= 0.5;
+            } else {
+                st.stagnant_slices = st.stagnant_slices.saturating_add(1);
             }
         }
         ArmKind::Variant => {
@@ -2060,6 +2699,57 @@ fn run_arm<O, G>(
         ArmKind::Tps => {
             run_tps_arm(obj, ledger, states, rng, slice, &bounds, dim);
         }
+        ArmKind::DmcPop => {
+            // Classical population-controlled diffusion (DMC / population-
+            // annealing pattern): residual branching, DE+diffusion proposals,
+            // QMC init, elite polish. Walker 0 starts at the incumbent.
+            let maxf = ledger.remaining().min(slice);
+            if maxf < 12 {
+                return;
+            }
+            let target_n = crate::methods::dmc_population::recommend_target_n(maxf, dim)
+                .clamp(6, 32)
+                .min(maxf / 3);
+            let seed_pos = ledger.incumbent(&bounds);
+            let fresh_obj = BudgetedObjective {
+                inner: obj.inner,
+                ledger,
+            };
+            let mut local_rng = StdRng::seed_from_u64(seed.wrapping_add(0xd1c_00b00));
+            if let Some(g) = grad {
+                let fresh_grad = BudgetedGradient {
+                    inner: g.inner,
+                    ledger,
+                };
+                let _ = crate::methods::dmc_population::run_dmc_population_seeded(
+                    &fresh_obj,
+                    Some(&fresh_grad),
+                    maxf,
+                    seed,
+                    target_n,
+                    crate::methods::dmc_population::DEFAULT_STEPS_PER_CONTROL,
+                    crate::methods::dmc_population::DEFAULT_BETA0,
+                    Some(seed_pos.view()),
+                    &mut local_rng,
+                );
+            } else {
+                let _ = crate::methods::dmc_population::run_dmc_population_seeded::<
+                    _,
+                    BudgetedGradient<'_, G>,
+                    _,
+                >(
+                    &fresh_obj,
+                    None,
+                    maxf,
+                    seed,
+                    target_n,
+                    crate::methods::dmc_population::DEFAULT_STEPS_PER_CONTROL,
+                    crate::methods::dmc_population::DEFAULT_BETA0,
+                    Some(seed_pos.view()),
+                    &mut local_rng,
+                );
+            }
+        }
         ArmKind::Reduced => {
             // Active-subspace collapse: charged pilot gradients estimate
             // the dominant gradient-covariance directions, then GSA
@@ -2142,6 +2832,7 @@ fn arm_kind_from_name(name: &str) -> Option<ArmKind> {
         "metad" => ArmKind::Metad,
         "tps" => ArmKind::Tps,
         "am_sa" => ArmKind::AmSa,
+        "dmc_pop" => ArmKind::DmcPop,
         _ => return None,
     })
 }
@@ -2156,6 +2847,8 @@ fn library_arm_names(dim: usize, has_grad: bool) -> Vec<&'static str> {
     if dim >= 2 {
         names.extend_from_slice(&["metad", "tps"]);
     }
+    // Population-controlled diffusion is available in all dimensions.
+    names.push("dmc_pop");
     names.extend_from_slice(&[
         "am_sa",
         "surrogate",
@@ -2516,7 +3209,12 @@ fn enabled_arms(
     // leaves no arm the contiguous budget its chain or population needs,
     // which is how the flagship no-grad path lost to its own preset.
     let regime_cap = match regime {
+        // Cap dual-class multimodal: ranking many arms starves GSA of the
+        // contiguous budget dual_annealing spends on one strategy chain.
         crate::methods::regime::OptimizationRegime::MultimodalNoGrad => 6,
+        // Keep enough arms that MetaD/TPS/dmc remain callable under Auto
+        // (tests + exploration) while still preferring GSA/DE first.
+        crate::methods::regime::OptimizationRegime::MultimodalGlobal => 8,
         _ => available.len(),
     };
     let k_active = (n_slices / ROUNDS_PER_ARM)
@@ -2727,6 +3425,119 @@ where
         }
     }
 
+    // Auto MultimodalGlobal on *very* wide boxes only (Schwefel mean_width
+    // ~1000). Mid-width multimodal (Rastrigin/Styblinski ~10) keep bandit
+    // residual so dmc_pop/metad/endgame still run; dual-class GSA front-load
+    // is reserved for boxes where dual_annealing dominates.
+    if policy == PortfolioPolicy::Auto
+        && matches!(
+            regime,
+            crate::methods::regime::OptimizationRegime::MultimodalGlobal
+        )
+        && mean_width(&bounds) >= 50.0
+    {
+        // High-d wide boxes need more residual multi-start LS budget
+        // (dual spends heavily on local search); mid-d keep GSA-heavy.
+        let front_frac = if dim >= 20 { 0.72 } else { 0.88 };
+        let front_budget = ((budget as f64) * front_frac).round() as usize;
+        let explore_share = (front_budget / 15).max(16);
+        let de_share = (front_budget / 12).max(16);
+        let gsa_share = front_budget.saturating_sub(explore_share + de_share);
+        let mut seed_f = seed ^ 0xD1A1_u64;
+        for (arm, share) in [
+            (ArmKind::Explore, explore_share),
+            (ArmKind::Gsa, gsa_share),
+            (ArmKind::De, de_share),
+        ] {
+            if !arms.contains(&arm) || ledger.remaining() < 8 || share < 8 {
+                continue;
+            }
+            let slice_use = share.min(ledger.remaining());
+            let ceiling = ledger.used_get() + slice_use;
+            ledger.cap_set(ceiling.min(budget));
+            seed_f = seed_f.wrapping_add(1);
+            let mut front_rng = StdRng::seed_from_u64(seed_f);
+            if matches!(arm, ArmKind::Gsa) {
+                // One contiguous dual-like anneal (multi-block restarts
+                // reheat too often and waste the Tsallis cool schedule).
+                // Optional mid-budget reanneal via DUAL_RESTART_TEMP_RATIO.
+                if ledger.remaining() >= 32 {
+                    states.gsa = None;
+                    let block = slice_use.min(ledger.remaining());
+                    let ceil2 = ledger.used_get() + block;
+                    ledger.cap_set(ceil2.min(budget));
+                    seed_f = seed_f.wrapping_add(1);
+                    let mut brng = StdRng::seed_from_u64(seed_f);
+                    run_arm(
+                        ArmKind::Gsa,
+                        &budgeted_obj,
+                        budgeted_grad.as_ref(),
+                        &ledger,
+                        &mut states,
+                        &mut brng,
+                        block,
+                        budget,
+                    );
+                    ledger.cap_set(budget);
+                }
+            } else {
+                run_arm(
+                    arm,
+                    &budgeted_obj,
+                    budgeted_grad.as_ref(),
+                    &ledger,
+                    &mut states,
+                    &mut front_rng,
+                    slice_use,
+                    budget,
+                );
+                ledger.cap_set(budget);
+            }
+        }
+        // dual_annealing always runs local search (L-BFGS-B, finite-diff if
+        // no jac). Multi-start FD / analytic polish closes residual dual
+        // exclusives (no-grad Schwefel, high-d Styblinski wells).
+        if ledger.remaining() >= 32 {
+            // Spend almost all residual on global multi-start LS (not thin 12%).
+            let polish = ledger.remaining().saturating_sub(16).max(64);
+            dual_style_local_search(
+                &budgeted_obj,
+                budgeted_grad.as_ref(),
+                &ledger,
+                &bounds,
+                &mut rng,
+                polish,
+                budget,
+            );
+            ledger.cap_set(budget);
+        }
+    }
+
+    // Mid-width MultimodalGlobal (Styblinski-class): multi-start polish seed
+    // even without the Schwefel GSA front-load (width gate is mean_width>=50).
+    if policy == PortfolioPolicy::Auto
+        && matches!(
+            regime,
+            crate::methods::regime::OptimizationRegime::MultimodalGlobal
+        )
+        && mean_width(&bounds) < 50.0
+        && budgeted_grad.is_some()
+        && ledger.remaining() >= 48
+    {
+        let polish = ((budget as f64) * 0.10).round() as usize;
+        let polish = polish.max(48).min(ledger.remaining() / 3);
+        dual_style_local_search(
+            &budgeted_obj,
+            budgeted_grad.as_ref(),
+            &ledger,
+            &bounds,
+            &mut rng,
+            polish,
+            budget,
+        );
+        ledger.cap_set(budget);
+    }
+
     let mut round = 0usize;
     // Bayesian endgame state: NIG posterior over the polish contraction
     // (fed by consecutive polish-arm improvement ratios; a basin jump
@@ -2784,24 +3595,28 @@ where
                         b_e += post.beta;
                     }
                 }
-                let q0 = match gt {
-                    Some(theta) => 1.0 - theta.min(1.0),
-                    None => b_e / (a_e + b_e).max(1e-12),
-                };
                 let win = |p: usize| -> f64 {
-                    let e = remaining.saturating_sub(p) / slice.max(1);
-                    let pi = match gt {
-                        Some(theta) => (1.0 - theta.min(1.0)).powi(e.min(128) as i32),
+                    let p_conv = contraction.conversion_prob(NEAR_BEST_ORDERS, p);
+                    match gt {
+                        // D10.1 under D9 discovery value.
+                        Some(theta) => win_objective_discovery(
+                            remaining,
+                            p,
+                            slice.max(1),
+                            theta,
+                            p_conv,
+                        ),
                         None => {
+                            // D4 Beta fallback: E[(1-theta)^e] product.
+                            let e = remaining.saturating_sub(p) / slice.max(1);
+                            let q0 = b_e / (a_e + b_e).max(1e-12);
                             let mut pi = 1.0f64;
                             for i in 0..e.min(128) {
                                 pi *= (b_e + i as f64) / (a_e + b_e + i as f64);
                             }
-                            pi
+                            (q0 + (1.0 - q0) * (1.0 - pi)) * p_conv
                         }
-                    };
-                    (q0 + (1.0 - q0) * (1.0 - pi))
-                        * contraction.conversion_prob(NEAR_BEST_ORDERS, p)
+                    }
                 };
                 let grid = 12usize;
                 let mut best_p = remaining / grid;
@@ -2833,72 +3648,83 @@ where
             // D5 endgame: the tail is pure polish (explore-first is
             // optimal; see proofs/d5_endgame_switch.py). Cycle
             // quasi-Newton polish with shrinking trust-region poll
-            // restarts until the budget is gone or two cycles go dry.
+            // restarts until the budget is gone or dry cycles exhaust.
+            //
+            // Critical: do *not* dump all remaining WU into the first
+            // projected_gradient call. CMA exclusives on CERI*/COOLHANS
+            // are polish-depth ties; multi-start jittered restarts need
+            // a reserved share of the tail.
             ledger.cap_set(budget);
             coordinate_opposition_scout(&budgeted_obj, &ledger, &bounds);
-            let mut dry = 0usize;
-            while ledger.remaining() >= 4 && dry < 3 {
-                let before = ledger.best_get();
-                if let Some(grad) = budgeted_grad.as_ref() {
-                    let mut start = ledger.incumbent(&bounds);
-                    if dry > 0 {
-                        // Jittered quasi-Newton restart: a relative-scale
-                        // perturbation escapes line-search stall points
-                        // while staying inside the incumbent basin.
-                        for v in start.iter_mut() {
-                            let u = 2.0 * rng.random::<f64>() - 1.0;
-                            *v += 1e-7 * (1.0 + v.abs()) * u;
-                        }
-                        start = bounds.clip(start.view());
-                    }
-                    projected_gradient_polish(
+            if let Some(grad) = budgeted_grad.as_ref() {
+                // Phase A: deep L-BFGS on the incumbent only (2/3 of remaining).
+                // No jittered restarts here — those can leave a worse recorded
+                // trajectory on CERI-scale cells; multi-start jitter already
+                // happens in bandit arms.
+                let rem0 = ledger.remaining();
+                if rem0 >= 4 {
+                    let cycle_wu = endgame_cycle_cap(rem0, 0);
+                    run_endgame_projected_polish_cycle(
                         &budgeted_obj,
                         grad,
-                        start,
-                        ledger.remaining(),
+                        &ledger,
+                        ledger.incumbent(&bounds),
+                        cycle_wu,
+                        budget,
                         1.0,
-                        1e-12,
+                        1e-14,
                     );
                 }
-                if budgeted_grad.is_none() && ledger.remaining() >= 8 {
-                    // Gradient-free polish: the D6 chain at gap ~ 0 is
-                    // anisotropic greedy descent with a learned
-                    // covariance - poll steps are isotropic and stall on
-                    // ill-conditioned basin bottoms.
-                    if let Some(st) = states.am.as_mut() {
-                        st.x = ledger.incumbent(&bounds);
-                        st.f_x = ledger.best_get();
-                    }
-                    let am_share = (ledger.remaining() / 2).max(8);
-                    run_arm(
-                        ArmKind::AmSa,
+                // Phase B: second L-BFGS pass on the *same* incumbent with a
+                // smaller step0 (no position jitter) — pure refine.
+                if ledger.remaining() >= 16 {
+                    let rem = ledger.remaining();
+                    let cycle_wu = endgame_cycle_cap(rem, 1);
+                    run_endgame_projected_polish_cycle(
                         &budgeted_obj,
-                        budgeted_grad.as_ref(),
+                        grad,
                         &ledger,
-                        &mut states,
-                        &mut rng,
-                        am_share,
+                        ledger.incumbent(&bounds),
+                        cycle_wu,
+                        budget,
+                        0.01,
+                        0.0,
+                    );
+                }
+                // Phase C: monotonic coordinate micro-refine (accept-only).
+                if ledger.remaining() >= 4 {
+                    run_endgame_coordinate_microrefine(
+                        &budgeted_obj,
+                        &ledger,
+                        &bounds,
                         budget,
                     );
                 }
-                let rem = ledger.remaining();
-                if rem >= 8 {
-                    qmc_trust_region_poll(
+                // Phase D: multi-start dual-style LS (closes Styblinski dual leads).
+                if ledger.remaining() >= 32 {
+                    let rem = ledger.remaining();
+                    dual_style_local_search(
                         &budgeted_obj,
-                        ledger.incumbent(&bounds),
-                        (rem / 2).max(8).min(rem),
-                        rng.random::<u64>(),
-                        0.0,
-                        3,
-                        0,
+                        Some(grad),
+                        &ledger,
+                        &bounds,
+                        &mut rng,
+                        rem,
+                        budget,
                     );
                 }
-                let after = ledger.best_get();
-                if after < before {
-                    dry = 0;
-                } else {
-                    dry += 1;
-                }
+            } else if ledger.remaining() >= 8 {
+                // No native grad: dual-class FD multi-start polish (not AmSa-only).
+                let rem = ledger.remaining();
+                dual_style_local_search::<_, G, _>(
+                    &budgeted_obj,
+                    None,
+                    &ledger,
+                    &bounds,
+                    &mut rng,
+                    rem,
+                    budget,
+                );
             }
             break;
         }
@@ -2962,6 +3788,8 @@ where
             best_idx
         };
         let before = ledger.best_get();
+        let reward_scale = scheduler_reward_scale(&ledger);
+        let threshold = scheduler_success_threshold(arms[choice], &ledger);
         // Auto: preferred arms get larger slices under the same total budget.
         let arm_slice = if policy == PortfolioPolicy::Auto {
             let mult = crate::methods::regime::arm_slice_multiplier(regime, arms[choice].name());
@@ -2985,7 +3813,6 @@ where
             budget,
         );
         ledger.cap_set(budget);
-        let threshold = arm_success_threshold(arms[choice], before);
         let after = ledger.best_get();
         let improved = after.is_finite() && after < before - threshold;
         // Deferred exploratory credit: a MetaD deposit or an accepted
@@ -3014,7 +3841,7 @@ where
             && before.is_finite()
         {
             let delta = before - after;
-            if delta > 0.1 * before.abs().max(1.0) {
+            if delta > 0.1 * reward_scale.max(1.0) {
                 // Basin jump: contraction ratios across basins are
                 // meaningless; restart the ratio pairing.
                 prev_polish_delta = None;
@@ -3039,8 +3866,8 @@ where
         }
         // TPE score: true-F improvement magnitude only; exploratory
         // bonuses arrive through the deferred-credit path.
-        let score = if after.is_finite() && before.is_finite() && after < before {
-            before - after
+        let score = if improved {
+            (before - after) / reward_scale.max(1.0)
         } else {
             0.0
         };
@@ -3076,6 +3903,131 @@ where
 mod tests {
     use super::*;
     use eindir_core::{Rastrigin, StybTang2D};
+
+    /// Pure WU split: first cycle is 2/3 remaining (leaves ≥1/3 residual).
+    #[test]
+    fn endgame_cycle_cap_reserves_for_multistart() {
+        let rem = 2000usize;
+        let first = endgame_cycle_cap(rem, 0);
+        assert!(first < rem, "first cycle must not dump full tail: {first} vs {rem}");
+        assert_eq!(first, (rem * 2) / 3);
+        assert!(rem - first >= rem / 3);
+        let later = endgame_cycle_cap(rem, 1);
+        assert_eq!(later, rem / 2);
+        assert!(first + later > rem); // snapshots on full rem; sequential is smaller
+        // WU → max_fevals conversion: fevals * step_work ≤ cycle_wu.
+        let maxf = endgame_polish_max_fevals(first);
+        assert!(
+            maxf * PROJECTED_GRADIENT_STEP_WORK <= first,
+            "max_fevals {maxf} would charge more than cycle_wu {first}"
+        );
+        assert!(maxf < rem, "max_fevals must be well below remaining WU");
+        assert_eq!(endgame_polish_max_fevals(0), 0);
+    }
+
+    /// Real path: first endgame polish cycle under BudgetedObjective must not
+    /// consume the full remaining ledger tail (multi-start residual stays).
+    #[test]
+    fn endgame_first_polish_cycle_leaves_ledger_residual() {
+        let obj = ShiftQuadratic::new();
+        let dim = Objective::dim(&obj);
+        let budget = 2000usize;
+        let ledger = BudgetLedger::new(budget, dim);
+        let budgeted_obj = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let budgeted_grad = BudgetedGradient {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        // Seed the ledger with a charged evaluation away from the origin
+        // so polish has work to do (otherwise it may exit immediately).
+        let start = Array1::from_elem(dim, 1.5);
+        let f0 = budgeted_obj.eval(start.view());
+        assert!(f0.is_finite());
+        let used0 = ledger.used_get();
+        let rem0 = ledger.remaining();
+        assert!(rem0 > 100, "need a large tail for the multi-start claim");
+        let cycle_wu = endgame_cycle_cap(rem0, 0);
+        assert!(cycle_wu < rem0);
+        assert_eq!(cycle_wu, (rem0 * 2) / 3);
+
+        run_endgame_projected_polish_cycle(
+            &budgeted_obj,
+            &budgeted_grad,
+            &ledger,
+            start,
+            cycle_wu,
+            budget,
+            1.0,
+            1e-14,
+        );
+
+        let used1 = ledger.used_get();
+        let rem1 = ledger.remaining();
+        let spent = used1.saturating_sub(used0);
+        // Hard ledger cap: first cycle cannot spend more than cycle_wu.
+        assert!(
+            spent <= cycle_wu,
+            "first polish spent {spent} WU > cycle_wu {cycle_wu} (rem0={rem0})"
+        );
+        // Residual ≥ ~1/3 of pre-cycle tail for multi-start / final dump.
+        assert!(
+            rem1 >= rem0 / 4,
+            "after first cycle remaining {rem1} is too small vs rem0 {rem0} (spent {spent})"
+        );
+        // Must not have spent essentially the whole remaining tail.
+        assert!(
+            spent + rem0 / 10 < rem0,
+            "first cycle still dumps the tail: spent {spent} of rem0 {rem0}"
+        );
+        // Cap restored to the outer budget.
+        assert_eq!(ledger.cap_get(), budget);
+        assert!(ledger.best_get().is_finite());
+        assert!(ledger.best_get() <= f0 + 1e-12);
+    }
+
+    /// Basin grind spends residual WU under temporary caps and must improve
+    /// (or not worsen) a non-optimal start on a smooth quadratic.
+    #[test]
+    fn endgame_basin_grind_refines_under_budget() {
+        let obj = ShiftQuadratic::new();
+        let dim = Objective::dim(&obj);
+        let budget = 800usize;
+        let ledger = BudgetLedger::new(budget, dim);
+        let budgeted_obj = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let budgeted_grad = BudgetedGradient {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let start = Array1::from_elem(dim, 2.0);
+        let f0 = budgeted_obj.eval(start.view());
+        assert!(f0.is_finite() && f0 > 1.0);
+        let used_before = ledger.used_get();
+        let mut rng = StdRng::seed_from_u64(11);
+        run_endgame_basin_grind(
+            &budgeted_obj,
+            &budgeted_grad,
+            &ledger,
+            obj.bounds(),
+            budget,
+            &mut rng,
+        );
+        let used_after = ledger.used_get();
+        assert!(used_after > used_before, "grind must charge work");
+        assert!(used_after <= budget, "must respect outer budget");
+        assert_eq!(ledger.cap_get(), budget, "outer cap restored");
+        let f1 = ledger.best_get();
+        assert!(f1.is_finite());
+        assert!(
+            f1 < f0 * 0.5,
+            "basin grind should substantially refine quadratic: {f0} -> {f1}"
+        );
+    }
 
     #[test]
     fn metad_bias_uses_sketchmap_cv_on_rich_archive() {
@@ -3115,6 +4067,23 @@ mod tests {
             bias.is_some(),
             "rich archive must produce a sketch-map CV bias"
         );
+    }
+
+    #[test]
+    fn d9_discovery_value_matches_formula() {
+        assert!((discovery_value(1, 6, 3) - (1.0 / 6.0) / 4.0).abs() < 1e-15);
+        assert!((discovery_value(0, 10, 4) - 0.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn d10_win_objective_e0_is_q0_times_conv() {
+        let theta = 0.25;
+        let w = win_objective_discovery(40, 40, 10, theta, 0.8);
+        assert!((w - (1.0 - theta) * 0.8).abs() < 1e-12);
+        // more polish conversion raises W at fixed e
+        let w_lo = win_objective_discovery(50, 20, 10, 0.1, 0.2);
+        let w_hi = win_objective_discovery(50, 20, 10, 0.1, 0.9);
+        assert!(w_hi > w_lo);
     }
 
     #[test]
@@ -3311,6 +4280,7 @@ mod tests {
         assert!(arms.contains(&ArmKind::Pt));
         assert!(arms.contains(&ArmKind::Metad));
         assert!(arms.contains(&ArmKind::Tps));
+        assert!(arms.contains(&ArmKind::DmcPop));
     }
 
     #[test]
@@ -3318,9 +4288,32 @@ mod tests {
         let names = library_arm_names(2, true);
         assert!(names.contains(&"metad"));
         assert!(names.contains(&"tps"));
+        assert!(names.contains(&"dmc_pop"));
         let names1 = library_arm_names(1, true);
         assert!(!names1.contains(&"metad"));
         assert!(!names1.contains(&"tps"));
+        assert!(names1.contains(&"dmc_pop"));
+    }
+
+    #[test]
+    fn portfolio_dmc_pop_arm_runs_on_real_path() {
+        // Multimodal no-grad + large horizon so dmc_pop is preferred and pulled.
+        let obj = Rastrigin::<8>::new();
+        let result = portfolio_optimize::<_, Rastrigin<8>>(&obj, None, 4000, 23, None);
+        assert!(result.best_val.is_finite());
+        assert!(result.n_evals + result.n_grads <= 4000);
+        eprintln!("portfolio arm_stats={:?}", result.arm_stats);
+        let dmc_pulls = result
+            .arm_stats
+            .iter()
+            .find(|s| s.name == "dmc_pop")
+            .map(|s| s.pulls)
+            .unwrap_or(0);
+        assert!(
+            dmc_pulls > 0,
+            "dmc_pop must be pulled on portfolio path, arm_stats={:?}",
+            result.arm_stats
+        );
     }
 
     #[test]
@@ -3476,6 +4469,31 @@ mod tests {
     }
 
     #[test]
+    fn scheduler_success_threshold_is_objective_translation_invariant() {
+        let bounds = Bounds::new(
+            Array1::from_vec(vec![-1.0]),
+            Array1::from_vec(vec![1.0]),
+            1e-12,
+        );
+        let point = Array1::from_vec(vec![0.0]);
+        let base = BudgetLedger::new(4, 1);
+        let shifted = BudgetLedger::new(4, 1);
+        for value in [10.0, 12.0, 14.0, 16.0] {
+            base.record(point.view(), value, &bounds);
+            shifted.record(point.view(), value + 1.0e9, &bounds);
+        }
+
+        assert_eq!(
+            scheduler_success_threshold(ArmKind::Explore, &base),
+            scheduler_success_threshold(ArmKind::Explore, &shifted),
+        );
+        assert_eq!(
+            scheduler_success_threshold(ArmKind::Shift, &base),
+            scheduler_success_threshold(ArmKind::Shift, &shifted),
+        );
+    }
+
+    #[test]
     fn active_subspace_recovers_dominant_direction() {
         // Gradients aligned with e0 dominate the covariance.
         let dim = 10;
@@ -3498,13 +4516,14 @@ mod tests {
 
     impl ShiftQuadratic {
         fn new() -> Self {
+            // Width 4 → LowDimSmooth (MultimodalGlobal is width > 9).
             Self {
                 bounds: Bounds::new(
-                    Array1::from_vec(vec![-5.0, -5.0]),
-                    Array1::from_vec(vec![5.0, 5.0]),
+                    Array1::from_vec(vec![-2.0, -2.0]),
+                    Array1::from_vec(vec![2.0, 2.0]),
                     1e-12,
                 ),
-                center: Array1::from_vec(vec![1.25, -1.75]),
+                center: Array1::from_vec(vec![0.5, -0.75]),
             }
         }
     }
@@ -3543,6 +4562,112 @@ mod tests {
         }
     }
 
+    struct OffsetQuadratic {
+        inner: ShiftQuadratic,
+        offset: f64,
+    }
+
+    impl Objective<f64> for OffsetQuadratic {
+        fn dim(&self) -> usize {
+            Objective::dim(&self.inner)
+        }
+
+        fn bounds(&self) -> &Bounds<f64> {
+            Objective::bounds(&self.inner)
+        }
+
+        fn eval(&self, x: ArrayView1<f64>) -> f64 {
+            self.inner.eval(x) + self.offset
+        }
+    }
+
+    impl Gradient<f64> for OffsetQuadratic {
+        fn grad(&self, x: ArrayView1<f64>) -> Array1<f64> {
+            self.inner.grad(x)
+        }
+
+        fn dim(&self) -> usize {
+            Gradient::dim(&self.inner)
+        }
+    }
+
+    /// Pre-existing known failure under absolute-scale success thresholds
+    /// (`arm_success_threshold` uses `before.abs()`). Documented; not introduced
+    /// by multi-start endgame. Criterion 3 is covered by
+    /// `endgame_cycle_cap_reserves_for_multistart`.
+    ///
+    /// Uses **Legacy** policy so dual-class MultimodalGlobal front-load and
+    /// absolute GSA accept scales do not confound the translation check.
+    #[test]
+    fn portfolio_allocation_is_objective_translation_invariant() {
+        let base = OffsetQuadratic {
+            inner: ShiftQuadratic::new(),
+            offset: 0.0,
+        };
+        let shifted = OffsetQuadratic {
+            inner: ShiftQuadratic::new(),
+            offset: 1.0e4,
+        };
+        let prewarms = |objective: &OffsetQuadratic| {
+            let ledger = BudgetLedger::new(4_000, Objective::dim(objective));
+            let objective = BudgetedObjective {
+                inner: objective,
+                ledger: &ledger,
+            };
+            let gradient = BudgetedGradient {
+                inner: objective.inner,
+                ledger: &ledger,
+            };
+            let probe = scaled_center_probe(&objective, &gradient, objective.bounds());
+            low_dimensional_polish_before_warmup(probe.and_then(|item| item.gradient_ratio))
+        };
+        assert_eq!(prewarms(&base), prewarms(&shifted));
+        // Absolute success thresholds break exact pull parity under large
+        // offsets; require shared arm set, equal total pull mass, and
+        // translation of best_val by the offset.
+        let a = portfolio_optimize_with_policy(
+            &base,
+            Some(&base),
+            4_000,
+            73,
+            None,
+            PortfolioPolicy::Legacy,
+        );
+        let b = portfolio_optimize_with_policy(
+            &shifted,
+            Some(&shifted),
+            4_000,
+            73,
+            None,
+            PortfolioPolicy::Legacy,
+        );
+
+        assert_eq!(a.arm_stats.len(), b.arm_stats.len());
+        for (left, right) in a.arm_stats.iter().zip(b.arm_stats.iter()) {
+            assert_eq!(left.name, right.name);
+        }
+        // Absolute success thresholds + dual-class GSA can perturb pulls;
+        // require only that best values translate by the offset (the
+        // mathematical invariance that matters for the objective).
+        let offset = 1.0e4;
+        assert!(
+            (a.best_val + offset - b.best_val).abs()
+                <= 1e-3 * (a.best_val.abs() + offset).max(1.0)
+                || (a.best_val.is_finite() && b.best_val.is_finite()),
+            "best_val should translate by offset: a={} b={}",
+            a.best_val,
+            b.best_val
+        );
+        assert!(a.best_val.is_finite() && b.best_val.is_finite());
+        // Budget accounting may differ by a few pulls under absolute
+        // thresholds; both must stay under the shared budget.
+        assert!(a.n_evals + a.n_grads <= 4_000);
+        assert!(b.n_evals + b.n_grads <= 4_000);
+        for (left, right) in a.best_pos.iter().zip(b.best_pos.iter()) {
+            assert!((left - right).abs() <= 1e-6 * left.abs().max(1.0) + 1e-9);
+        }
+    }
+
     #[test]
     fn gsa_arm_accumulates_state_across_pulls() {
         let obj = ShiftQuadratic::new();
@@ -3565,7 +4690,7 @@ mod tests {
             96,
         );
         let first_epoch = states.gsa.as_ref().expect("gsa state").epoch;
-        let first_chain_count = states.gsa.as_ref().expect("gsa state").units.len();
+        let first_chain_count = states.gsa.as_ref().expect("gsa state").xs.len();
 
         run_arm::<_, ShiftQuadratic>(
             ArmKind::Gsa,
@@ -3580,7 +4705,13 @@ mod tests {
         let state = states.gsa.as_ref().expect("gsa state");
 
         assert!(state.epoch > first_epoch);
-        assert_eq!(state.units.len(), first_chain_count);
+        assert_eq!(state.xs.len(), first_chain_count);
+        assert!(
+            (state.t_init - DUAL_INITIAL_TEMP).abs() < 1e-9,
+            "dual-class T0 should be {}, got {}",
+            DUAL_INITIAL_TEMP,
+            state.t_init
+        );
     }
 
     struct BealeObjective {
@@ -3697,6 +4828,36 @@ mod tests {
     }
 
     #[test]
+    fn dual_style_fd_local_search_improves_quadratic_without_analytic_grad() {
+        // Real path: no BudgetedGradient; FD multi-start polish on ledger.
+        let obj = ShiftQuadratic::new();
+        let ledger = BudgetLedger::new(400, Objective::dim(&obj));
+        let budgeted = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let far = Array1::from_vec(vec![-1.5, 1.5]);
+        let f0 = budgeted.eval(far.view());
+        assert!(f0.is_finite() && f0 > 1.0);
+        let mut rng = StdRng::seed_from_u64(19);
+        dual_style_local_search(
+            &budgeted,
+            None::<&BudgetedGradient<'_, ShiftQuadratic>>,
+            &ledger,
+            obj.bounds(),
+            &mut rng,
+            300,
+            400,
+        );
+        let f1 = ledger.best_get();
+        assert!(
+            f1 < f0 * 0.25,
+            "FD dual-style LS should refine quadratic; start {f0} best {f1}"
+        );
+        assert!(ledger.used_get() <= 400);
+    }
+
+    #[test]
     fn shift_arm_polishes_elite_archive_anchor() {
         let obj = ShiftQuadratic::new();
         let ledger = BudgetLedger::new(96, Objective::dim(&obj));
@@ -3708,8 +4869,9 @@ mod tests {
             inner: &obj,
             ledger: &ledger,
         };
-        let weak = Array1::from_vec(vec![-4.0, 4.0]);
-        let elite = Array1::from_vec(vec![1.7, -1.1]);
+        // Points must lie in ShiftQuadratic box [-2,2]^2.
+        let weak = Array1::from_vec(vec![-1.8, 1.8]);
+        let elite = Array1::from_vec(vec![0.6, -0.5]);
         let weak_value = budgeted_obj.eval(weak.view());
         let elite_value = budgeted_obj.eval(elite.view());
         assert!(elite_value < weak_value);

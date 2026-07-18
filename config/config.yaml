@@ -36,4 +36,4 @@ sota_shards: 60
 sota_dim_cap: 30
 sota_max_problems: 209
 sota_budget: 8000
-sota_methods: "portfolio,portfolio_legacy,hybrid_de,basinhopping,dual_annealing,diff_evol,cma_es,cma_es_ipop,bobyqa,turbo,ngopt,classical"
+sota_methods: "portfolio,portfolio_legacy,hybrid_de,basinhopping,dual_annealing,diff_evol,cma_es,cma_es_ipop,bobyqa,turbo,ngopt,classical,dmc_pop"

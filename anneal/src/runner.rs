@@ -173,14 +173,17 @@ where
     A: crate::accept::AcceptRule<f64>,
 {
     let cooling = variant.cool.clone();
+    let n_starts = n_starts.max(1);
     let starts = eindir_core::low_discrepancy_points(
         variant.obj.bounds(),
-        n_starts.max(1),
+        n_starts,
         qmc_skip_from_seed(seed),
     );
+    // Serial multi-start: Python objectives cannot be driven from Rayon
+    // without GIL deadlock. Native multi-walker scaling lives in dmc_pop.
     let mut best_history = None;
-
-    for (idx, start) in starts.outer_iter().enumerate() {
+    for idx in 0..n_starts {
+        let start = starts.row(idx);
         let pos = variant.obj.bounds().clip(start);
         let val = variant.obj.eval(pos.view());
         let pair = eindir_core::FPair { pos, val };
@@ -188,7 +191,8 @@ where
             cur: pair.clone(),
             best: pair,
         };
-        let chain_seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(idx as u64 + 1));
+        let chain_seed =
+            seed.wrapping_add(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(idx as u64 + 1));
         let mut rng = StdRng::seed_from_u64(chain_seed);
         let history = drive_rs(
             &variant,
@@ -205,6 +209,5 @@ where
             best_history = Some(history);
         }
     }
-
     best_history.expect("n_starts.max(1) guarantees at least one chain")
 }

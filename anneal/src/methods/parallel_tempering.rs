@@ -136,6 +136,9 @@ impl<S: Sampler<f64>, E: Exchange<f64>> ParallelTemperingSampler<S, E> {
             let mut accepted = vec![0usize; m];
             let mut rejected = vec![0usize; m];
             for inner in 0..self.k_inner {
+                // Serial chain steps: Python/CUTEst objectives hold the GIL;
+                // Rayon fan-out deadlocks under pyo3 attach. Native Sync
+                // objectives still scale via multi-walker dmc_pop batches.
                 for c in 0..m {
                     if self.sampler.step(&mut states[c], epoch, &mut rngs[c]) {
                         accepted[c] += 1;

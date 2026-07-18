@@ -242,12 +242,66 @@ impl Objective<f64> for CallableObjective {
         Python::attach(|py| {
             let owned: Vec<f64> = x.iter().copied().collect();
             let py_arr = PyArray1::from_vec(py, owned);
-            let r = self
-                .fn_
-                .call1(py, (py_arr,))
-                .expect("anneal.run: objective callable raised");
-            r.extract::<f64>(py)
-                .expect("anneal.run: objective callable returned non-float")
+            match self.fn_.call1(py, (py_arr,)) {
+                Ok(r) => r.extract::<f64>(py).unwrap_or(f64::INFINITY),
+                // Budget counters raise a Python exception when the shared
+                // work ledger is exhausted. Map that to +inf so Rust drivers
+                // stop improving instead of panicking the whole process.
+                Err(_) => f64::INFINITY,
+            }
+        })
+    }
+
+    /// Batch evaluation for multi-walker / multi-start steps.
+    ///
+    /// Prefer a Python `eval_batch(X)` method when present (CUTEst SOTA
+    /// counters use this for parallel walker objectives). Otherwise evaluate
+    /// all rows under a single GIL attach (avoids n attach thrash).
+    fn eval_batch(&self, x: ndarray::ArrayView2<f64>) -> Array1<f64> {
+        use numpy::PyArray2;
+        let n = x.nrows();
+        if n == 0 {
+            return Array1::zeros(0);
+        }
+        Python::attach(|py| {
+            // Multi-walker entry: Python objects (e.g. SOTA Counter) may
+            // evaluate independent walker proposals in parallel.
+            if let Ok(batch_fn) = self.fn_.getattr(py, "eval_batch") {
+                let rows: Vec<Vec<f64>> = x
+                    .outer_iter()
+                    .map(|row| row.iter().copied().collect())
+                    .collect();
+                let py_arr =
+                    PyArray2::from_vec2(py, &rows).expect("anneal: build walker batch array");
+                match batch_fn.call1(py, (py_arr,)) {
+                    Ok(r) => {
+                        if let Ok(arr) = r.extract::<PyReadonlyArray1<f64>>(py) {
+                            return Array1::from_vec(
+                                arr.as_slice().expect("contiguous").to_vec(),
+                            );
+                        }
+                        if let Ok(seq) = r.extract::<Vec<f64>>(py) {
+                            if seq.len() == n {
+                                return Array1::from(seq);
+                            }
+                        }
+                        return Array1::from(vec![f64::INFINITY; n]);
+                    }
+                    Err(_) => return Array1::from(vec![f64::INFINITY; n]),
+                }
+            }
+            // Single attach, serial walkers (cheaper than n attach/release).
+            let mut out = Vec::with_capacity(n);
+            for row in x.outer_iter() {
+                let owned: Vec<f64> = row.iter().copied().collect();
+                let py_arr = PyArray1::from_vec(py, owned);
+                let v = match self.fn_.call1(py, (py_arr,)) {
+                    Ok(r) => r.extract::<f64>(py).unwrap_or(f64::INFINITY),
+                    Err(_) => f64::INFINITY,
+                };
+                out.push(v);
+            }
+            Array1::from(out)
         })
     }
 }
@@ -268,14 +322,17 @@ impl eindir_core::Gradient<f64> for CallablePyGradient {
         Python::attach(|py| {
             let owned: Vec<f64> = x.iter().copied().collect();
             let py_arr = PyArray1::from_vec(py, owned);
-            let r = self
-                .fn_
-                .call1(py, (py_arr,))
-                .expect("anneal.run_hmc: gradient callable raised");
-            let arr = r
-                .extract::<numpy::PyReadonlyArray1<f64>>(py)
-                .expect("anneal.run_hmc: gradient callable returned non-array");
-            Array1::from_vec(arr.as_slice().expect("contiguous").to_vec())
+            match self.fn_.call1(py, (py_arr,)) {
+                Ok(r) => {
+                    if let Ok(arr) = r.extract::<numpy::PyReadonlyArray1<f64>>(py) {
+                        Array1::from_vec(arr.as_slice().expect("contiguous").to_vec())
+                    } else {
+                        Array1::zeros(self.dim)
+                    }
+                }
+                // Budget exhaustion must not panic the process mid-optimize.
+                Err(_) => Array1::zeros(self.dim),
+            }
         })
     }
 
@@ -1288,6 +1345,248 @@ fn portfolio_result_to_dict(
     Ok(out.into())
 }
 
+/// Classical population-controlled diffusion search (DMC-inspired arm).
+///
+/// Walkers, diffusion proposals, weight-based branch/kill, and population
+/// control to a target size. Not quantum DMC.
+///
+/// When `x0` is provided, walker 0 is seeded at that point (clipped into the
+/// box), matching the protocol anchor used by classical SA and dual annealing.
+#[pyfunction]
+#[pyo3(signature = (obj_fn, low, high, budget, seed = 0, grad_fn = None, target_n = 16, steps_per_control = 4, x0 = None))]
+fn dmc_population_optimize(
+    py: Python<'_>,
+    obj_fn: Py<PyAny>,
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+    budget: usize,
+    seed: u64,
+    grad_fn: Option<Py<PyAny>>,
+    target_n: usize,
+    steps_per_control: usize,
+    x0: Option<PyReadonlyArray1<'_, f64>>,
+) -> PyResult<Py<PyDict>> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    validate_box_bounds(&low_vec, &high_vec)?;
+    if budget == 0 {
+        return Err(PyValueError::new_err("budget must be positive"));
+    }
+    let dim = low_vec.len();
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
+    let seed_arr = if let Some(x0) = x0 {
+        let sl = x0.as_slice()?;
+        if sl.len() != dim {
+            return Err(PyValueError::new_err(format!(
+                "x0 length {} does not match dimension {}",
+                sl.len(),
+                dim
+            )));
+        }
+        Some(Array1::from_vec(sl.to_vec()))
+    } else {
+        None
+    };
+    let seed_view = seed_arr.as_ref().map(|a| a.view());
+    let obj = CallableObjective {
+        fn_: obj_fn,
+        bounds,
+    };
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed ^ 0xd1c_00b0);
+    let result = match grad_fn {
+        Some(grad_fn) => {
+            let grad = CallablePyGradient { fn_: grad_fn, dim };
+            crate::methods::dmc_population::run_dmc_population_seeded(
+                &obj,
+                Some(&grad),
+                budget,
+                seed,
+                target_n,
+                steps_per_control,
+                crate::methods::dmc_population::DEFAULT_BETA0,
+                seed_view,
+                &mut rng,
+            )
+        }
+        None => crate::methods::dmc_population::run_dmc_population_seeded::<
+            _,
+            CallablePyGradient,
+            _,
+        >(
+            &obj,
+            None,
+            budget,
+            seed,
+            target_n,
+            steps_per_control,
+            crate::methods::dmc_population::DEFAULT_BETA0,
+            seed_view,
+            &mut rng,
+        ),
+    };
+    let out = PyDict::new(py);
+    out.set_item("best_val", result.best_val)?;
+    out.set_item(
+        "best_pos",
+        PyArray1::from_slice(py, result.best_pos.as_slice().unwrap()),
+    )?;
+    out.set_item("n_evals", result.n_evals)?;
+    out.set_item("n_grads", result.n_grads)?;
+    out.set_item("final_population", result.final_population)?;
+    out.set_item("controls", result.controls)?;
+    Ok(out.into())
+}
+
+/// Gap-Proportional Metropolis Descent (GPMD).
+///
+/// Derived operating law: T = (1/2)·(f−f_best)/d so that the dimensionless
+/// temperature θ = T d / gap equals θ⋆ = 1/2, inside the positive state-gain
+/// window θ ∈ (0, 2) of the ES-sphere Metropolis model. See
+/// `docs/derivations/gpmd_algorithm.org`.
+#[pyfunction]
+#[pyo3(signature = (obj_fn, low, high, budget, seed = 0, grad_fn = None, x0 = None))]
+fn gpmd_optimize(
+    py: Python<'_>,
+    obj_fn: Py<PyAny>,
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+    budget: usize,
+    seed: u64,
+    grad_fn: Option<Py<PyAny>>,
+    x0: Option<PyReadonlyArray1<'_, f64>>,
+) -> PyResult<Py<PyDict>> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    validate_box_bounds(&low_vec, &high_vec)?;
+    if budget == 0 {
+        return Err(PyValueError::new_err("budget must be positive"));
+    }
+    let dim = low_vec.len();
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
+    let seed_arr = if let Some(x0) = x0 {
+        let sl = x0.as_slice()?;
+        if sl.len() != dim {
+            return Err(PyValueError::new_err(format!(
+                "x0 length {} does not match dimension {}",
+                sl.len(),
+                dim
+            )));
+        }
+        Some(Array1::from_vec(sl.to_vec()))
+    } else {
+        None
+    };
+    let seed_view = seed_arr.as_ref().map(|a| a.view());
+    let obj = CallableObjective {
+        fn_: obj_fn,
+        bounds,
+    };
+    let result = match grad_fn {
+        Some(grad_fn) => {
+            let grad = CallablePyGradient { fn_: grad_fn, dim };
+            crate::methods::gpmd::gpmd_optimize(&obj, Some(&grad), budget, seed, seed_view)
+        }
+        None => crate::methods::gpmd::gpmd_optimize::<_, CallablePyGradient>(
+            &obj, None, budget, seed, seed_view,
+        ),
+    };
+    let out = PyDict::new(py);
+    out.set_item("best_val", result.best_val)?;
+    out.set_item(
+        "best_pos",
+        PyArray1::from_slice(py, result.best_pos.as_slice().unwrap()),
+    )?;
+    out.set_item("n_evals", result.n_evals)?;
+    out.set_item("n_grads", result.n_grads)?;
+    out.set_item("n_accept", result.n_accept)?;
+    out.set_item("n_propose", result.n_propose)?;
+    Ok(out.into())
+}
+
+/// Budget-Feasible Window Temperature (BFWT / D11).
+///
+/// Clamps design temperature T_des = (1/2)·gap/d into the D6∩D7 window
+/// [b_hat/log(B+e), 2·gap/d]. When `barrier_hat` is 0, recovers GPMD.
+/// Derivation: `proofs/d11_budget_feasible_temp.py`. Local law under the
+/// stated models only — not a dual-annealing field-SOTA claim.
+#[pyfunction]
+#[pyo3(signature = (obj_fn, low, high, budget, seed = 0, barrier_hat = 0.0, grad_fn = None, x0 = None))]
+fn bfwt_optimize(
+    py: Python<'_>,
+    obj_fn: Py<PyAny>,
+    low: PyReadonlyArray1<'_, f64>,
+    high: PyReadonlyArray1<'_, f64>,
+    budget: usize,
+    seed: u64,
+    barrier_hat: f64,
+    grad_fn: Option<Py<PyAny>>,
+    x0: Option<PyReadonlyArray1<'_, f64>>,
+) -> PyResult<Py<PyDict>> {
+    let low_vec = low.as_slice()?.to_vec();
+    let high_vec = high.as_slice()?.to_vec();
+    validate_box_bounds(&low_vec, &high_vec)?;
+    if budget == 0 {
+        return Err(PyValueError::new_err("budget must be positive"));
+    }
+    if !barrier_hat.is_finite() || barrier_hat < 0.0 {
+        return Err(PyValueError::new_err(
+            "barrier_hat must be a finite non-negative float",
+        ));
+    }
+    let dim = low_vec.len();
+    let bounds = Bounds::new(Array1::from_vec(low_vec), Array1::from_vec(high_vec), 1e-9);
+    let seed_arr = if let Some(x0) = x0 {
+        let sl = x0.as_slice()?;
+        if sl.len() != dim {
+            return Err(PyValueError::new_err(format!(
+                "x0 length {} does not match dimension {}",
+                sl.len(),
+                dim
+            )));
+        }
+        Some(Array1::from_vec(sl.to_vec()))
+    } else {
+        None
+    };
+    let seed_view = seed_arr.as_ref().map(|a| a.view());
+    let obj = CallableObjective {
+        fn_: obj_fn,
+        bounds,
+    };
+    let result = match grad_fn {
+        Some(grad_fn) => {
+            let grad = CallablePyGradient { fn_: grad_fn, dim };
+            crate::methods::bfwt::bfwt_optimize(
+                &obj,
+                Some(&grad),
+                budget,
+                seed,
+                barrier_hat,
+                seed_view,
+            )
+        }
+        None => crate::methods::bfwt::bfwt_optimize::<_, CallablePyGradient>(
+            &obj,
+            None,
+            budget,
+            seed,
+            barrier_hat,
+            seed_view,
+        ),
+    };
+    let out = PyDict::new(py);
+    out.set_item("best_val", result.best_val)?;
+    out.set_item(
+        "best_pos",
+        PyArray1::from_slice(py, result.best_pos.as_slice().unwrap()),
+    )?;
+    out.set_item("n_evals", result.n_evals)?;
+    out.set_item("n_grads", result.n_grads)?;
+    out.set_item("n_accept", result.n_accept)?;
+    out.set_item("last_mode", result.last_mode.as_str())?;
+    Ok(out.into())
+}
+
 /// Runs the Thompson-allocated portfolio global optimizer.
 ///
 /// One generic driver with a single budget knob: a discounted
@@ -1636,6 +1935,9 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gle_langevin_preconditioned, m)?)?;
     m.add_function(wrap_pyfunction!(gle_langevin_preconditioned_objective, m)?)?;
     m.add_function(wrap_pyfunction!(run_qmc, m)?)?;
+    m.add_function(wrap_pyfunction!(dmc_population_optimize, m)?)?;
+    m.add_function(wrap_pyfunction!(gpmd_optimize, m)?)?;
+    m.add_function(wrap_pyfunction!(bfwt_optimize, m)?)?;
     m.add_function(wrap_pyfunction!(global_optimize, m)?)?;
     m.add_function(wrap_pyfunction!(global_optimize_objective, m)?)?;
     Ok(())

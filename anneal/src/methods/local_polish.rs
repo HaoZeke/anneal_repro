@@ -4,7 +4,7 @@
 use eindir_core::Bounds;
 use eindir_core::Gradient;
 use eindir_core::Objective;
-use ndarray::Array1;
+use ndarray::{Array1, Array2};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
@@ -419,30 +419,42 @@ where
         n_starts,
         crate::runner::qmc_skip_from_seed(seed),
     );
-    let mut screened = Vec::with_capacity(n_starts);
-    let mut n_evals = 0usize;
-    let mut best_pos = bounds.clip(starts.row(0));
-    let mut best_val = f64::INFINITY;
-
-    for start in starts.outer_iter() {
+    // Clip starts into a dense matrix, then batch-evaluate in parallel.
+    let mut clipped = Array2::<f64>::zeros((n_starts, bounds.dims));
+    for (i, start) in starts.outer_iter().enumerate() {
         let pos = bounds.clip(start);
-        let value = obj.eval(pos.view());
-        n_evals += 1;
-        if value.is_finite() {
-            if value < best_val {
-                best_val = value;
-                best_pos = pos.clone();
-            }
-            screened.push((value, pos));
-        }
+        clipped.row_mut(i).assign(&pos);
     }
+    // Trait eval_batch: Python overrides for single-GIL / process-pool walkers;
+    // native types may use Rayon in their own override. Never Rayon over
+    // Python::attach here (GIL deadlock).
+    let values = obj.eval_batch(clipped.view());
+    let n_evals_screen = values.len();
+    let mut screened: Vec<(f64, Array1<f64>)> = values
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &value)| {
+            if value.is_finite() {
+                Some((value, clipped.row(i).to_owned()))
+            } else {
+                None
+            }
+        })
+        .collect();
     screened.sort_by(|left, right| left.0.total_cmp(&right.0));
+    let (mut best_pos, mut best_val) = if let Some((v, p)) = screened.first() {
+        (p.clone(), *v)
+    } else {
+        (bounds.clip(starts.row(0)), f64::INFINITY)
+    };
 
     let polish_limit = if top_k == 0 {
         screened.len()
     } else {
         top_k.min(screened.len())
     };
+    // Serial polish of top-k: Python gradients cannot run under Rayon (GIL).
+    let mut n_evals = n_evals_screen;
     let mut n_grads = 0usize;
     let mut n_polished = 0usize;
     let mut polished_values = Vec::with_capacity(polish_limit);
