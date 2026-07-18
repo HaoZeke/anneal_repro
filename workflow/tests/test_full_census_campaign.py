@@ -18,5 +18,6 @@ def test_toms_campaign_uses_complete_eligible_census():
     assert len(rows) == 209
     assert len({row["problem"] for row in rows}) == 209
     assert config["sota_seeds"] == 3
-    assert len(methods) == 12
-    assert len(rows) * config["sota_seeds"] * len(methods) == 7524
+    assert "dmc_pop" in methods
+    assert len(methods) == 13
+    assert len(rows) * config["sota_seeds"] * len(methods) == 8151
