@@ -24,11 +24,15 @@ needs a system installation of anneal or CUTEst.
   table referenced against the exact energy difference (exp2), and the paired
   32-seed trajectory shift with and without compensated update + log-domain
   acceptance (exp3/exp4, summarized).
-- *TOMS comparison*: a frozen, hash-selected CUTEst population stratified by
-  constraint class and dimension. Every problem--seed--method cell retains a
-  status and split objective/gradient counts. The matrix includes annealing,
-  CMA-ES, differential evolution, SciPy, Py-BOBYQA, Nevergrad NGOpt, and
-  TuRBO-1 controls.
+- *TOMS comparison*: the complete frozen eligible CUTEst census (209
+  unconstrained or bound-constrained problems, dimensions 1--30), with
+  constraint class and dimension bands as reporting strata. Every
+  problem--seed--method cell retains a status and split objective/gradient
+  counts. The thirteen-method matrix includes the portfolio and its legacy
+  policy, the standalone =dmc_pop= population-diffusion arm, classical
+  Boltzmann annealing, a per-band hybrid, CMA-ES with and without restarts,
+  differential evolution, SciPy basin hopping and dual annealing, Py-BOBYQA,
+  Nevergrad NGOpt, and TuRBO-1 controls.
 - *Exploratory full CUTEst study*: the native-size unconstrained and
   bound-constrained suite, summarized with performance, data, and
   accuracy--cost profiles.
