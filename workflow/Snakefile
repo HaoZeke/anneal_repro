@@ -300,11 +300,25 @@ rule cutest_figures:
         """
 
 
+def anneal_vendor_pin() -> str:
+    """Vendored anneal commit from anneal/.gitrepo; shard results depend on it."""
+    gitrepo = Path(config.get("anneal_dir", "anneal")) / ".gitrepo"
+    try:
+        for line in gitrepo.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("commit ="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return "unpinned"
+
+
 rule sota_shard:
     output:
         RESULTS / "sota-shards" / "sota_shard_{i}.csv",
     params:
         cache=lambda w: f"{RESULTS}/sota-shards/.cache-{w.i}",
+        vendor_pin=anneal_vendor_pin(),
     shell:
         """
         mkdir -p {RESULTS}/sota-shards {ROOT}/{params.cache}
