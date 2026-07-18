@@ -1,7 +1,7 @@
 {
-  "title": "anneal_repro: reproducibility harness for Typed Component Algebras for Simulated Annealing and Markov-Chain Search",
+  "title": "anneal_repro: reproducibility harness for the anneal budget-only portfolio paper",
   "upload_type": "software",
-  "description": "Pinned Snakemake and pixi reproducibility harness for the paper Typed Component Algebras for Simulated Annealing and Markov-Chain Search. The archive contains the anneal source pinned by git-subrepo, proof witnesses, the TLA+ workflow specification, finite-precision experiments, CUTEst summary artifacts, benchmark figures, and the manifest from the completed elja run.",
+  "description": "Pinned Snakemake and pixi reproducibility harness for the paper anneal: A Budget-Only Portfolio Algorithm for Bound-Constrained Global Optimization with Finite-Budget Annealing Theory. The archive contains the anneal source pinned by git-subrepo, proof witnesses, the TLA+ workflow specification, finite-precision experiments, CUTEst summary artifacts, benchmark figures, and the manifest from the completed elja run.",
   "creators": [
     {
       "name": "Goswami, Rohit",
@@ -32,7 +32,7 @@
   ],
   "access_right": "open",
   "license": "MIT",
-  "version": "0.4.0",
+  "version": "1.0.0",
   "language": "eng",
   "keywords": [
     "simulated annealing",

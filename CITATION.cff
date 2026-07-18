@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "anneal_repro: reproducibility harness for Typed Component Algebras for Simulated Annealing and Markov-Chain Search"
+title: "anneal_repro: reproducibility harness for the anneal budget-only portfolio paper"
 message: "If you use this reproduction package, please cite the paper and the anneal software."
 type: software
 authors:
@@ -21,7 +21,7 @@ repository-code: "https://github.com/HaoZeke/anneal_repro"
 license: MIT
 references:
   - type: article
-    title: "Typed Component Algebras for Simulated Annealing and Markov-Chain Search"
+    title: "anneal: A Budget-Only Portfolio Algorithm for Bound-Constrained Global Optimization with Finite-Budget Annealing Theory"
     authors:
       - family-names: "Goswami"
         given-names: "Rohit"
