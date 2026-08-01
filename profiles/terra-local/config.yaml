@@ -1,0 +1,10 @@
+# Local-executor profile for the terra single node (32 cores, 46 GB).
+#
+# Native-dimension CUTEst shards can hold multi-GB solver state (CMA-ES
+# covariance at native D), so concurrency is memory-bound, not core-bound.
+cores: 32
+jobs: 6
+keep-going: true
+printshellcmds: true
+rerun-incomplete: true
+latency-wait: 30
