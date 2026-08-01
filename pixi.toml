@@ -45,6 +45,7 @@ chemparseplot = ">=1.7"
 cma = ">=4.4"
 nevergrad = "==1.0.12"
 py-bobyqa = "==1.5.0"
+coco-experiment = ">=2.7"
 
 [feature.pdfo.dependencies]
 numpy = ">=1.26,<2"
