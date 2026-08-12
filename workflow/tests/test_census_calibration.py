@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from workflow.jcc.calibrate_census import CalibrationFailure, calibrate_records, run_config
+from workflow.jcc.read_census_radius import validated_radius
 
 
 SIGNATURE = "41" * 32
@@ -134,3 +135,19 @@ def test_config_materializes_one_artifact_per_declared_signature(tmp_path: Path)
     assert artifact["census_radius"] == 99.0
     assert artifact["source"] == pool.name
     assert artifact["source_sha256"] == hashlib.sha256(pool.read_bytes()).hexdigest()
+
+
+def test_submission_radius_requires_a_complete_calibration_artifact() -> None:
+    artifact = calibrate_records(
+        records=records(),
+        expected_signature=SIGNATURE,
+        expected_schema=SCHEMA,
+        minimum_pairs=100,
+        quantile=0.99,
+        quantile_method="nearest-rank-v1",
+    )
+    assert validated_radius(artifact) == 99.0
+
+    artifact["sample_count"] = 99
+    with pytest.raises(ValueError, match="sample count"):
+        validated_radius(artifact)
