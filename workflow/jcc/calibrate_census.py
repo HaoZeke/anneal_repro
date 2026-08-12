@@ -11,7 +11,10 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-import yaml
+try:
+    import yaml
+except ModuleNotFoundError:
+    yaml = None
 
 
 class CalibrationFailure(ValueError):
@@ -255,10 +258,24 @@ def run_config(config_path: Path) -> list[Path]:
     """Materialize every system declared by one calibration configuration."""
     config_path = config_path.resolve()
     try:
-        with config_path.open(encoding="utf-8") as stream:
-            config = _mapping(yaml.safe_load(stream), "configuration")
-    except (OSError, yaml.YAMLError) as error:
+        text = config_path.read_text(encoding="utf-8")
+        if config_path.suffix == ".json":
+            raw_config = json.loads(text)
+        else:
+            if yaml is None:
+                raise CalibrationFailure(
+                    "PyYAML is required for non-JSON calibration configurations"
+                )
+            raw_config = yaml.safe_load(text)
+        config = _mapping(raw_config, "configuration")
+    except (OSError, json.JSONDecodeError) as error:
         raise CalibrationFailure(f"cannot read configuration {config_path}: {error}") from error
+    except Exception as error:
+        if yaml is not None and isinstance(error, yaml.YAMLError):
+            raise CalibrationFailure(
+                f"cannot read configuration {config_path}: {error}"
+            ) from error
+        raise
     if config.get("schema_version") != 1:
         raise CalibrationFailure("configuration schema_version must equal 1")
     quantile = config.get("quantile")
