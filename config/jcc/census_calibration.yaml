@@ -1,0 +1,21 @@
+schema_version: 1
+quantile: 0.99
+quantile_method: nearest-rank-v1
+minimum_pairs: 100
+systems:
+  - name: lj75
+    signature_manifest: ../../development/jcc/signatures/lj75.json
+    input: ../../development/jcc/census_pairs/lj75.jsonl
+    output: ../../results/jcc/calibration/lj75.json
+  - name: lj98
+    signature_manifest: ../../development/jcc/signatures/lj98.json
+    input: ../../development/jcc/census_pairs/lj98.jsonl
+    output: ../../results/jcc/calibration/lj98.json
+  - name: lj102
+    signature_manifest: ../../development/jcc/signatures/lj102.json
+    input: ../../development/jcc/census_pairs/lj102.jsonl
+    output: ../../results/jcc/calibration/lj102.json
+  - name: lj104
+    signature_manifest: ../../development/jcc/signatures/lj104.json
+    input: ../../development/jcc/census_pairs/lj104.jsonl
+    output: ../../results/jcc/calibration/lj104.json
