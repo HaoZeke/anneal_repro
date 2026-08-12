@@ -88,6 +88,17 @@ def calibrate_records(
         "right_configuration_id",
         "left_minimum_id",
         "right_minimum_id",
+        "left_seed",
+        "right_seed",
+        "perturbation_sigma",
+        "left_quench_evaluations",
+        "right_quench_evaluations",
+        "left_energy",
+        "right_energy",
+        "left_gradient_norm",
+        "right_gradient_norm",
+        "left_ira_distance",
+        "right_ira_distance",
         "signature_digest",
         "descriptor_schema",
         "distance",
@@ -120,6 +131,49 @@ def calibrate_records(
             raise CalibrationFailure(f"pair {pair_id} descriptor schema does not match")
         if row["left_minimum_id"] != row["right_minimum_id"]:
             raise CalibrationFailure(f"pair {pair_id} does not share an exact minimum")
+        seeds = (row["left_seed"], row["right_seed"])
+        if any(
+            isinstance(seed, bool) or not isinstance(seed, int) or seed < 0
+            for seed in seeds
+        ):
+            raise CalibrationFailure(f"pair {pair_id} seeds must be nonnegative integers")
+        if seeds[0] == seeds[1]:
+            raise CalibrationFailure(f"pair {pair_id} perturbations must be independent")
+        sigma = row["perturbation_sigma"]
+        if (
+            isinstance(sigma, bool)
+            or not isinstance(sigma, (int, float))
+            or not math.isfinite(float(sigma))
+            or float(sigma) <= 0.0
+        ):
+            raise CalibrationFailure(f"pair {pair_id} perturbation sigma must be finite and positive")
+        for field in ("left_quench_evaluations", "right_quench_evaluations"):
+            value = row[field]
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise CalibrationFailure(f"pair {pair_id} quench evaluations must be positive integers")
+        for field in (
+            "left_energy",
+            "right_energy",
+            "left_gradient_norm",
+            "right_gradient_norm",
+            "left_ira_distance",
+            "right_ira_distance",
+        ):
+            value = row[field]
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
+                raise CalibrationFailure(f"pair {pair_id} {field} must be finite")
+        for field in (
+            "left_gradient_norm",
+            "right_gradient_norm",
+            "left_ira_distance",
+            "right_ira_distance",
+        ):
+            if float(row[field]) < 0.0:
+                raise CalibrationFailure(f"pair {pair_id} {field} cannot be negative")
         distance = row["distance"]
         if isinstance(distance, bool) or not isinstance(distance, (int, float)):
             raise CalibrationFailure(f"pair {pair_id} distance must be numeric")
