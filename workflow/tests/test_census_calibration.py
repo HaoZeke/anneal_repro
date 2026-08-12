@@ -103,28 +103,24 @@ def test_config_materializes_one_artifact_per_declared_signature(tmp_path: Path)
         encoding="utf-8",
     )
     output = tmp_path / "lj75-calibration.json"
-    config = tmp_path / "calibration.yaml"
+    config = tmp_path / "calibration.json"
     config.write_text(
-        "\n".join(
-            [
-                "schema_version: 1",
-                "quantile: 0.99",
-                "quantile_method: nearest-rank-v1",
-                "minimum_pairs: 100",
-                "systems:",
-                "  - name: lj75",
-                f"    signature_digest: '{SIGNATURE}'",
-                f"    input: '{pool}'",
-                f"    output: '{output}'",
-                "    descriptor_schema:",
-                "      schema: multiscale-soap-mean",
-                "      version: 3",
-                "      hyperparameters:",
-                "        cutoffs: '2.5,3.5,5.0 sigma'",
-                "        normalization: block-l2",
-                "      species_channels: [18]",
-                "",
-            ]
+        json.dumps(
+            {
+                "schema_version": 1,
+                "quantile": 0.99,
+                "quantile_method": "nearest-rank-v1",
+                "minimum_pairs": 100,
+                "systems": [
+                    {
+                        "name": "lj75",
+                        "signature_digest": SIGNATURE,
+                        "input": str(pool),
+                        "output": str(output),
+                        "descriptor_schema": SCHEMA,
+                    }
+                ],
+            }
         ),
         encoding="utf-8",
     )
