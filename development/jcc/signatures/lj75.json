@@ -1,0 +1,20 @@
+{
+  "artifact_schema_version": 1,
+  "system": "lj75",
+  "signature_digest": "afe4a3a7beb7606cba8646c6c56fe17f364e3a578de35b08ee6d5144f76c5ba3",
+  "descriptor_schema": {"schema":"jcc-lj-multiscale-soap-ace","version":1,"hyperparameters":{"ace":"nu=3,nmax=2,lmax=3,cutoff=2.5","blocks":"soap-mean,soap-variance,ace-nu3-mean","normalization":"block-l2-v1","soap":"nmax=3,lmax=6,cutoff=3.5"},"species_channels":[18]},
+  "reference_source": "https://www-wales.ch.cam.ac.uk/~jon/structures/LJ/points/75",
+  "reference_sha256": "dcacf738fc99d1bd81cc3de45c6bc3f208af094cb2a035b12cb0e880fe47dd10",
+  "published_reference_energy": -3.97492330999999979e2,
+  "calibration_reference_energy": -3.97492330982875956e2,
+  "calibration_reference_gradient_norm": 1.19014946939667649e-5,
+  "calibration_reference_ira_distance": 3.76277356083396129e-5,
+  "calibration_reference_evaluations": 114,
+  "pair_count": 200,
+  "identity_contract": {"energy_abs_tolerance": 1e-7,"gradient_norm_tolerance": 1e-5,"ira_distance_tolerance": 1e-4},
+  "attempt_count": 368,
+  "quench_rejections": 0,
+  "identity_rejections": 168,
+  "base_seed": 7500000,
+  "perturbation_sigma": 1.00000000000000002e-2
+}
