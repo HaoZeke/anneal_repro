@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -234,6 +235,17 @@ def _read_jsonl(path: Path) -> list[Mapping[str, Any]]:
     return rows
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+    except OSError as error:
+        raise CalibrationFailure(f"cannot hash calibration pool {path}: {error}") from error
+    return digest.hexdigest()
+
+
 def _resolve(base: Path, value: Any, context: str) -> Path:
     if not isinstance(value, str) or not value:
         raise CalibrationFailure(f"{context} path must be nonempty")
@@ -311,7 +323,8 @@ def run_config(config_path: Path) -> list[Path]:
         if signature in signatures:
             raise CalibrationFailure(f"system signature {signature} is declared more than once")
         signatures.add(signature)
-        pool_path = _resolve(base, system.get("input"), f"system {name} input")
+        source = system.get("input")
+        pool_path = _resolve(base, source, f"system {name} input")
         output_path = _resolve(base, system.get("output"), f"system {name} output")
         artifact = calibrate_records(
             records=_read_jsonl(pool_path),
@@ -322,7 +335,8 @@ def run_config(config_path: Path) -> list[Path]:
             quantile_method=method,
         )
         artifact["system"] = name
-        artifact["source"] = str(pool_path)
+        artifact["source"] = source
+        artifact["source_sha256"] = _sha256(pool_path)
         _write_json(output_path, artifact)
         written.append(output_path)
     return written
