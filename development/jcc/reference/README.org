@@ -1,0 +1,14 @@
+#+TITLE: Lennard-Jones development references
+
+The files in this directory are immutable external inputs used only to
+calibrate the descriptor census radius.  They are the published global-minimum
+coordinates from the Cambridge Cluster Database:
+
+- =lj75.points=: https://www-wales.ch.cam.ac.uk/~jon/structures/LJ/points/75
+- =lj98.points=: https://www-wales.ch.cam.ac.uk/~jon/structures/LJ/points/98
+- =lj102.points=: https://www-wales.ch.cam.ac.uk/~jon/structures/LJ/points/102
+- =lj104.points=: https://www-wales.ch.cam.ac.uk/~jon/structures/LJ/points/104
+
+=SHA256SUMS= pins the downloaded byte streams.  The development calibrator
+perturbs and requenches these references; the held-out searches never read
+them.
