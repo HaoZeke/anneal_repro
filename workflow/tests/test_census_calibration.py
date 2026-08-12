@@ -1,4 +1,5 @@
 import json
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -115,8 +116,8 @@ def test_config_materializes_one_artifact_per_declared_signature(tmp_path: Path)
                     {
                         "name": "lj75",
                         "signature_digest": SIGNATURE,
-                        "input": str(pool),
-                        "output": str(output),
+                        "input": pool.name,
+                        "output": output.name,
                         "descriptor_schema": SCHEMA,
                     }
                 ],
@@ -131,4 +132,5 @@ def test_config_materializes_one_artifact_per_declared_signature(tmp_path: Path)
     artifact = json.loads(output.read_text(encoding="utf-8"))
     assert artifact["system"] == "lj75"
     assert artifact["census_radius"] == 99.0
-    assert artifact["source"] == str(pool)
+    assert artifact["source"] == pool.name
+    assert artifact["source_sha256"] == hashlib.sha256(pool.read_bytes()).hexdigest()
