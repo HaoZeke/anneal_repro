@@ -1,0 +1,146 @@
+from pathlib import Path
+
+import pytest
+
+from workflow.jcc.analyze_molslab import analyze_campaign
+
+
+TARGET = -276.168547
+
+
+def _write_ensemble(
+    root: Path,
+    arm: str,
+    encounters: list[tuple[str, int]],
+    *,
+    aggregate_budget: int = 10_000,
+    bank_slice: int = 500,
+    terminal_ok: bool = True,
+) -> Path:
+    ensemble = root / "h2o2" / arm / f"h2o2-{arm}-0000"
+    workers = ensemble / "workers"
+    workers.mkdir(parents=True)
+    per_replica_budget = aggregate_budget // 4
+    for replica, (status, charged) in enumerate(encounters):
+        worker = workers / f"replica-{replica}"
+        worker.mkdir()
+        detail = (
+            f"found charged={charged} hops=7"
+            if status == "found"
+            else (f"censored charged={charged}")
+        )
+        (worker / "stdout.log").write_text(
+            f"  seed {replica}: best -276.0 eV  hops 7  "
+            f"charged {per_replica_budget}  converged 2/3  arm {arm}\n"
+            f"    encounter target={TARGET:.8f} {detail}\n"
+        )
+        (worker / "stderr.log").write_text("")
+    topology = "shared" if arm == "shared" else "private_per_replica"
+    (ensemble / "run.manifest").write_text(
+        "\n".join(
+            [
+                "campaign=jcc-test",
+                "system=h2o2",
+                f"arm={arm}",
+                f"ensemble=h2o2-{arm}-0000",
+                "replicas=4",
+                f"per_replica_budget={per_replica_budget}",
+                f"aggregate_budget={aggregate_budget}",
+                f"bank_slice={bank_slice}",
+                f"bank_topology={topology}",
+            ]
+        )
+        + "\n"
+    )
+    if terminal_ok:
+        (ensemble / "TERMINAL_OK").touch()
+    return ensemble
+
+
+def test_molecular_campaign_maps_local_hits_to_common_slice_boundaries(
+    tmp_path: Path,
+) -> None:
+    _write_ensemble(
+        tmp_path,
+        "shared",
+        [("found", 501), ("found", 120), ("censored", 2500), ("censored", 2500)],
+    )
+    _write_ensemble(
+        tmp_path,
+        "control",
+        [("censored", 2500)] * 4,
+    )
+
+    summary = analyze_campaign(tmp_path, "h2o2", draws=200, seed=11)
+
+    assert summary["shared"] == [
+        {"hit": True, "first_encounter_charged": 2000, "terminal_charged": 10_000}
+    ]
+    assert summary["control"] == [
+        {"hit": False, "first_encounter_charged": None, "terminal_charged": 10_000}
+    ]
+    assert summary["paired_posterior"]["counts"] == {
+        "neither": 0,
+        "shared_only": 1,
+        "control_only": 0,
+        "both": 0,
+    }
+
+
+def test_molecular_campaign_requires_completed_causal_topologies(
+    tmp_path: Path,
+) -> None:
+    shared = _write_ensemble(
+        tmp_path,
+        "shared",
+        [("censored", 2500)] * 4,
+    )
+    _write_ensemble(
+        tmp_path,
+        "control",
+        [("censored", 2500)] * 4,
+    )
+    manifest = shared / "run.manifest"
+    manifest.write_text(
+        manifest.read_text().replace(
+            "bank_topology=shared", "bank_topology=private_per_replica"
+        )
+    )
+
+    with pytest.raises(ValueError, match="bank_topology=shared"):
+        analyze_campaign(tmp_path, "h2o2", draws=100)
+
+
+def test_molecular_campaign_requires_equal_paired_clocks(tmp_path: Path) -> None:
+    _write_ensemble(
+        tmp_path,
+        "shared",
+        [("censored", 2500)] * 4,
+    )
+    _write_ensemble(
+        tmp_path,
+        "control",
+        [("censored", 2500)] * 4,
+        bank_slice=250,
+    )
+
+    with pytest.raises(ValueError, match="equal budgets and bank slices"):
+        analyze_campaign(tmp_path, "h2o2", draws=100)
+
+
+def test_molecular_campaign_rejects_bad_worker_accounting(tmp_path: Path) -> None:
+    shared = _write_ensemble(
+        tmp_path,
+        "shared",
+        [("censored", 2500)] * 4,
+    )
+    _write_ensemble(
+        tmp_path,
+        "control",
+        [("censored", 2500)] * 4,
+    )
+    output = shared / "workers/replica-2/stdout.log"
+    output.write_text(output.read_text().replace("charged 2500", "charged 2499", 1))
+
+    with pytest.raises(ValueError, match="terminal charge 2500"):
+        analyze_campaign(tmp_path, "h2o2", draws=100)
