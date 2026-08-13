@@ -169,7 +169,11 @@ def _reanalyze(archive: Path, summary_path: Path, system: str) -> None:
             raise ProductionSealError(
                 f"raw evidence in {archive} does not revalidate: {error}"
             ) from error
-    if regenerated != summary:
+    canonical_regenerated = json.dumps(
+        regenerated, sort_keys=True, separators=(",", ":")
+    )
+    canonical_summary = json.dumps(summary, sort_keys=True, separators=(",", ":"))
+    if canonical_regenerated != canonical_summary:
         raise ProductionSealError(f"summary {summary_path} does not match raw evidence")
 
 
