@@ -198,9 +198,14 @@ def calibrate_records(
     ranked = sorted(canonical, key=lambda row: (row["distance"], row["pair_id"]))
     rank = math.ceil(quantile * len(ranked))
     canonical.sort(key=lambda row: row["pair_id"])
+    canonical_source = "".join(
+        json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
+        for row in canonical
+    ).encode("utf-8")
     return {
         "artifact_schema_version": 1,
         "signature_digest": expected_signature,
+        "source_sha256": hashlib.sha256(canonical_source).hexdigest(),
         "descriptor_schema": schema,
         "quantile": quantile,
         "quantile_method": quantile_method,
