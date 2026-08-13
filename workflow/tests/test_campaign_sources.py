@@ -19,17 +19,18 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _tracked_vendored_paths() -> list[Path]:
-    output = subprocess.check_output(
-        ["git", "ls-files", "-z", "anneal"],
-        cwd=ROOT,
-    )
-    return [Path(item.decode()) for item in output.split(b"\0") if item]
+def _read_manifest(path: Path) -> dict[str, str]:
+    return {
+        line.split(maxsplit=1)[1]: line.split(maxsplit=1)[0]
+        for line in path.read_text().splitlines()
+        if line
+    }
 
 
 def test_hard_lj_source_is_reconstructible_from_vendored_source(tmp_path: Path) -> None:
     metadata = json.loads((SOURCE_DIR / "hard-lj-source.json").read_text())
     patch = SOURCE_DIR / metadata["patch"]
+    base_manifest = SOURCE_DIR / metadata["base_sha256sums"]
     expected_manifest = SOURCE_DIR / metadata["target_sha256sums"]
 
     assert metadata["base_commit"] == "4e11d29b375fb31bbd50f9c396e9e3124e6075b2"
@@ -38,13 +39,15 @@ def test_hard_lj_source_is_reconstructible_from_vendored_source(tmp_path: Path) 
 
     reconstructed = tmp_path / "anneal-hard-lj"
     reconstructed.mkdir()
-    for tracked in _tracked_vendored_paths():
-        relative = tracked.relative_to("anneal")
-        if relative == Path(".gitrepo"):
-            continue
+    base = _read_manifest(base_manifest)
+    for name, digest in base.items():
+        relative = Path(name)
+        source = ROOT / "anneal" / relative
+        assert source.is_file()
+        assert _sha256(source) == digest
         destination = reconstructed / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / tracked, destination)
+        shutil.copy2(source, destination)
 
     subprocess.run(
         ["git", "apply", "--no-index", str(patch)],
@@ -57,9 +60,5 @@ def test_hard_lj_source_is_reconstructible_from_vendored_source(tmp_path: Path) 
         for path in reconstructed.rglob("*")
         if path.is_file()
     }
-    expected = {
-        line.split(maxsplit=1)[1]: line.split(maxsplit=1)[0]
-        for line in expected_manifest.read_text().splitlines()
-        if line
-    }
+    expected = _read_manifest(expected_manifest)
     assert actual == expected
