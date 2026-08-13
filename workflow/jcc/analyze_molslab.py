@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Iterable
 
 from workflow.jcc.analyze_hard_lj import EnsembleOutcome, paired_posterior
+from workflow.jcc.artifact_integrity import verify_sha256s
 
 
 TARGETS = {
@@ -52,6 +53,7 @@ class MolecularEnsemble:
 def _manifest(ensemble: Path) -> dict[str, str]:
     if not (ensemble / "TERMINAL_OK").is_file():
         raise ValueError(f"ensemble {ensemble} has no TERMINAL_OK marker")
+    verify_sha256s(ensemble)
     path = ensemble / "run.manifest"
     try:
         lines = path.read_text().splitlines()

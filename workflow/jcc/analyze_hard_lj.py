@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from workflow.jcc.artifact_integrity import verify_sha256s
+
 
 REFERENCES = {
     "lj75": -397.492331,
@@ -244,6 +246,7 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
     terminal_marker = ensemble / "TERMINAL_OK"
     if not terminal_marker.is_file():
         raise ValueError(f"ensemble {ensemble} has no TERMINAL_OK marker")
+    verify_sha256s(ensemble)
     manifest_path = ensemble / "run.manifest"
     try:
         lines = manifest_path.read_text().splitlines()
