@@ -129,7 +129,10 @@ python workflow/jcc/analyze_hard_lj.py \
 
 The analyzer reconstructs first encounter at common slice boundaries and
 charges the sum of all four replica ledgers. Runs without an encounter stay
-censored at the terminal aggregate budget. Terminal hit inference uses the
+censored at the manifest's terminal aggregate budget, including any charged
+terminal diagnostics that follow the last slice. It accepts only ensembles
+with a =TERMINAL_OK= marker and requires equal declared budgets in each paired
+shared/control comparison. Terminal hit inference uses the
 paired four-cell outcomes (neither, shared only, control only, both) with a
 Jeffreys--Dirichlet prior, rather than treating paired arms as independent
 binomial samples. Nested sampling remains a separate search control; INLA is
