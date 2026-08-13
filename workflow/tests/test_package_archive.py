@@ -35,6 +35,9 @@ def _tagged_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "source"
     repo.mkdir()
     _git(repo, "init", "--initial-branch=main")
+    (repo / ".gitignore").write_text(
+        ".pytest_cache/\n*.tar.xz\n", encoding="utf-8"
+    )
     (repo / "README.org").write_text("reproducible\n", encoding="utf-8")
     (repo / "results_split").mkdir()
     (repo / "results_split" / "MANIFEST.txt").write_text(
@@ -72,6 +75,7 @@ def test_package_contains_only_the_tagged_tree(tmp_path: Path) -> None:
     with tarfile.open(archive, mode="r:xz") as bundle:
         assert sorted(bundle.getnames()) == [
             "anneal_repro-v1.2.3",
+            "anneal_repro-v1.2.3/.gitignore",
             "anneal_repro-v1.2.3/README.org",
             "anneal_repro-v1.2.3/results_split",
             "anneal_repro-v1.2.3/results_split/MANIFEST.txt",
