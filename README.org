@@ -220,6 +220,11 @@ python -m workflow.jcc.package_production dist/jcc-production \
 sha256sum --check dist/anneal-jcc-production.tar.xz.sha256
 #+end_src
 
+The packager repeats the closed-world seal check and raw-evidence reanalysis
+immediately before creating the companion archive. It therefore refuses a
+root whose checksums are internally consistent but whose stored summaries no
+longer reproduce from the sealed campaign traces.
+
 After downloading the deposit, verify both the transported archive and every
 sealed scientific capsule:
 
