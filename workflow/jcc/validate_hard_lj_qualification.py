@@ -304,11 +304,15 @@ def _validate_slice(
         raise QualificationError(
             f"{context} attempted catalog validation requires slice_sampled_basin"
         )
-    if validation == "rejected" and adoption != "rejected":
+    if family == "catalog_sample" and validation == "rejected" and adoption != "rejected":
         raise QualificationError(
             f"{context} rejected validation requires rejected adoption"
         )
-    if validation == "accepted" and adoption not in {"adopted", "not_improved"}:
+    if (
+        family == "catalog_sample"
+        and validation == "accepted"
+        and adoption not in {"adopted", "not_improved"}
+    ):
         raise QualificationError(
             f"{context} accepted validation requires adopted or not_improved adoption"
         )
