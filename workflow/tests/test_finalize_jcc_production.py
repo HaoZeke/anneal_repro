@@ -8,7 +8,11 @@ import tarfile
 import pytest
 
 from workflow.jcc.artifact_integrity import verify_sha256s
-from workflow.jcc.finalize_production import ProductionSealError, seal_production
+from workflow.jcc.finalize_production import (
+    ProductionSealError,
+    seal_production,
+    validate_sealed_production,
+)
 from workflow.jcc.package_campaign import package_campaign
 from workflow.jcc.package_production import package_production
 from workflow.tests.test_hard_lj_analysis import _write_completed_ensemble
@@ -43,8 +47,28 @@ def test_seals_a_revalidated_complete_production_set(tmp_path: Path) -> None:
     assert marker.read_text(encoding="utf-8") == "sealed JCC production evidence\n"
     assert len(checksums.read_text(encoding="utf-8").splitlines()) == 7
     verify_sha256s(production)
+    validate_sealed_production(
+        production,
+        systems=SYSTEMS,
+        ensemble_counts=COUNTS,
+    )
     with pytest.raises(ProductionSealError, match="already sealed"):
         seal_production(
+            production,
+            systems=SYSTEMS,
+            ensemble_counts=COUNTS,
+        )
+
+
+def test_sealed_production_verification_rejects_unlisted_files(
+    tmp_path: Path,
+) -> None:
+    production = _capsules(tmp_path)
+    seal_production(production, systems=SYSTEMS, ensemble_counts=COUNTS)
+    (production / "unlisted.txt").write_text("not sealed\n", encoding="utf-8")
+
+    with pytest.raises(ProductionSealError, match="file set"):
+        validate_sealed_production(
             production,
             systems=SYSTEMS,
             ensemble_counts=COUNTS,
