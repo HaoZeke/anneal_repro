@@ -49,7 +49,9 @@ class CampaignEnsemble:
 
 def _trace_slices(path: Path) -> tuple[str, bool, int, list[tuple[int, float | None]]]:
     try:
-        records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        records = [
+            json.loads(line) for line in path.read_text().splitlines() if line.strip()
+        ]
     except (OSError, json.JSONDecodeError) as error:
         raise ValueError(f"cannot read trace {path}: {error}") from error
     if not records or records[0].get("kind") != "manifest_header":
@@ -112,9 +114,13 @@ def trace_ensemble_outcome(
     if len(manifests) != 1:
         raise ValueError("ensemble traces do not share one manifest")
     if replicas != {0, 1, 2, 3}:
-        raise ValueError(f"ensemble replicas must equal [0, 1, 2, 3], got {sorted(replicas)}")
+        raise ValueError(
+            f"ensemble replicas must equal [0, 1, 2, 3], got {sorted(replicas)}"
+        )
     if not math.isfinite(reference) or tolerance < 0.0 or not math.isfinite(tolerance):
-        raise ValueError("reference and tolerance must be finite with nonnegative tolerance")
+        raise ValueError(
+            "reference and tolerance must be finite with nonnegative tolerance"
+        )
 
     by_replica = {replica: slices for _, _, replica, slices in parsed}
     cumulative = [0, 0, 0, 0]
@@ -205,9 +211,7 @@ def paired_posterior(
     )
 
 
-def _completed_ensemble(
-    ensemble: Path, *, system: str, arm: str
-) -> CampaignEnsemble:
+def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEnsemble:
     terminal_marker = ensemble / "TERMINAL_OK"
     if not terminal_marker.is_file():
         raise ValueError(f"ensemble {ensemble} has no TERMINAL_OK marker")
@@ -272,7 +276,9 @@ def analyze_campaign(
     shared_paths = _discover(root, system, "shared")
     control_paths = _discover(root, system, "control")
     if set(shared_paths) != set(control_paths) or not shared_paths:
-        raise ValueError("campaign must contain matching shared/control ensemble indices")
+        raise ValueError(
+            "campaign must contain matching shared/control ensemble indices"
+        )
     indices = sorted(shared_paths)
     for index in indices:
         shared_budget = shared_paths[index].aggregate_budget

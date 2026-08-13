@@ -65,9 +65,7 @@ def test_trace_outcome_uses_paired_slice_boundaries_and_retains_censoring(
     for replica, trace in enumerate(traces):
         _write_trace(trace, replica, [-396.0, -396.5], [5, 5], sharing=False)
 
-    censored = trace_ensemble_outcome(
-        traces, reference=-397.492331, tolerance=1e-4
-    )
+    censored = trace_ensemble_outcome(traces, reference=-397.492331, tolerance=1e-4)
 
     assert not censored.hit
     assert censored.first_encounter_charged is None
@@ -145,11 +143,11 @@ def test_campaign_uses_completed_manifest_budgets_and_requires_equal_pair(
     assert summary["shared"][0]["terminal_charged"] == 44
     assert summary["control"][0]["terminal_charged"] == 44
 
-    control_manifest = (
-        tmp_path / "lj75/control/lj75-control-0000/run.manifest"
-    )
+    control_manifest = tmp_path / "lj75/control/lj75-control-0000/run.manifest"
     control_manifest.write_text(
-        control_manifest.read_text().replace("aggregate_budget=44", "aggregate_budget=48")
+        control_manifest.read_text().replace(
+            "aggregate_budget=44", "aggregate_budget=48"
+        )
     )
     with pytest.raises(ValueError, match="equal aggregate budgets"):
         analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
