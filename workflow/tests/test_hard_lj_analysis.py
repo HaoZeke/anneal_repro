@@ -161,6 +161,8 @@ def test_campaign_uses_completed_manifest_budgets_and_requires_equal_pair(
 
     assert summary["shared"][0]["terminal_charged"] == 44
     assert summary["control"][0]["terminal_charged"] == 44
+    assert summary["posterior_draws"] == 100
+    assert summary["posterior_seed"] == 9
     assert summary["paired_causal_clocks"]["0000"] == {
         "per_replica_budget": 11,
         "aggregate_budget": 44,

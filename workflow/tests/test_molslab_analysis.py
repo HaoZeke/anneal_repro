@@ -102,6 +102,8 @@ def test_molecular_campaign_maps_local_hits_to_common_slice_boundaries(
         "control_only": 0,
         "both": 0,
     }
+    assert summary["posterior_draws"] == 200
+    assert summary["posterior_seed"] == 11
     assert summary["paired_causal_clocks"]["0000"] == {
         "per_replica_budget": 2500,
         "aggregate_budget": 10_000,
