@@ -6,11 +6,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
+import tomllib
 
 import pytest
 
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "package_archive.py"
+PROJECT_ROOT = Path(__file__).parents[2]
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -135,3 +137,13 @@ def test_package_is_reproducible(tmp_path: Path) -> None:
     assert (first / "anneal_repro-v1.2.3.tar.xz").read_bytes() == (
         second / "anneal_repro-v1.2.3.tar.xz"
     ).read_bytes()
+
+
+def test_pixi_package_task_uses_the_release_tag_packager() -> None:
+    config = tomllib.loads((PROJECT_ROOT / "pixi.toml").read_text(encoding="utf-8"))
+    command = config["tasks"]["package-archive"]
+
+    assert "workflow/scripts/package_archive.py" in command
+    assert "$ANNEAL_REPRO_RELEASE_TAG" in command
+    assert "--output-dir dist" in command
+    assert "date " not in command
