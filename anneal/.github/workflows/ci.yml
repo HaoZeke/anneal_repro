@@ -95,6 +95,13 @@ jobs:
       - name: pytest
         run: .venv/bin/python -m pytest pytest/
 
+      - name: Execute quickstart notebook (MyST source)
+        if: runner.os != 'macOS' && matrix.python-version == '3.12'
+        run: |
+          .venv/bin/python -m pip install jupytext nbconvert nbclient ipykernel
+          .venv/bin/python -m jupytext --to ipynb --execute --output - \
+            examples/notebooks/01_quickstart.md > /dev/null
+
   ffi-smoke:
     name: FFI smoke (linux + cargo-c + valgrind)
     runs-on: ubuntu-latest

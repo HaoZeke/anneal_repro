@@ -1,6 +1,6 @@
 [package]
 name = "anneal-core"
-version = "0.7.2"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -15,10 +15,29 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
 default = []
+# Shape matching through the IRA Fortran library. Needs libira on the link
+# path; set IRA_LIB_DIR when building.
+ira = []
+# Exact basin identity by canonical contact-graph labelling through nauty.
+graphkey = ["dep:petgraph", "dep:nauty-pet"]
+# featomic SOAP power spectrum leftover. Off by default because the
+# metatensor C core is built from source by cmake.
+featomic = ["dep:featomic", "dep:metatensor"]
+# Neighbour construction through the vesin cell lists.
+vesin-nl = []
+# Cap'n Proto shared bank. Chains are separate processes.
+bank-rpc = ["dep:capnp"]
 capi = ["eindir-core/capi"]
 python = ["dep:pyo3", "dep:numpy", "dlpk/pyo3", "eindir-core/py-objective"]
+# Examples using an in-process rgpot eindir handle (xtb / CuH2 via
+# libloading). Off by default so LJ builds do not pull rgpot-core.
+# Do not enable rgpot-core/rpc: that needs a host capnp compiler.
+rgpot-ex = ["dep:rgpot-core", "dep:libloading"]
 
 [dependencies]
+petgraph = { version = "0.8", optional = true }
+nauty-pet = { version = "0.14", optional = true }
+
 thiserror   = "2"
 ndarray     = "0.17"
 dlpk        = { version = "0.1.5", features = ["ndarray", "half"] }
@@ -27,20 +46,28 @@ num-traits  = "0.2"
 rand        = "0.9"
 rand_distr  = "0.5"
 rayon       = "1.10"
+sha2        = "0.10"
 pyo3        = { version = "0.26", features = ["extension-module", "abi3-py310"], optional = true }
 numpy       = { version = "0.26", optional = true }
+# Only examples/molecular_cluster, slab_adsorption, and rgpot_minimize.
+rgpot-core = { git = "https://github.com/OmniPotentRPC/rgpot.git", rev = "75896909589cb595a251271851e7c31bc6a9936e", optional = true }
+libloading = { version = "0.8", optional = true }
+capnp = { version = "0.21", optional = true }
+# SOAP power spectrum leftover. featomic 0.6 carries ndarray 0.16;
+# descriptor data crosses as f64 slices. metatensor-static embeds the
+# C core so SLURM tasks do not need LD_LIBRARY_PATH.
+featomic   = { version = "0.6.0", features = ["metatensor-static"], optional = true }
+metatensor = { version = "=0.2.3", optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.6", features = ["html_reports"] }
 proptest  = "1"
 trybuild  = "1.0"
-# Example/integration demo only: minimize an rgpot potential with anneal. Shares
-# the same registry eindir-core + dlpk versions, so one eindir-core compilation
-# backs both.
-rgpot-core = { version = "2.2.0" }
+readcon-core = "0.14"
 
 [build-dependencies]
 cbindgen = "0.29"
+cc = "1"
 
 [package.metadata.capi]
 min_version = "0.10.17"
@@ -72,4 +99,28 @@ harness = false
 
 [[example]]
 name = "rgpot_minimize"
-required-features = ["capi"]
+required-features = ["capi", "rgpot-ex"]
+
+[[example]]
+name = "molecular_cluster"
+required-features = ["rgpot-ex", "featomic", "bank-rpc"]
+
+[[example]]
+name = "slab_adsorption"
+required-features = ["rgpot-ex", "featomic", "bank-rpc"]
+
+[[example]]
+name = "bank_server"
+required-features = ["bank-rpc"]
+
+[[example]]
+name = "bank_peek"
+required-features = ["bank-rpc"]
+
+[[example]]
+name = "catalog_server"
+required-features = ["bank-rpc"]
+
+[[example]]
+name = "lj_census_calibration"
+required-features = ["ira"]

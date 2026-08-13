@@ -58,6 +58,114 @@ fn validate_box_bounds(low: &[f64], high: &[f64]) -> PyResult<()> {
 // Preset parameter holders.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Enhanced-sampling bias.
+//
+// The manuscript's Obj-slot transform, `F_eff(x) = F(x) + V(s(x))`, had no
+// Python surface: the bias module existed in the core and could not be reached
+// from the installed package. A driver written against the bindings therefore
+// could not use the transform the method is described in terms of.
+// ---------------------------------------------------------------------------
+
+/// Well-tempered bias keyed on basin identity rather than a collective
+/// variable.
+///
+/// A grid bias must be told which projection to watch, and fails silently when
+/// the competing structures do not separate along it. Keying on identity
+/// removes the choice: two states are the same basin when their fingerprints
+/// lie within `merge_radius`.
+///
+/// States are flattened `(n_points, 3)` point sets, fingerprinted by sorted
+/// pairwise distances, which is invariant to permutation, translation and
+/// rotation.
+#[pyclass(name = "BasinBias")]
+pub struct PyBasinBias {
+    inner: crate::bias::BasinBias<crate::bias::SortedPairs>,
+}
+
+#[pymethods]
+impl PyBasinBias {
+    #[new]
+    #[pyo3(signature = (n_points, merge_radius = 1e-2, w0 = 0.25, gamma = 5.0))]
+    fn new(n_points: usize, merge_radius: f64, w0: f64, gamma: f64) -> PyResult<Self> {
+        if n_points < 2 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "n_points must be at least 2",
+            ));
+        }
+        if !(gamma > 1.0) || !(w0 > 0.0) || !(merge_radius > 0.0) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "require gamma > 1, w0 > 0, merge_radius > 0",
+            ));
+        }
+        Ok(Self {
+            inner: crate::bias::BasinBias::new(
+                crate::bias::SortedPairs { n_points },
+                merge_radius,
+                w0,
+                gamma,
+            ),
+        })
+    }
+
+    /// Accumulated bias at the basin containing `x`; zero for an unseen basin.
+    ///
+    /// The numpy bridge yields arrays from a different ndarray release than the
+    /// core is built against, so the buffer is reborrowed through a slice.
+    fn potential(&self, x: numpy::PyReadonlyArray1<f64>) -> PyResult<f64> {
+        use crate::bias::Bias;
+        let slice = x
+            .as_slice()
+            .map_err(|_| pyo3::exceptions::PyValueError::new_err("x must be contiguous"))?;
+        let v = ndarray::ArrayView1::from(slice);
+        let s = self.inner.cv(v);
+        Ok(self.inner.potential(s.view()))
+    }
+
+    /// Raise the bias on the basin containing `x`, registering it if unseen.
+    fn deposit(&mut self, x: numpy::PyReadonlyArray1<f64>, temp: f64) -> PyResult<()> {
+        use crate::bias::Bias;
+        if !(temp > 0.0) {
+            return Err(pyo3::exceptions::PyValueError::new_err("temp must be > 0"));
+        }
+        let slice = x
+            .as_slice()
+            .map_err(|_| pyo3::exceptions::PyValueError::new_err("x must be contiguous"))?;
+        let v = ndarray::ArrayView1::from(slice);
+        let s = self.inner.cv(v);
+        self.inner.deposit(s.view(), temp);
+        Ok(())
+    }
+
+    /// Distinct basins registered so far.
+    #[getter]
+    fn n_basins(&self) -> usize {
+        self.inner.n_basins()
+    }
+
+    /// Deepest accumulated bias over all basins.
+    #[getter]
+    fn deepest(&self) -> f64 {
+        self.inner.deepest()
+    }
+
+    /// Good-Turing missing mass: share of basins seen exactly once, estimating
+    /// the chance the next visit opens a new one.
+    #[getter]
+    fn missing_mass(&self) -> f64 {
+        self.inner.missing_mass()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "BasinBias(n_basins={}, deepest={:?}, missing_mass={:?})",
+            self.inner.n_basins(),
+            self.inner.deepest(),
+            self.inner.missing_mass()
+        )
+    }
+}
+
 /// Boltzmann preset parameters: initial temperature and Gaussian step size.
 #[pyclass(name = "Boltzmann")]
 #[derive(Clone, Copy, Debug)]
@@ -1570,7 +1678,7 @@ fn amsa_optimize(
 ///
 /// Clamps design temperature T_des = (1/2)·gap/d into the D6∩D7 window
 /// [b_hat/log(B+e), 2·gap/d]. When `barrier_hat` is 0, recovers GPMD.
-/// Derivation: `proofs/d11_budget_feasible_temp.py`. Local law under the
+/// Local law under the
 /// stated models only — not a dual-annealing field-SOTA claim.
 #[pyfunction]
 #[pyo3(signature = (obj_fn, low, high, budget, seed = 0, barrier_hat = 0.0, grad_fn = None, x0 = None))]
@@ -1962,6 +2070,390 @@ fn osa_acceptance_rate(
 }
 
 // ---------------------------------------------------------------------------
+// Measured cluster-search layer.
+// ---------------------------------------------------------------------------
+
+/// Driver settings for the cluster-search layer.
+///
+/// Construct with [`Config.recommended`], [`Config.derived`], or
+/// [`Config.for_cluster`]. The recommended stack is the measured
+/// default: composed surface relocations, depth-rewarded move
+/// allocation, and tabu on stall.
+#[pyclass(name = "Config")]
+#[derive(Clone)]
+pub struct PyClusterConfig {
+    inner: crate::methods::cluster_hopping::Config,
+    recommended: bool,
+}
+
+#[pymethods]
+impl PyClusterConfig {
+    /// Measured configuration for `n` points.
+    #[staticmethod]
+    fn recommended(n: usize) -> PyResult<Self> {
+        if n < 2 {
+            return Err(PyValueError::new_err("n must be at least 2"));
+        }
+        Ok(Self {
+            inner: crate::methods::cluster_hopping::Config::recommended(n),
+            recommended: true,
+        })
+    }
+
+    /// Recommended flags with the cost-asymmetric screen and budget-window
+    /// temperature. Not the measured configuration.
+    #[staticmethod]
+    fn derived(n: usize) -> PyResult<Self> {
+        if n < 2 {
+            return Err(PyValueError::new_err("n must be at least 2"));
+        }
+        Ok(Self {
+            inner: crate::methods::cluster_hopping::Config::derived(n),
+            recommended: true,
+        })
+    }
+
+    /// Plain Wales-Doye protocol for `n` points (comparison baseline).
+    #[staticmethod]
+    fn for_cluster(n: usize) -> PyResult<Self> {
+        if n < 2 {
+            return Err(PyValueError::new_err("n must be at least 2"));
+        }
+        Ok(Self {
+            inner: crate::methods::cluster_hopping::Config::for_cluster(n),
+            recommended: false,
+        })
+    }
+
+    /// Points in a state; the state length is `3 * n_points`.
+    #[getter]
+    fn n_points(&self) -> usize {
+        self.inner.n_points
+    }
+
+    /// Composed surface-relocation burst arm.
+    #[getter]
+    fn burst_moves(&self) -> bool {
+        matches!(
+            self.inner.move_library,
+            crate::methods::cluster_hopping::MoveLibrary::LeanBurst
+        )
+    }
+
+    /// Discounted Thompson allocation over move arms.
+    #[getter]
+    fn allocate_moves(&self) -> bool {
+        self.inner.allocate_moves
+    }
+
+    /// Reward move arms by the depth they reach.
+    #[getter]
+    fn depth_reward(&self) -> bool {
+        self.inner.depth_reward
+    }
+
+    /// Quarantine the stalled funnel.
+    #[getter]
+    fn tabu_on_stall(&self) -> bool {
+        self.inner.tabu_on_stall
+    }
+
+    /// Cost-asymmetric Bayes-screen threshold, if that screen is on.
+    #[getter]
+    fn bayes_threshold(&self) -> f64 {
+        self.inner.bayes_threshold
+    }
+
+    /// Budget-window temperature rather than fixed \(T=0.8\).
+    #[getter]
+    fn budget_window(&self) -> bool {
+        self.inner.budget_window
+    }
+
+    fn __repr__(&self) -> String {
+        if self.inner.bayes_screen && self.inner.budget_window {
+            format!("Config.derived({})", self.inner.n_points)
+        } else if self.recommended {
+            format!("Config.recommended({})", self.inner.n_points)
+        } else {
+            format!("Config.for_cluster({})", self.inner.n_points)
+        }
+    }
+}
+
+/// Work ledger: every objective or gradient evaluation is one charged unit.
+#[pyclass(name = "Ledger")]
+pub struct PyLedger {
+    inner: crate::methods::cluster_hopping::Ledger,
+}
+
+#[pymethods]
+impl PyLedger {
+    /// Creates a ledger with `budget` charged evaluations.
+    #[new]
+    fn new(budget: usize) -> Self {
+        Self {
+            inner: crate::methods::cluster_hopping::Ledger::new(budget),
+        }
+    }
+
+    /// Charged evaluations the ledger was created with.
+    #[getter]
+    fn budget(&self) -> usize {
+        self.inner.budget()
+    }
+
+    /// Charged evaluations spent.
+    #[getter]
+    fn spent(&self) -> usize {
+        self.inner.spent()
+    }
+
+    /// Charged evaluations remaining.
+    #[getter]
+    fn remaining(&self) -> usize {
+        self.inner.remaining()
+    }
+
+    /// Lowest objective value seen, or `+inf` if none.
+    #[getter]
+    fn best(&self) -> f64 {
+        self.inner.best
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "Ledger(budget={}, spent={}, best={:?})",
+            self.inner.budget(),
+            self.inner.spent(),
+            self.inner.best
+        )
+    }
+}
+
+/// Combined Python energy plus gradient, for the cluster-search driver.
+struct CallableDiffObjective {
+    fn_: Py<PyAny>,
+    grad_fn: Py<PyAny>,
+    bounds: Bounds<f64>,
+}
+
+impl Objective<f64> for CallableDiffObjective {
+    fn dim(&self) -> usize {
+        self.bounds.dims
+    }
+
+    fn bounds(&self) -> &Bounds<f64> {
+        &self.bounds
+    }
+
+    fn eval(&self, x: ArrayView1<f64>) -> f64 {
+        Python::attach(|py| {
+            let owned: Vec<f64> = x.iter().copied().collect();
+            let py_arr = PyArray1::from_vec(py, owned);
+            match self.fn_.call1(py, (py_arr,)) {
+                Ok(r) => r.extract::<f64>(py).unwrap_or(f64::INFINITY),
+                Err(_) => f64::INFINITY,
+            }
+        })
+    }
+}
+
+impl eindir_core::gradient::Gradient<f64> for CallableDiffObjective {
+    fn grad(&self, x: ArrayView1<f64>) -> Array1<f64> {
+        Python::attach(|py| {
+            let owned: Vec<f64> = x.iter().copied().collect();
+            let py_arr = PyArray1::from_vec(py, owned);
+            match self.grad_fn.call1(py, (py_arr,)) {
+                Ok(r) => {
+                    if let Ok(arr) = r.extract::<PyReadonlyArray1<f64>>(py) {
+                        Array1::from_vec(arr.as_slice().expect("contiguous").to_vec())
+                    } else {
+                        Array1::zeros(Objective::dim(self))
+                    }
+                }
+                Err(_) => Array1::zeros(Objective::dim(self)),
+            }
+        })
+    }
+
+    fn dim(&self) -> usize {
+        self.bounds.dims
+    }
+}
+
+fn cluster_bounds(n: usize) -> Bounds<f64> {
+    let extent = 4.0 * 2.0_f64.powf(1.0 / 6.0) * (n as f64).cbrt();
+    let dim = 3 * n;
+    Bounds::new(
+        Array1::from_elem(dim, -extent),
+        Array1::from_elem(dim, extent),
+        0.0,
+    )
+}
+
+/// Residual archive search on the measured recommended preset.
+///
+/// Uses the same warm-started relax and charged gradient as
+/// [`crate::methods::cluster_search::search`]. `archive_search` clones the
+/// config and turns `return_screen` on there; the preset itself is unchanged.
+#[cfg(feature = "graphkey")]
+fn cluster_archive_search(
+    py: Python<'_>,
+    obj: &CallableDiffObjective,
+    cfg: &crate::methods::cluster_hopping::Config,
+    ledger: &mut crate::methods::cluster_hopping::Ledger,
+    seed: u64,
+) -> PyResult<Py<PyDict>> {
+    use crate::methods::archive_search::{Archive, archive_search};
+    use crate::methods::cluster_hopping::random_cluster_in_radius;
+    use crate::methods::warm_lbfgs::WarmLbfgs;
+    use eindir_core::gradient::{DifferentiableObjective, Gradient};
+    use rand::SeedableRng;
+
+    let mut opt = WarmLbfgs::default();
+    let mut relax =
+        |led: &mut crate::methods::cluster_hopping::Ledger, x: ArrayView1<f64>, iters: usize| {
+            opt.forget();
+            let (f, xr, _) = opt.minimize(x, iters, |v| {
+                if !led.charge() {
+                    return None;
+                }
+                Some(obj.value_and_gradient(v))
+            });
+            // Same charged convergence check as the recommended search path.
+            if led.charge() {
+                let _ = Gradient::grad(obj, xr.view())
+                    .iter()
+                    .fold(0.0_f64, |a, v| a.max(v.abs()))
+                    < cfg.record_gradient;
+            }
+            (f, xr)
+        };
+    let mut grad = |led: &mut crate::methods::cluster_hopping::Ledger,
+                    x: ArrayView1<f64>|
+     -> Option<Array1<f64>> {
+        if !led.charge() {
+            return None;
+        }
+        Some(Gradient::grad(obj, x))
+    };
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let start = random_cluster_in_radius(
+        cfg.n_points,
+        cfg.start_radius(),
+        cfg.min_separation,
+        &mut rng,
+    );
+    let mut archive = Archive::new();
+    let out = archive_search(
+        cfg,
+        start.view(),
+        ledger,
+        &mut relax,
+        Some(&mut grad),
+        &mut archive,
+        &mut rng,
+    );
+    let dim = 3 * cfg.n_points;
+    let best = out
+        .best_state
+        .map(|a| a.to_vec())
+        .unwrap_or_else(|| vec![0.0; dim]);
+    let dict = PyDict::new(py);
+    dict.set_item("best", PyArray1::from_vec(py, best))?;
+    dict.set_item("best_energy", out.best)?;
+    dict.set_item("hops", out.full)?;
+    dict.set_item("charged", out.charged)?;
+    dict.set_item("floors", out.floors)?;
+    dict.set_item("returned", out.returned)?;
+    dict.set_item("events", out.events)?;
+    Ok(dict.into())
+}
+
+#[cfg(not(feature = "graphkey"))]
+fn cluster_archive_search(
+    _py: Python<'_>,
+    _obj: &CallableDiffObjective,
+    _cfg: &crate::methods::cluster_hopping::Config,
+    _ledger: &mut crate::methods::cluster_hopping::Ledger,
+    _seed: u64,
+) -> PyResult<Py<PyDict>> {
+    Err(PyValueError::new_err(
+        "ras=True requires building with the graphkey feature",
+    ))
+}
+
+/// Runs the measured cluster-search layer on a user energy and gradient.
+///
+/// `recommended=True` uses `Config.recommended(n)`; otherwise
+/// `Config.for_cluster(n)`. Every objective or gradient evaluation is charged
+/// to a ledger of `budget` units. Returns `{best, best_energy, hops}`.
+/// `ras=True` runs residual archive search on `Config.recommended(n)` and
+/// also reports `charged`, `floors`, `returned`, and `events`.
+///
+/// Args:
+///   obj_fn: Python callable `f(numpy.ndarray) -> float`.
+///   grad_fn: Python callable `g(numpy.ndarray) -> numpy.ndarray`.
+///   n: number of points; the state is a flat `3n` vector.
+///   budget: charged evaluations.
+///   seed: RNG seed.
+///   recommended: measured stack when true, Wales-Doye baseline when false.
+///   derived: cost-asymmetric Bayes screen and budget-window temperature
+///     on top of the measured flags. Overrides `recommended` when true.
+///   ras: residual archive search on the recommended preset. Keyword-only;
+///     default false. Does not change `Config.recommended`.
+#[pyfunction]
+#[pyo3(signature = (obj_fn, grad_fn, n, budget, seed = 0, recommended = true, derived = false, *, ras = false))]
+fn cluster_search(
+    py: Python<'_>,
+    obj_fn: Py<PyAny>,
+    grad_fn: Py<PyAny>,
+    n: usize,
+    budget: usize,
+    seed: u64,
+    recommended: bool,
+    derived: bool,
+    ras: bool,
+) -> PyResult<Py<PyDict>> {
+    if n < 2 {
+        return Err(PyValueError::new_err("n must be at least 2"));
+    }
+    if budget < 1 {
+        return Err(PyValueError::new_err("budget must be positive"));
+    }
+    let cfg = if ras {
+        crate::methods::cluster_hopping::Config::recommended(n)
+    } else if derived {
+        crate::methods::cluster_hopping::Config::derived(n)
+    } else if recommended {
+        crate::methods::cluster_hopping::Config::recommended(n)
+    } else {
+        crate::methods::cluster_hopping::Config::for_cluster(n)
+    };
+    let mut ledger = crate::methods::cluster_hopping::Ledger::new(budget);
+    let obj = CallableDiffObjective {
+        fn_: obj_fn,
+        grad_fn,
+        bounds: cluster_bounds(n),
+    };
+    if ras {
+        return cluster_archive_search(py, &obj, &cfg, &mut ledger, seed);
+    }
+    let (out, _) = crate::methods::cluster_search::search(&obj, &cfg, &mut ledger, seed);
+    let dim = 3 * n;
+    let best = out
+        .best_state
+        .map(|a| a.to_vec())
+        .unwrap_or_else(|| vec![0.0; dim]);
+    let dict = PyDict::new(py);
+    dict.set_item("best", PyArray1::from_vec(py, best))?;
+    dict.set_item("best_energy", out.best)?;
+    dict.set_item("hops", out.hops)?;
+    Ok(dict.into())
+}
+
+// ---------------------------------------------------------------------------
 // Module entry point.
 // ---------------------------------------------------------------------------
 
@@ -1969,13 +2461,17 @@ fn osa_acceptance_rate(
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", crate::version::ANNEAL_VERSION)?;
+    m.add_class::<PyBasinBias>()?;
     m.add_class::<PyBoltzmann>()?;
     m.add_class::<PyFast>()?;
     m.add_class::<PyGsa>()?;
     m.add_class::<PyEpochLine>()?;
     m.add_class::<PyHistory>()?;
+    m.add_class::<PyClusterConfig>()?;
+    m.add_class::<PyLedger>()?;
     m.add_class::<EindirPyBounds>()?;
     m.add_class::<PyObjective>()?;
+    m.add_function(wrap_pyfunction!(cluster_search, m)?)?;
     m.add_function(wrap_pyfunction!(low_discrepancy_points, m)?)?;
     m.add_function(wrap_pyfunction!(osa_acceptance_rate, m)?)?;
     m.add_function(wrap_pyfunction!(pilot_draws_qmc, m)?)?;

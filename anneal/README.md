@@ -16,6 +16,54 @@ Simulated-annealing components on the [eindir](https://github.com/HaoZeke/eindir
 | Paper reproducibility | https://github.com/HaoZeke/anneal_repro — Zenodo [10.5281/zenodo.20672621](https://doi.org/10.5281/zenodo.20672621) |
 | History | Continuous development since **2023-02** (see git log); multi-author `CITATION.cff` |
 
+## Cluster search: the measured configuration
+
+`Config::recommended(n)` is the measured configuration for cluster global
+minimisation: composed surface relocations paying one acceptance test for a
+whole excursion, Normal-Gamma Thompson allocation over move arms rewarded
+by the depth reached, and tabu on stall. The algorithm is the contribution;
+its generality is measured, not assumed: one configuration across four
+Lennard-Jones morphologies and, with the rigid-group move library, across
+molecular clusters under tight-binding and machine-learned potentials,
+where an engine swap reproduces the known functional ordering of the water
+hexamer with nothing about water in the search. Accuracy means reaching the
+literature global minima, which it does on every solved run to 1e-6.
+Efficiency is reported under evaluation-matched comparisons as the honest
+protocol: against reference GMIN under its own documented settings, this
+stack solves the 75- and 98-point double-funnel systems that the reference
+does not reach at the same number of potential calls, with Beta-Binomial
+posterior comparisons and Bayes factors throughout.
+`Config::for_cluster(n)` keeps the plain Wales-Doye protocol as the
+comparison baseline, and every mechanism that measured null or harmful is
+recorded with its failure mechanism rather than shipped.
+
+```rust
+use anneal_core::methods::cluster_hopping::{optimize, Config, Ledger};
+
+let cfg = Config::recommended(38);
+let mut ledger = Ledger::new(400_000);
+// supply `relax` closing over your objective; see examples/lj_cluster_search.rs
+```
+
+External potentials use the same optimizer driver. The molecular-cluster and
+slab examples share one persistent in-process profile adapter; selecting
+`nwchemc` loads `libnwchemc` once and serves the complete hop loop without an
+RPC server or a result cache. Molecular requests omit a simulation cell, while
+the slab driver sends the periodic cell through the same adapter.
+
+```bash
+POTENTIAL_CONFIG=/path/to/PotentialConfig.bin \
+POTENTIAL_LIBRARY=/path/to/libnwchemc.so \
+cargo run --locked --release --features rgpot-ex \
+  --example molecular_cluster -- 6 1200 8 nwchemc
+```
+
+The shared adapter is
+[`examples/common/profile_engine.rs`](examples/common/profile_engine.rs); the
+two consumers are
+[`examples/molecular_cluster.rs`](examples/molecular_cluster.rs) and
+[`examples/slab_adsorption.rs`](examples/slab_adsorption.rs).
+
 ## Install
 
 ```bash

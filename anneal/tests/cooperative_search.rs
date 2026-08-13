@@ -1,0 +1,847 @@
+#![cfg(feature = "bank-rpc")]
+
+use std::collections::BTreeMap;
+use std::net::TcpListener;
+use std::thread;
+
+use anneal_core::catalog::{
+    BasinCensus, DescriptorSignature, EngineSignature, FreshEvaluation, SystemSignature,
+    ValidatorConfig,
+};
+use anneal_core::catalog_policy::{
+    ActiveCatalogRelation, AggregateProgress, CatalogPolicyInput, CensusEvidence, PolicyAction,
+    ValidationState,
+};
+use anneal_core::catalog_rpc::CatalogRelation;
+use anneal_core::catalog_rpc::client::{CatalogClient, CatalogClientError, ClientConfig};
+use anneal_core::catalog_rpc::server::{CatalogServer, ServerConfig};
+use anneal_core::catalog_rpc::{
+    CatalogCandidate, CatalogIdentity, CatalogMutationKind, ProtocolRejection,
+};
+use anneal_core::cooperative_search::ledger::ChargeKind;
+use anneal_core::cooperative_search::{
+    CatalogHoleOutcome, CatalogOfferOutcome, CatalogSampleOutcome, CooperativeRun,
+    PolicyEvidenceOutcome, PolicyRole, PopulationSynchronizationOutcome, ProposalFamily,
+    RunManifest, SliceAdoption, SliceQuench, SliceTrace, SliceValidation, SynchronizationOutcome,
+    TraceKind,
+};
+use anneal_core::descriptor_space::{
+    DescriptorBlockKind, DescriptorBlockSpec, DescriptorSchema, DescriptorSpace,
+};
+use ndarray::ArrayView1;
+
+fn descriptor_space() -> DescriptorSpace {
+    DescriptorSpace::new(
+        DescriptorSchema::new(
+            "cooperative-test-soap",
+            1,
+            vec![DescriptorBlockSpec::new(DescriptorBlockKind::SoapMean, 2, 2, 3.5).unwrap()],
+        )
+        .unwrap(),
+    )
+}
+
+fn signature() -> SystemSignature {
+    SystemSignature {
+        atomic_numbers: vec![18, 18],
+        coordinate_dim: 6,
+        group_labels: vec![0, 1],
+        group_schema: "independent-atoms-v1".into(),
+        frozen_mask: vec![false, false],
+        cell: None,
+        periodic: [false; 3],
+        length_scale: 1.0,
+        energy_scale: 1.0,
+        engine: EngineSignature {
+            kind: "fixture".into(),
+            config_digest: [0x31; 32],
+            external_inputs: BTreeMap::new(),
+        },
+        descriptor: DescriptorSignature {
+            schema: "cooperative-test-soap".into(),
+            version: 1,
+            hyperparameters: BTreeMap::new(),
+            species_channels: vec![18],
+        },
+        validation_schema_version: 1,
+    }
+}
+
+fn identity(replica: u32, digest: [u8; 32]) -> CatalogIdentity {
+    CatalogIdentity {
+        campaign: "jcc-2026".into(),
+        ensemble: "scientific-ensemble".into(),
+        replica,
+        signature_digest: digest,
+    }
+}
+
+fn candidate(replica: u32, sequence: u64, separation: f64) -> CatalogCandidate {
+    let coordinates = vec![0.0, 0.0, 0.0, separation, 0.0, 0.0];
+    let descriptor = descriptor_space()
+        .describe(ArrayView1::from(&coordinates), Some(&[18, 18]))
+        .unwrap()
+        .values()
+        .to_vec();
+    CatalogCandidate {
+        producer_replica: replica,
+        coordinates,
+        cell: None,
+        energy: -separation,
+        forces: vec![0.0; 6],
+        gradient_norm: 0.0,
+        descriptor,
+        descriptor_schema_version: 1,
+        quench_converged: true,
+        charged_work: sequence * 5,
+        event_sequence: sequence,
+        seed: 1000 + u64::from(replica),
+        census_basin: None,
+    }
+}
+
+fn server() -> CatalogServer {
+    server_with_capacity(2)
+}
+
+fn server_with_capacity(capacity: usize) -> CatalogServer {
+    let signature = signature();
+    let digest = signature.digest();
+    let config = ServerConfig::new("jcc-2026", "scientific-ensemble", digest, [0, 1, 2, 3])
+        .unwrap()
+        .with_scientific_state(
+            signature,
+            descriptor_space(),
+            ValidatorConfig {
+                reference_coordinates: vec![0.0, 0.0, 0.0, 1.2, 0.0, 0.0],
+                descriptor_dim: 9,
+                min_separation: 0.8,
+                coordinate_tolerance: 1e-10,
+                max_gradient_norm: 1e-8,
+                energy_abs_tolerance: 1e-12,
+                energy_rel_tolerance: 1e-12,
+            },
+            capacity,
+            0.05,
+            400,
+            |coordinates| {
+                Ok(FreshEvaluation {
+                    energy: -coordinates[3],
+                    forces: vec![0.0; coordinates.len()],
+                })
+            },
+        )
+        .unwrap();
+    CatalogServer::start("127.0.0.1:0", config).unwrap()
+}
+
+#[test]
+fn coordinator_validates_before_census_and_catalog_mutation() {
+    let server = server();
+    let digest = signature().digest();
+    let mut client =
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap();
+
+    let admitted = client.offer_candidate(1, candidate(0, 1, 1.2)).unwrap();
+    assert_eq!(admitted.version, 1);
+    let snapshot = client.snapshot(2).unwrap();
+    assert_eq!(snapshot.census_visits, 1);
+    assert_eq!(snapshot.active_entries, 1);
+
+    let mut invalid = candidate(0, 3, 1.3);
+    invalid.quench_converged = false;
+    assert_eq!(
+        client.offer_candidate(3, invalid).unwrap_err(),
+        CatalogClientError::Rejected(ProtocolRejection::ValidationRejected)
+    );
+    let unchanged = client.snapshot(4).unwrap();
+    assert_eq!(unchanged.version, 1);
+    assert_eq!(unchanged.census_visits, 1);
+    assert_eq!(unchanged.active_entries, 1);
+}
+
+#[test]
+fn catalog_outputs_are_actionable_and_seeded() {
+    let server = server();
+    let digest = signature().digest();
+    let mut client =
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap();
+    let admitted = candidate(0, 1, 1.2);
+    client.offer_candidate(1, admitted.clone()).unwrap();
+
+    let sampled = client.sample_candidate(2, 91).unwrap().unwrap();
+    assert_eq!(sampled.coordinates, admitted.coordinates);
+    assert_eq!(sampled.descriptor, admitted.descriptor);
+    assert_eq!(sampled.census_basin, Some(0));
+
+    let first = client
+        .descriptor_hole(3, admitted.descriptor.clone(), 128, 73)
+        .unwrap();
+    let second = client
+        .descriptor_hole(4, admitted.descriptor.clone(), 128, 73)
+        .unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.target.len(), admitted.descriptor.len());
+    assert_eq!(first.increment.len(), admitted.descriptor.len());
+    assert!(first.nearest_catalog_distance.is_finite());
+
+    let policy = client
+        .policy_state(5, admitted.descriptor.clone(), admitted.energy)
+        .unwrap();
+    assert_eq!(policy.total_visits, 1);
+    assert_eq!(policy.singleton_basins, 1);
+    assert_eq!(policy.local_basin_visits, 1);
+    assert!(!policy.globally_saturated);
+    assert_eq!(policy.relation, CatalogRelation::Incumbent);
+}
+
+#[test]
+fn catalog_trace_records_admission_eviction_and_incumbent_identity() {
+    let server = server_with_capacity(1);
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 100).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        run.offer_candidate(0, candidate(0, 1, 1.2)).unwrap(),
+        CatalogOfferOutcome::Admitted
+    );
+    let added = run.events().last().unwrap().catalog.as_ref().unwrap();
+    assert_eq!(added.basin_id, 0);
+    assert_eq!(added.kind, CatalogMutationKind::Added);
+    assert!(added.evicted.is_empty());
+    assert_eq!(added.incumbent_basin, Some(0));
+
+    assert_eq!(
+        run.offer_candidate(0, candidate(0, 2, 2.0)).unwrap(),
+        CatalogOfferOutcome::Admitted
+    );
+    let replacement = run.events().last().unwrap().catalog.as_ref().unwrap();
+    assert_eq!(replacement.basin_id, 1);
+    assert_eq!(replacement.kind, CatalogMutationKind::ReplacedCapacity);
+    assert_eq!(replacement.evicted, vec![0]);
+    assert_eq!(replacement.incumbent_basin, Some(1));
+
+    let CatalogSampleOutcome::Candidate(sampled) = run.sample_candidate(0, 0).unwrap() else {
+        panic!("active catalog must return its sole representative")
+    };
+    assert_eq!(sampled.census_basin, Some(1));
+
+    let trace = run.json_lines(&RunManifest {
+        campaign: "jcc-2026".into(),
+        ensemble: "scientific-ensemble".into(),
+        sharing: true,
+    });
+    assert!(trace.contains("\"catalog_basin\":1"));
+    assert!(trace.contains("\"catalog_mutation\":\"replaced_capacity\""));
+    assert!(trace.contains("\"catalog_evicted\":[0]"));
+    assert!(trace.contains("\"catalog_incumbent\":1"));
+}
+
+#[test]
+fn policy_state_exposes_hard_lj_diagnostic_boundaries() {
+    let server = server();
+    let digest = signature().digest();
+    let mut client =
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap();
+    let first = candidate(0, 1, 1.2);
+    let first_descriptor = first.descriptor.clone();
+
+    client.offer_candidate(1, first).unwrap();
+    client.offer_candidate(2, candidate(0, 2, 2.0)).unwrap();
+    let state = client.policy_state(3, first_descriptor, -1.2).unwrap();
+
+    assert_eq!(state.local_basin, Some(0));
+    assert_eq!(state.local_basin_distance, 0.0);
+    assert!(state.novelty.is_finite() && state.novelty > 0.0);
+    assert!(state.transition_uncertainty.is_finite() && state.transition_uncertainty > 0.0);
+}
+
+#[test]
+fn cooperative_trace_records_policy_diagnostic_evidence() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 100).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+    let first = candidate(0, 1, 1.2);
+    let first_descriptor = first.descriptor.clone();
+
+    assert_eq!(
+        run.offer_candidate(0, first).unwrap(),
+        CatalogOfferOutcome::Admitted
+    );
+    assert_eq!(
+        run.offer_candidate(0, candidate(0, 2, 1.0)).unwrap(),
+        CatalogOfferOutcome::Admitted
+    );
+    assert!(matches!(
+        run.policy_input(0, first_descriptor, -1.2, 3, false)
+            .unwrap(),
+        PolicyEvidenceOutcome::Remote(_)
+    ));
+
+    let event = run.events().last().unwrap();
+    assert_eq!(event.kind, TraceKind::SnapshotRefresh);
+    let evidence = event
+        .policy
+        .expect("policy refresh must retain the exact coordinator evidence");
+    assert_eq!(evidence.local_basin, Some(0));
+    assert_eq!(evidence.relation, CatalogRelation::Incumbent);
+    assert_eq!(evidence.total_visits, 2);
+    assert_eq!(evidence.singleton_basins, 2);
+    assert_eq!(evidence.local_basin_visits, 1);
+    assert!(!evidence.globally_saturated);
+    assert_eq!(evidence.local_basin_distance, 0.0);
+    assert!(evidence.novelty.is_finite() && evidence.novelty > 0.0);
+    assert!(evidence.transition_uncertainty.is_finite() && evidence.transition_uncertainty > 0.0);
+    assert_eq!(evidence.query_energy, -1.2);
+
+    let trace = run.json_lines(&RunManifest {
+        campaign: "jcc-2026".into(),
+        ensemble: "scientific-ensemble".into(),
+        sharing: true,
+    });
+    assert!(trace.contains("\"policy_local_basin\":0"));
+    assert!(trace.contains("\"policy_relation\":\"incumbent\""));
+    assert!(trace.contains("\"policy_total_visits\":2"));
+    assert!(trace.contains("\"policy_transition_uncertainty\":"));
+    assert!(trace.contains("\"policy_query_energy\":-1.2"));
+}
+
+#[test]
+fn every_slice_has_one_complete_transition_diagnostic() {
+    let mut run = CooperativeRun::new([0], 100).unwrap();
+    run.record_work(0, ChargeKind::AcceptedQuench, 7).unwrap();
+    run.record_slice(
+        0,
+        SliceTrace {
+            slice: 1,
+            current_basin: Some(3),
+            active_relation: Some(CatalogRelation::SameBasin),
+            policy_role: PolicyRole::Explore,
+            policy_reason: "farthest_hole",
+            proposal_family: ProposalFamily::DescriptorHole,
+            sampled_basin: None,
+            descriptor_step_norm: Some(0.25),
+            cartesian_step_norm: Some(0.5),
+            validation: SliceValidation::Accepted,
+            quench: SliceQuench::Converged,
+            adoption: SliceAdoption::Adopted,
+            novelty: Some(0.75),
+            energy: Some(-397.492),
+            charged_work: 7,
+        },
+    )
+    .unwrap();
+
+    let event = run.events().last().unwrap();
+    assert_eq!(event.kind, TraceKind::Slice);
+    let slice = event
+        .slice
+        .expect("a slice event must retain its complete diagnostic");
+    assert_eq!(slice.slice, 1);
+    assert_eq!(slice.current_basin, Some(3));
+    assert_eq!(slice.policy_role, PolicyRole::Explore);
+    assert_eq!(slice.proposal_family, ProposalFamily::DescriptorHole);
+    assert_eq!(slice.validation, SliceValidation::Accepted);
+    assert_eq!(slice.quench, SliceQuench::Converged);
+    assert_eq!(slice.adoption, SliceAdoption::Adopted);
+    assert_eq!(slice.charged_work, 7);
+
+    let trace = run.json_lines(&RunManifest {
+        campaign: "jcc-2026".into(),
+        ensemble: "scientific-ensemble".into(),
+        sharing: true,
+    });
+    assert!(trace.contains("\"kind\":\"slice\""));
+    assert!(trace.contains("\"slice\":1"));
+    assert!(trace.contains("\"slice_current_basin\":3"));
+    assert!(trace.contains("\"slice_policy_role\":\"explore\""));
+    assert!(trace.contains("\"slice_proposal_family\":\"descriptor_hole\""));
+    assert!(trace.contains("\"slice_validation\":\"accepted\""));
+    assert!(trace.contains("\"slice_quench\":\"converged\""));
+    assert!(trace.contains("\"slice_adoption\":\"adopted\""));
+    assert!(trace.contains("\"slice_novelty\":0.75"));
+    assert!(trace.contains("\"slice_energy\":-397.492"));
+    assert!(trace.contains("\"slice_charged_work\":7"));
+}
+
+#[test]
+fn coordinator_closes_population_epoch_only_after_all_replicas_submit() {
+    let server = server();
+    let digest = signature().digest();
+    let mut clients = (0..4)
+        .map(|replica| {
+            CatalogClient::connect(
+                server.addr(),
+                identity(replica, digest),
+                ClientConfig::default(),
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+
+    for (replica, client) in clients.iter_mut().enumerate() {
+        client
+            .offer_candidate(1, candidate(replica as u32, 1, 1.2))
+            .unwrap();
+    }
+    for (replica, client) in clients.iter_mut().enumerate() {
+        let state = client
+            .submit_population(2, 0, candidate(replica as u32, 2, 1.2))
+            .unwrap();
+        assert_eq!(state.epoch, 0);
+        assert_eq!(state.required, 4);
+        if replica < 3 {
+            assert_eq!(state.submitted, replica as u32 + 1);
+            assert!(state.plan.is_none());
+        } else {
+            let plan = state.plan.expect("fourth submission closes the epoch");
+            assert_eq!(plan.destinations, vec![0, 1, 2, 3]);
+            assert_eq!(plan.parents, vec![0, 1, 2, 3]);
+            assert_eq!(plan.parent_candidates.len(), 4);
+            assert_eq!(plan.unique_parents, 4);
+            assert_eq!(plan.max_family_size, 1);
+        }
+    }
+
+    for client in clients.iter_mut().take(3) {
+        let plan = client
+            .population_plan(3, 0)
+            .unwrap()
+            .plan
+            .expect("completed epoch must be pollable by every replica");
+        assert_eq!(plan.destinations, vec![0, 1, 2, 3]);
+        assert_eq!(plan.parents, vec![0, 1, 2, 3]);
+    }
+    assert_eq!(clients[0].snapshot(4).unwrap().census_visits, 4);
+}
+
+#[test]
+fn cooperative_run_exposes_population_barrier_and_assigned_parent() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0, 1, 2, 3], 100).unwrap();
+    for replica in 0..4 {
+        run.attach_client(
+            replica,
+            CatalogClient::connect(
+                server.addr(),
+                identity(replica, digest),
+                ClientConfig::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            run.synchronize(replica).unwrap(),
+            SynchronizationOutcome::Refreshed(_)
+        ));
+        assert_eq!(
+            run.offer_candidate(replica, candidate(replica, 1, 1.2))
+                .unwrap(),
+            if replica == 0 {
+                CatalogOfferOutcome::Admitted
+            } else {
+                CatalogOfferOutcome::Rejected
+            }
+        );
+    }
+
+    for replica in 0..3 {
+        assert_eq!(
+            run.submit_population(replica, 0, candidate(replica, 2, 1.2))
+                .unwrap(),
+            PopulationSynchronizationOutcome::Pending {
+                submitted: replica + 1,
+                required: 4,
+            }
+        );
+    }
+    let PopulationSynchronizationOutcome::Ready { parent, plan } =
+        run.submit_population(3, 0, candidate(3, 2, 1.2)).unwrap()
+    else {
+        panic!("complete population must return the destination parent")
+    };
+    assert_eq!(parent.producer_replica, 3);
+    assert_eq!(plan.parents, vec![0, 1, 2, 3]);
+
+    let PopulationSynchronizationOutcome::Ready { parent, plan } =
+        run.poll_population(0, 0).unwrap()
+    else {
+        panic!("closed population epoch must remain pollable")
+    };
+    assert_eq!(parent.producer_replica, 0);
+    assert_eq!(plan.unique_parents, 4);
+    assert_eq!(plan.max_family_size, 1);
+    assert!(
+        run.events()
+            .iter()
+            .any(|event| event.kind == TraceKind::PopulationPending)
+    );
+    assert!(
+        run.events()
+            .iter()
+            .any(|event| event.kind == TraceKind::PopulationReady)
+    );
+    let ready = run
+        .events()
+        .iter()
+        .rev()
+        .find(|event| event.kind == TraceKind::PopulationReady)
+        .unwrap()
+        .population
+        .unwrap();
+    assert_eq!(ready.epoch, 0);
+    assert_eq!(ready.parent, 0);
+    assert_eq!(ready.family_ordinal, 0);
+    assert_eq!(ready.family_size, 1);
+    assert!((ready.effective_sample_size - 4.0).abs() < 1e-12);
+
+    let trace = run.json_lines(&RunManifest {
+        campaign: "jcc-2026".into(),
+        ensemble: "scientific-ensemble".into(),
+        sharing: true,
+    });
+    assert!(trace.contains("\"population_epoch\":0"));
+    assert!(trace.contains("\"population_parent\":0"));
+    assert!(trace.contains("\"population_family_size\":1"));
+}
+
+#[test]
+fn cooperative_run_builds_policy_input_from_exact_remote_evidence() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0, 1, 2, 3], 100).unwrap();
+    for replica in 0..4 {
+        run.attach_client(
+            replica,
+            CatalogClient::connect(
+                server.addr(),
+                identity(replica, digest),
+                ClientConfig::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        run.record_work(replica, ChargeKind::AcceptedQuench, 60)
+            .unwrap();
+    }
+    let admitted = candidate(0, 1, 1.2);
+    assert_eq!(
+        run.offer_candidate(0, admitted.clone()).unwrap(),
+        CatalogOfferOutcome::Admitted
+    );
+
+    let outcome = run
+        .policy_input(0, admitted.descriptor.clone(), admitted.energy, 3, false)
+        .unwrap();
+    let PolicyEvidenceOutcome::Remote(input) = outcome else {
+        panic!("scientific coordinator must return exact policy evidence")
+    };
+    assert_eq!(input.validation, ValidationState::Validated);
+    assert_eq!(input.relation, ActiveCatalogRelation::Incumbent);
+    assert_eq!(input.census.total_visits(), 1);
+    assert_eq!(input.census.singleton_basins(), 1);
+    assert_eq!(input.census.local_basin_visits(), 1);
+    assert!(!input.census.globally_saturated());
+    assert!(input.progress.win_only());
+    assert_eq!(input.local_stall_slices, 3);
+    assert!(!input.local_deepened);
+
+    let CatalogSampleOutcome::Candidate(sampled) = run.sample_candidate(0, 91).unwrap() else {
+        panic!("active scientific catalog must return a sampled candidate")
+    };
+    assert_eq!(sampled.coordinates, admitted.coordinates);
+    let CatalogHoleOutcome::Proposal(hole) = run
+        .descriptor_hole(0, admitted.descriptor, 128, 73)
+        .unwrap()
+    else {
+        panic!("active scientific catalog must return a descriptor-hole proposal")
+    };
+    assert!(hole.nearest_catalog_distance.is_finite());
+}
+
+#[test]
+fn candidate_replica_must_match_while_producer_sequence_remains_independent() {
+    let server = server();
+    let digest = signature().digest();
+    let mut client =
+        CatalogClient::connect(server.addr(), identity(1, digest), ClientConfig::default())
+            .unwrap();
+
+    assert_eq!(
+        client.offer_candidate(1, candidate(2, 1, 1.2)).unwrap_err(),
+        CatalogClientError::Rejected(ProtocolRejection::ValidationRejected)
+    );
+    assert_eq!(
+        client
+            .offer_candidate(2, candidate(1, 8, 1.2))
+            .unwrap()
+            .version,
+        1
+    );
+    let snapshot = client.snapshot(3).unwrap();
+    assert_eq!(snapshot.version, 1);
+    assert_eq!(snapshot.census_visits, 1);
+    assert_eq!(snapshot.active_entries, 1);
+}
+
+#[test]
+fn distributed_trace_uses_the_coordinator_aggregate_counter() {
+    let server = server();
+    let digest = signature().digest();
+    let mut first = CooperativeRun::new([0], 100).unwrap();
+    let mut second = CooperativeRun::new([1], 100).unwrap();
+    first
+        .attach_client(
+            0,
+            CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+                .unwrap(),
+        )
+        .unwrap();
+    second
+        .attach_client(
+            1,
+            CatalogClient::connect(server.addr(), identity(1, digest), ClientConfig::default())
+                .unwrap(),
+        )
+        .unwrap();
+    first
+        .record_work(0, ChargeKind::AcceptedQuench, 60)
+        .unwrap();
+    second
+        .record_work(1, ChargeKind::AcceptedQuench, 40)
+        .unwrap();
+    first.synchronize(0).unwrap();
+
+    assert_eq!(first.ledger().ensemble_total(), 60);
+    assert_eq!(first.events().last().unwrap().aggregate_charged, 100);
+}
+
+#[test]
+fn four_replica_trace_covers_policy_ingress_refresh_and_fallback() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0, 1, 2, 3], 100).unwrap();
+    for replica in 0..4 {
+        run.attach_client(
+            replica,
+            CatalogClient::connect(
+                server.addr(),
+                identity(replica, digest),
+                ClientConfig::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        run.record_work(replica, ChargeKind::AcceptedQuench, 5)
+            .unwrap();
+    }
+
+    assert_eq!(
+        run.offer_candidate(0, candidate(0, 1, 1.2)).unwrap(),
+        CatalogOfferOutcome::Admitted
+    );
+    let mut invalid = candidate(1, 1, 1.3);
+    invalid.quench_converged = false;
+    assert_eq!(
+        run.offer_candidate(1, invalid).unwrap(),
+        CatalogOfferOutcome::Rejected
+    );
+    assert!(matches!(
+        run.synchronize(2).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+
+    let mut census = BasinCensus::new(9, 0.05).unwrap();
+    let descriptor = candidate(0, 1, 1.2).descriptor;
+    let mut local_basin = None;
+    for _ in 0..8 {
+        local_basin = Some(census.observe(&descriptor).unwrap().basin_id);
+    }
+    let evidence = CensusEvidence::from_census(&census, local_basin);
+    let progress = AggregateProgress::new(20, 400).unwrap();
+    let input = |relation| CatalogPolicyInput {
+        validation: ValidationState::Validated,
+        relation,
+        census: evidence,
+        progress,
+        local_stall_slices: 0,
+        local_deepened: false,
+    };
+    assert!(matches!(
+        run.decide(
+            0,
+            input(ActiveCatalogRelation::Unrelated {
+                lower_energy_anchor: true,
+            })
+        )
+        .unwrap()
+        .action,
+        PolicyAction::Exploit { .. }
+    ));
+    assert_eq!(
+        run.decide(
+            1,
+            input(ActiveCatalogRelation::Unrelated {
+                lower_energy_anchor: false,
+            })
+        )
+        .unwrap()
+        .action,
+        PolicyAction::Explore
+    );
+    assert_eq!(
+        run.decide(2, input(ActiveCatalogRelation::SameBasin))
+            .unwrap()
+            .action,
+        PolicyAction::Leave
+    );
+    assert_eq!(
+        run.decide(3, input(ActiveCatalogRelation::Incumbent))
+            .unwrap()
+            .action,
+        PolicyAction::ContinueLocal
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let peer = thread::spawn(move || drop(listener.accept().unwrap()));
+    let failed =
+        CatalogClient::connect(addr, identity(3, digest), ClientConfig::default()).unwrap();
+    peer.join().unwrap();
+    run.attach_client(3, failed).unwrap();
+    assert_eq!(
+        run.synchronize(3).unwrap(),
+        SynchronizationOutcome::LocalFallback
+    );
+
+    assert_eq!(run.ledger().ensemble_total(), 20);
+    for required in [
+        TraceKind::LocalWork,
+        TraceKind::Admission,
+        TraceKind::Rejection,
+        TraceKind::SnapshotRefresh,
+        TraceKind::PolicyExploit,
+        TraceKind::PolicyExplore,
+        TraceKind::PolicyLeave,
+        TraceKind::PolicyLocal,
+        TraceKind::RpcFallback,
+    ] {
+        assert!(run.events().iter().any(|event| event.kind == required));
+    }
+    let lines = run.json_lines(&RunManifest {
+        campaign: "jcc-2026".into(),
+        ensemble: "scientific-ensemble".into(),
+        sharing: true,
+    });
+    assert!(lines.lines().next().unwrap().contains("manifest_header"));
+    assert_eq!(lines.lines().count(), run.events().len() + 1);
+}
+
+#[test]
+fn no_sharing_run_executes_without_a_server_and_preserves_local_accounting() {
+    let mut run = CooperativeRun::new([0, 1, 2, 3], 100).unwrap();
+    for replica in 0..4 {
+        run.record_work(replica, ChargeKind::AcceptedQuench, 5)
+            .unwrap();
+    }
+    assert_eq!(
+        run.synchronize(0).unwrap(),
+        SynchronizationOutcome::SharingDisabled
+    );
+    assert_eq!(
+        run.policy_input(0, vec![0.0; 9], -1.0, 0, false,).unwrap(),
+        PolicyEvidenceOutcome::SharingDisabled
+    );
+    assert_eq!(
+        run.sample_candidate(0, 91).unwrap(),
+        CatalogSampleOutcome::SharingDisabled
+    );
+    assert_eq!(
+        run.descriptor_hole(0, vec![0.0; 9], 128, 73).unwrap(),
+        CatalogHoleOutcome::SharingDisabled
+    );
+    assert_eq!(run.ledger().ensemble_total(), 20);
+    assert!(
+        !run.events()
+            .iter()
+            .any(|event| event.kind == TraceKind::RpcFallback)
+    );
+}
+
+#[test]
+fn server_loss_preserves_independent_local_trajectory_and_ledger() {
+    let mut independent = CooperativeRun::new([0], 100).unwrap();
+    let mut disconnected = CooperativeRun::new([0], 100).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = thread::spawn(move || drop(listener.accept().unwrap()));
+    let client = CatalogClient::connect(
+        address,
+        identity(0, signature().digest()),
+        ClientConfig::default(),
+    )
+    .unwrap();
+    peer.join().unwrap();
+    disconnected.attach_client(0, client).unwrap();
+
+    let mut independent_state = 1.0_f64;
+    let mut disconnected_state = 1.0_f64;
+    for (step, charged_calls) in [3_u64, 5, 7].into_iter().enumerate() {
+        let local_transition = |state: f64| state.mul_add(0.5, -(step as f64 + 1.0));
+        independent_state = local_transition(independent_state);
+        disconnected_state = local_transition(disconnected_state);
+
+        independent
+            .record_work(0, ChargeKind::AcceptedQuench, charged_calls)
+            .unwrap();
+        disconnected
+            .record_work(0, ChargeKind::AcceptedQuench, charged_calls)
+            .unwrap();
+
+        assert_eq!(
+            independent.synchronize(0).unwrap(),
+            SynchronizationOutcome::SharingDisabled
+        );
+        assert_eq!(
+            disconnected.synchronize(0).unwrap(),
+            SynchronizationOutcome::LocalFallback
+        );
+    }
+
+    assert_eq!(disconnected_state, independent_state);
+    assert_eq!(
+        disconnected.ledger().replica_total(0),
+        independent.ledger().replica_total(0)
+    );
+    assert_eq!(
+        disconnected.ledger().ensemble_total(),
+        independent.ledger().ensemble_total()
+    );
+    assert_eq!(
+        disconnected.ledger().event_count(),
+        independent.ledger().event_count()
+    );
+    assert!(
+        disconnected
+            .events()
+            .iter()
+            .any(|event| event.kind == TraceKind::RpcFallback)
+    );
+}

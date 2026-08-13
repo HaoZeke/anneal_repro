@@ -5,42 +5,119 @@
 //! traits, Boltzmann / Fast / Tsallis points, and the SaVariant tuple)
 //! consumed by the Python `anneal` package via pyo3.
 
+/// Shared CSA bank over Cap'n Proto. Optional; process-local bank stays default.
+#[cfg(feature = "bank-rpc")]
+pub mod bank_rpc;
+/// Generated Cap'n Proto schema for [`bank_rpc`].
+#[cfg(feature = "bank-rpc")]
+#[allow(missing_docs, dead_code, clippy::all, non_camel_case_types)]
+#[rustfmt::skip]
+pub mod Bank_capnp {
+    include!("bank_rpc/Bank_capnp.rs");
+}
+/// Generated Cap'n Proto schema for [`catalog_rpc`].
+#[cfg(feature = "bank-rpc")]
+#[allow(missing_docs, dead_code, clippy::all, non_camel_case_types)]
+#[rustfmt::skip]
+pub mod Catalog_capnp {
+    include!("catalog_rpc/Catalog_capnp.rs");
+}
+
 /// The acceptance-rule trait: `(delta_e, T) -> p`.
 pub mod accept;
+/// ACE ν=3 / λ-SOAP CG contraction of a spherical expansion.
+pub mod ace;
 /// Stan-style windowed adaptation: `trait Adapter<T, S>`.
 pub mod adapter;
 /// Cost-augmenting bias operators (well-tempered metadynamics, etc.).
+/// Proposal allocation and the budget-window temperature law.
+pub mod allocate;
 pub mod bias;
+/// Spectral statistics of the curvature, without forming a Hessian.
+pub mod calibrate;
+/// Event catalogue keyed by local topology.
+pub mod catalog;
+/// Pure cooperative-catalog policy and target-free proposals.
+pub mod catalog_policy;
+/// Versioned cooperative catalog protocol.
+#[cfg(feature = "bank-rpc")]
+pub mod catalog_rpc;
+/// Collective variables from the spectrum of the visited-basin graph.
+pub mod construct;
 /// The cooling-schedule trait: `epoch -> temperature`.
+pub mod contextual;
 pub mod cool;
+pub mod cooperative_search;
+pub mod curvature;
+pub mod delayed;
+/// Versioned multiscale invariant coordinates for basin catalogs.
+pub mod descriptor_space;
+/// Annealing the distance at which two solutions count as one.
+pub mod diversity;
+/// A posterior over the density of minima, and acceptance by entropy rather
+/// than by energy.
+pub mod dos;
 /// Error variants returned by `anneal-core`.
 pub mod error;
 /// Parallel-tempering exchange operator for multi-temperature ensembles.
 pub mod exchange;
+/// featomic SOAP power-spectrum leftover hop.
+#[cfg(feature = "featomic")]
+pub mod featomic_hop;
+/// Energy-floor flicker components and record EI.
+pub mod floors;
 /// Free-energy estimators (Bennett's BAR + descendants).
 pub mod free_energy;
 /// First-derivative interface for HMC-style samplers.
+pub mod funnel_bo;
+pub mod funnel_spectral;
 pub mod grad;
+/// Exact basin identity by canonical contact-graph labelling (nauty).
+#[cfg(feature = "graphkey")]
+pub mod graphkey;
 /// Per-epoch run history returned by `run_rs`.
 pub mod history;
 /// Hamiltonian Monte Carlo inside SA (Method B Phase 1).
 pub mod hmc;
+pub mod lattice;
 /// Law-witness helpers and the `LawViolation` diagnostic type.
 pub mod laws;
+/// Local two-shell topology keys (k-ART).
+#[cfg(feature = "graphkey")]
+pub mod localkey;
 /// Annealing-method extensions built on the typed algebra:
 /// MCMC-style multi-chain SA with Gelman-Rubin termination, Bayesian
 /// pilot adaptation, parallel tempering, etc.
 pub mod methods;
+pub mod model_hessian;
 /// The move-kernel trait: temperature-indexed proposal sampling.
 pub mod movekernel;
 /// The neighborhood trait: `state -> set-of-states`.
 pub mod neigh;
+/// Incremental neighbour table shared across the hop.
+pub mod neighbors;
 /// Noise-aware acceptance (Ball, Branke & Meisel 2018 sequential OSA rule).
 pub mod noise_accept;
 /// The pure-Rust SA driver loop.
+/// Multi-step paths between minima, where one hop cannot cross.
+pub mod path;
+pub mod potentials;
+pub mod quench;
+/// GMRF residual intensity on the class graph.
+pub mod residual_field;
 pub mod runner;
 /// Stan-style single-step sampler trait: `trait Sampler<T>`.
 pub mod sampler;
+pub mod screen;
+/// SOAP power spectrum and Cartesian pullback through `∂p/∂R`.
+pub mod soap;
+pub mod spectral;
+pub mod structure;
+/// How a leftover chain uses the shared packing catalog.
+pub mod swarm;
+pub mod symmetrise;
+pub mod terminate;
+pub mod twin;
 /// Shared algebra-facing type definitions.
 pub mod types;
 /// The fully-typed `SaVariant` tuple satisfying L1-L4.
@@ -52,6 +129,9 @@ pub mod version;
 #[cfg(feature = "capi")]
 pub mod ffi;
 /// pyo3 module entry point exposed as `anneal._core`.
+#[cfg(feature = "ira")]
+pub mod shape;
+
 #[cfg(feature = "python")]
 pub mod python;
 
