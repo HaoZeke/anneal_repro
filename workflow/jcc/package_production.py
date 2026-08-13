@@ -12,10 +12,16 @@ import stat
 import sys
 import tarfile
 import tempfile
-from typing import Iterable
+from typing import Iterable, Mapping, Sequence
 
 from workflow.jcc.artifact_integrity import ArtifactIntegrityError, verify_sha256s
-from workflow.jcc.finalize_production import TERMINAL_PAYLOAD
+from workflow.jcc.finalize_production import (
+    ENSEMBLE_COUNTS,
+    SYSTEMS,
+    TERMINAL_PAYLOAD,
+    ProductionSealError,
+    validate_sealed_production,
+)
 
 
 class ProductionPackageError(RuntimeError):
@@ -33,7 +39,16 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _validated_entries(root: Path) -> list[tuple[Path, str]]:
+def _validated_entries(
+    root: Path,
+    systems: Sequence[str],
+    ensemble_counts: Mapping[str, int],
+) -> list[tuple[Path, str]]:
+    validate_sealed_production(
+        root,
+        systems=systems,
+        ensemble_counts=ensemble_counts,
+    )
     marker = root / "TERMINAL_OK"
     try:
         payload = marker.read_bytes()
@@ -85,7 +100,13 @@ def _write_archive(entries: list[tuple[Path, str]], destination: Path) -> None:
                         bundle.addfile(info, stream)
 
 
-def package_production(root: Path, output_dir: Path) -> tuple[Path, Path]:
+def package_production(
+    root: Path,
+    output_dir: Path,
+    *,
+    systems: Sequence[str] = SYSTEMS,
+    ensemble_counts: Mapping[str, int] = ENSEMBLE_COUNTS,
+) -> tuple[Path, Path]:
     """Verify and package a sealed production directory deterministically."""
     root = Path(root)
     output_dir = Path(output_dir)
@@ -95,7 +116,7 @@ def package_production(root: Path, output_dir: Path) -> tuple[Path, Path]:
     if occupied:
         names = ", ".join(path.name for path in occupied)
         raise ProductionPackageError(f"refusing to overwrite existing output: {names}")
-    entries = _validated_entries(root)
+    entries = _validated_entries(root, systems, ensemble_counts)
     output_dir.mkdir(parents=True, exist_ok=True)
     archive_temp: Path | None = None
     checksum_temp: Path | None = None
@@ -130,7 +151,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     try:
         outputs = package_production(arguments.production_root, arguments.output_dir)
-    except ProductionPackageError as error:
+    except (ProductionPackageError, ProductionSealError) as error:
         parser.error(str(error))
     for output in outputs:
         print(output)

@@ -106,8 +106,18 @@ def test_packages_the_sealed_production_set_deterministically(tmp_path: Path) ->
     production = _capsules(tmp_path)
     seal_production(production, systems=SYSTEMS, ensemble_counts=COUNTS)
 
-    first = package_production(production, tmp_path / "first")
-    second = package_production(production, tmp_path / "second")
+    first = package_production(
+        production,
+        tmp_path / "first",
+        systems=SYSTEMS,
+        ensemble_counts=COUNTS,
+    )
+    second = package_production(
+        production,
+        tmp_path / "second",
+        systems=SYSTEMS,
+        ensemble_counts=COUNTS,
+    )
 
     archive, checksum = first
     assert archive.read_bytes() == second[0].read_bytes()
@@ -145,4 +155,9 @@ def test_packaging_reanalyzes_a_coherently_resealed_summary(tmp_path: Path) -> N
     verify_sha256s(production)
 
     with pytest.raises(ProductionSealError, match="does not match raw evidence"):
-        package_production(production, tmp_path / "deposit")
+        package_production(
+            production,
+            tmp_path / "deposit",
+            systems=SYSTEMS,
+            ensemble_counts=COUNTS,
+        )
