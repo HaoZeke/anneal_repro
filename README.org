@@ -198,6 +198,19 @@ timestamps, so identical sealed inputs produce identical package bytes. The
 command refuses to overwrite an existing package; replacing campaign evidence
 therefore requires an explicit, reviewable removal of the old output.
 
+After all eight systems are packaged, close the production evidence set with:
+
+#+begin_src bash
+python -m workflow.jcc.finalize_production results_jcc/production
+#+end_src
+
+The finalizer requires four paired ensembles for each hard-LJ system and 24
+for each molecular or slab system. It checks the exact capsule file set and
+archive checksums, safely extracts every deterministic archive, reruns the
+appropriate sealed analyzer with the recorded posterior controls, and compares
+the regenerated JSON with the deposited summary. Only then does it write the
+directory-level =TERMINAL_OK= and closed-world =SHA256SUMS= seal.
+
 * Citation
 See =CITATION.cff=. All deposited versions are collected under Zenodo concept
 DOI =10.5281/zenodo.20672620=; each release archive also has its own version DOI.
