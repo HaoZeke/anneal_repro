@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+import tarfile
 
 import pytest
 
 from workflow.jcc.artifact_integrity import verify_sha256s
 from workflow.jcc.finalize_production import ProductionSealError, seal_production
 from workflow.jcc.package_campaign import package_campaign
+from workflow.jcc.package_production import package_production
 from workflow.tests.test_hard_lj_analysis import _write_completed_ensemble
 from workflow.tests.test_molslab_analysis import _write_ensemble
 
@@ -73,3 +76,24 @@ def test_rejects_an_incomplete_production_set(tmp_path: Path) -> None:
             systems=SYSTEMS,
             ensemble_counts=COUNTS,
         )
+
+
+def test_packages_the_sealed_production_set_deterministically(tmp_path: Path) -> None:
+    production = _capsules(tmp_path)
+    seal_production(production, systems=SYSTEMS, ensemble_counts=COUNTS)
+
+    first = package_production(production, tmp_path / "first")
+    second = package_production(production, tmp_path / "second")
+
+    archive, checksum = first
+    assert archive.read_bytes() == second[0].read_bytes()
+    with tarfile.open(archive, mode="r:xz") as bundle:
+        names = bundle.getnames()
+        assert names[0] == "anneal-jcc-production"
+        assert "anneal-jcc-production/TERMINAL_OK" in names
+        assert "anneal-jcc-production/SHA256SUMS" in names
+        assert all(member.mtime == 0 for member in bundle.getmembers())
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert checksum.read_text(encoding="utf-8") == (
+        f"{digest}  anneal-jcc-production.tar.xz\n"
+    )
