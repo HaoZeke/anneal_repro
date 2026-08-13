@@ -1,10 +1,10 @@
 [workspace]
 authors = ["Rohit Goswami <rgoswami@ieee.org>"]
 channels = ["conda-forge", "bioconda"]
-description = "Reproducibility harness for the ACM TOMS annealing algorithm paper."
+description = "Reproducibility package for the JCC anneal global-search paper."
 name = "anneal_repro"
 platforms = ["linux-64"]
-version = "0.4.0"
+version = "1.0.0"
 
 # Build env: clone + build the anneal Rust core and the CUTEst Fortran stack.
 [feature.build.dependencies]

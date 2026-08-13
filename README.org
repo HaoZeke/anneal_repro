@@ -2,9 +2,8 @@
 #+AUTHOR: Rohit Goswami
 #+OPTIONS: toc:nil
 
-Snakemake + Pixi reproducibility harness for the ACM TOMS algorithm paper
-"anneal: A Typed Component Algebra for Simulated Annealing and MCMC with a
-Budget-Only Portfolio Optimizer".
+Snakemake + Pixi reproducibility package for the Journal of Computational
+Chemistry paper "anneal: A Library for Global Search from Energy and Forces".
 
 It follows the shape of the other repro entries in this collection (e.g.
 =rsx_bmc_repro=): Pixi environments, a Snakemake workflow, smoke and full
@@ -13,6 +12,12 @@ a git-subrepo snapshot of =anneal= and drives its in-tree scripts; nothing here
 needs a system installation of anneal or CUTEst.
 
 * What this reproduces
+- *Cooperative atomic-cluster search*: four independently charged replicas,
+  synchronous population exchange, SOAP-basin census calibration, and paired
+  shared/control analysis for the hard LJ75, LJ98, LJ102, and LJ104 systems.
+- *Molecular and surface search*: one shared sample bank against four private
+  banks at matched aggregate energy--force ledgers, with charged receiver-side
+  validation and paired first-encounter inference.
 - *Certified composition*: Rust compile-fail tests for sealed structural
   certificates, sampled validation provenance, reflected box support, and
   rejection of infeasible proposals before objective evaluation.
@@ -24,7 +29,8 @@ needs a system installation of anneal or CUTEst.
   table referenced against the exact energy difference (exp2), and the paired
   32-seed trajectory shift with and without compensated update + log-domain
   acceptance (exp3/exp4, summarized).
-- *TOMS comparison*: the complete frozen eligible CUTEst census (209
+- *Algebraic comparison in the Supporting Information*: the complete frozen
+  eligible CUTEst census (209
   unconstrained or bound-constrained problems, dimensions 1--30), with
   constraint class and dimension bands as reporting strata. Every
   problem--seed--method cell retains a status and split objective/gradient
@@ -99,9 +105,23 @@ submodule or network fetch needed. The =pixi.toml= tasks never run git:
 - =bootstrap-cutest= builds SIFDecode + CUTEst + MASTSIF into the cloned tree's
   =.bench/= so =pycutest= can decode problems;
 - =smoke= / =bench= run the Snakemake workflow against the =smoke= / full config;
-- =package-archive= writes =anneal_repro_archive_<date>.tar.xz= plus its sha256
-  for the Zenodo deposit. For the elja deposit archive, include
-  =results_split/= and exclude incomplete exploratory result directories.
+- =package-archive= requires an annotated semantic-version tag at the clean
+  checkout's =HEAD=, archives only that tag's tracked tree, and writes a stable
+  versioned tarball plus its SHA-256 file under =dist/=.
+
+Create the deposit payload only after the sealed result artifacts and vendored
+source are committed and the release tag identifies that exact tree:
+
+#+begin_src bash
+git tag -a v1.0.0 -m "anneal_repro v1.0.0"
+ANNEAL_REPRO_RELEASE_TAG=v1.0.0 pixi run package-archive
+sha256sum --check dist/anneal_repro-v1.0.0.tar.xz.sha256
+#+end_src
+
+The command rejects lightweight tags, branches, a tag that does not identify
+=HEAD=, dirty or untracked files, and an existing output. Ignored caches and
+old archives cannot enter the payload because =git archive= reads the tagged
+tree rather than the working directory.
 
 * Layout
 - =workflow/Snakefile= -- contracts, proofs, experiments, CUTEst campaigns,
@@ -160,4 +180,5 @@ the per-replica budget. It applies the same paired four-cell posterior to the
 terminal outcomes.
 
 * Citation
-See =CITATION.cff=. The deposited archive carries the Zenodo DOI.
+See =CITATION.cff=. All deposited versions are collected under Zenodo concept
+DOI =10.5281/zenodo.20672620=; each release archive also has its own version DOI.

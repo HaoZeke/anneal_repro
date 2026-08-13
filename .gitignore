@@ -6,6 +6,7 @@
 
 # Generated outputs
 /results/
+/dist/
 *.tar.xz
 *.tar.xz.sha256
 

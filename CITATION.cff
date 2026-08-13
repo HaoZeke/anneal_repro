@@ -1,7 +1,12 @@
 cff-version: 1.2.0
-title: "anneal_repro: reproducibility harness for the anneal budget-only portfolio paper"
+title: "anneal_repro: reproducibility package for anneal global search from energy and forces"
 message: "If you use this reproduction package, please cite the paper and the anneal software."
 type: software
+version: 1.0.0
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.20672620"
+    description: "Zenodo concept DOI for all versions"
 authors:
   - family-names: "Goswami"
     given-names: "Rohit"
@@ -21,7 +26,7 @@ repository-code: "https://github.com/HaoZeke/anneal_repro"
 license: MIT
 references:
   - type: article
-    title: "anneal: A Budget-Only Portfolio Algorithm for Bound-Constrained Global Optimization with Finite-Budget Annealing Theory"
+    title: "anneal: A Library for Global Search from Energy and Forces"
     authors:
       - family-names: "Goswami"
         given-names: "Rohit"
@@ -36,8 +41,7 @@ references:
       - family-names: "Goswami"
         given-names: "Debabrata"
     year: 2026
-    journal: "ACM Transactions on Mathematical Software (in preparation)"
-    notes: "Reproducibility harness; Zenodo 10.5281/zenodo.20672621"
+    journal: "Journal of Computational Chemistry (in preparation)"
   - type: software
     title: "anneal: typed simulated-annealing components"
     repository-code: "https://github.com/HaoZeke/anneal"
