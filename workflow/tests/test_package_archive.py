@@ -37,9 +37,7 @@ def _tagged_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "source"
     repo.mkdir()
     _git(repo, "init", "--initial-branch=main")
-    (repo / ".gitignore").write_text(
-        ".pytest_cache/\n*.tar.xz\n", encoding="utf-8"
-    )
+    (repo / ".gitignore").write_text(".pytest_cache/\n*.tar.xz\n", encoding="utf-8")
     (repo / "README.org").write_text("reproducible\n", encoding="utf-8")
     (repo / "results_split").mkdir()
     (repo / "results_split" / "MANIFEST.txt").write_text(
