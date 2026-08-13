@@ -123,7 +123,15 @@ def _write_completed_ensemble(
                 f"arm={arm}",
                 f"ensemble=lj75-{arm}-0000",
                 "replicas=4",
+                f"per_replica_budget={terminal_budget // 4}",
                 f"aggregate_budget={terminal_budget}",
+                "seed_base=0",
+                "catalog_capacity=30",
+                "census_radius=0.125",
+                "slice=5",
+                "hole_samples=24",
+                "population_interval=10",
+                "source_commit=6fb8179000000000000000000000000000000000",
             ]
         )
         + "\n"
@@ -160,6 +168,29 @@ def test_campaign_rejects_incomplete_ensemble(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match="TERMINAL_OK"):
+        analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
+
+
+def test_campaign_requires_equal_causal_settings(tmp_path: Path) -> None:
+    _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
+    _write_completed_ensemble(tmp_path, "control", terminal_budget=44)
+    control_manifest = tmp_path / "lj75/control/lj75-control-0000/run.manifest"
+    control_manifest.write_text(
+        control_manifest.read_text().replace("seed_base=0", "seed_base=4")
+    )
+
+    with pytest.raises(ValueError, match="equal causal settings"):
+        analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
+
+
+def test_campaign_rejects_trace_from_the_wrong_arm(tmp_path: Path) -> None:
+    _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
+    _write_completed_ensemble(tmp_path, "control", terminal_budget=44)
+    shared_traces = tmp_path / "lj75/shared/lj75-shared-0000/traces"
+    for replica, trace in enumerate(sorted(shared_traces.glob("replica-*.jsonl"))):
+        _write_trace(trace, replica, [-396.0, -396.5], [5, 5], sharing=False)
+
+    with pytest.raises(ValueError, match="sharing mode"):
         analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
 
 
