@@ -1,7 +1,7 @@
 {
   "title": "anneal_repro: reproducibility package for anneal global search from energy and forces",
   "upload_type": "software",
-  "description": "Release-tagged Snakemake and Pixi reproducibility package for the Journal of Computational Chemistry paper anneal: A Library for Global Search from Energy and Forces. The archive contains the vendored anneal source, mathematical derivations and proof witnesses, frozen reference and calibration artifacts, cooperative hard Lennard-Jones workflows, molecular and slab workflows, causal paired analyzers, benchmark figures, and sealed selected results.",
+  "description": "Release-tagged Snakemake and Pixi reproducibility package for the Journal of Computational Chemistry paper anneal: A Library for Global Search from Energy and Forces. The archive contains the vendored molecular/slab anneal source and a checksum-closed reconstruction of the hard Lennard-Jones source revision, mathematical derivations and proof witnesses, frozen reference and calibration artifacts, cooperative hard Lennard-Jones workflows, molecular and slab workflows, causal paired analyzers, benchmark figures, and sealed selected results.",
   "creators": [
     {
       "name": "Goswami, Rohit",
@@ -39,6 +39,8 @@
     "Markov-chain Monte Carlo",
     "stochastic optimization",
     "global structure search",
+    "Feynman-Kac population",
+    "Gaussian Markov random field",
     "atomic clusters",
     "Lennard-Jones clusters",
     "molecular structure",
