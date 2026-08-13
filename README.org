@@ -138,5 +138,21 @@ Jeffreys--Dirichlet prior, rather than treating paired arms as independent
 binomial samples. Nested sampling remains a separate search control; INLA is
 not used for this finite paired likelihood.
 
+Molecular and slab campaigns use one shared bank against four private banks.
+Analyze a completed system with:
+
+#+begin_src bash
+python workflow/jcc/analyze_molslab.py \
+  /path/to/jcc-campaign h2o4 \
+  --output results_jcc/h2o4-paired.json
+#+end_src
+
+The analyzer requires matching source commits, seed blocks, budgets, bank
+capacities, synchronization intervals, and charged slice widths. A local hit
+at charge (c) enters the ensemble clock at the common boundary
+(4\min(\lceil c/S\rceil S,B)), where (S) is the slice width and (B) is
+the per-replica budget. It applies the same paired four-cell posterior to the
+terminal outcomes.
+
 * Citation
 See =CITATION.cff=. The deposited archive carries the Zenodo DOI.
