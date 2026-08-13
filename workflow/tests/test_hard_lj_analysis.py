@@ -5,6 +5,7 @@ import pytest
 
 from workflow.jcc.analyze_hard_lj import (
     EnsembleOutcome,
+    analyze_campaign,
     paired_posterior,
     trace_ensemble_outcome,
 )
@@ -71,6 +72,97 @@ def test_trace_outcome_uses_paired_slice_boundaries_and_retains_censoring(
     assert not censored.hit
     assert censored.first_encounter_charged is None
     assert censored.terminal_charged == 40
+
+
+def test_trace_outcome_uses_declared_terminal_budget_for_censoring(
+    tmp_path: Path,
+) -> None:
+    traces = []
+    for replica in range(4):
+        trace = tmp_path / f"replica-{replica}.jsonl"
+        _write_trace(trace, replica, [-396.0, -396.5], [5, 5], sharing=True)
+        traces.append(trace)
+
+    outcome = trace_ensemble_outcome(
+        traces,
+        reference=-397.492331,
+        terminal_budget=44,
+    )
+
+    assert not outcome.hit
+    assert outcome.first_encounter_charged is None
+    assert outcome.terminal_charged == 44
+    with pytest.raises(ValueError, match="terminal budget"):
+        trace_ensemble_outcome(
+            traces,
+            reference=-397.492331,
+            terminal_budget=39,
+        )
+
+
+def _write_completed_ensemble(
+    root: Path,
+    arm: str,
+    *,
+    terminal_budget: int,
+    terminal_ok: bool = True,
+) -> None:
+    ensemble = root / "lj75" / arm / f"lj75-{arm}-0000"
+    traces = ensemble / "traces"
+    traces.mkdir(parents=True)
+    for replica in range(4):
+        _write_trace(
+            traces / f"replica-{replica}.jsonl",
+            replica,
+            [-396.0, -396.5],
+            [5, 5],
+            sharing=arm == "shared",
+        )
+    (ensemble / "run.manifest").write_text(
+        "\n".join(
+            [
+                "system=lj75",
+                f"arm={arm}",
+                f"ensemble=lj75-{arm}-0000",
+                "replicas=4",
+                f"aggregate_budget={terminal_budget}",
+            ]
+        )
+        + "\n"
+    )
+    if terminal_ok:
+        (ensemble / "TERMINAL_OK").touch()
+
+
+def test_campaign_uses_completed_manifest_budgets_and_requires_equal_pair(
+    tmp_path: Path,
+) -> None:
+    _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
+    _write_completed_ensemble(tmp_path, "control", terminal_budget=44)
+
+    summary = analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
+
+    assert summary["shared"][0]["terminal_charged"] == 44
+    assert summary["control"][0]["terminal_charged"] == 44
+
+    control_manifest = (
+        tmp_path / "lj75/control/lj75-control-0000/run.manifest"
+    )
+    control_manifest.write_text(
+        control_manifest.read_text().replace("aggregate_budget=44", "aggregate_budget=48")
+    )
+    with pytest.raises(ValueError, match="equal aggregate budgets"):
+        analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
+
+
+def test_campaign_rejects_incomplete_ensemble(tmp_path: Path) -> None:
+    _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
+    _write_completed_ensemble(
+        tmp_path, "control", terminal_budget=44, terminal_ok=False
+    )
+
+    with pytest.raises(ValueError, match="TERMINAL_OK"):
+        analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
 
 
 def test_paired_posterior_keeps_discordant_ensemble_counts() -> None:
