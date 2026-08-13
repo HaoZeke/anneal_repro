@@ -207,6 +207,26 @@ def test_attempted_catalog_sample_requires_source_basin(tmp_path: Path) -> None:
         validate_ensemble_traces(traces)
 
 
+def test_local_quench_rejection_is_a_complete_boundary(tmp_path: Path) -> None:
+    traces = []
+    for replica in range(4):
+        record = slice_record(replica, 1, "local")
+        record.update(
+            slice_proposal_family="local",
+            slice_validation="rejected",
+            slice_quench="rejected",
+            slice_adoption="not_attempted",
+        )
+        trace = tmp_path / f"replica-{replica}.jsonl"
+        write_trace(trace, replica, [record])
+        traces.append(trace)
+
+    summary = validate_ensemble_traces(traces)
+
+    assert summary.slice_count == 4
+    assert summary.roles == frozenset({"local"})
+
+
 @pytest.mark.parametrize(
     ("validation", "adoption", "message"),
     [
