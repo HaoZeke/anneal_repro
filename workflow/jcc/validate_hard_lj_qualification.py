@@ -38,6 +38,19 @@ QUENCH_RESULTS = frozenset({"not_attempted", "converged", "rejected"})
 ADOPTION_RESULTS = frozenset(
     {"not_attempted", "adopted", "not_improved", "rejected"}
 )
+CATALOG_FIELDS = (
+    "catalog_basin",
+    "catalog_mutation",
+    "catalog_evicted",
+    "catalog_incumbent",
+)
+ADMITTED_CATALOG_MUTATIONS = frozenset(
+    {"added", "replaced_same_basin", "replaced_conflicts", "replaced_capacity"}
+)
+REJECTED_CATALOG_MUTATIONS = frozenset(
+    {"rejected_same_basin", "rejected_conflict", "rejected_capacity"}
+)
+CATALOG_MUTATIONS = ADMITTED_CATALOG_MUTATIONS | REJECTED_CATALOG_MUTATIONS
 SLICE_FIELDS = (
     "slice",
     "slice_current_basin",
@@ -178,6 +191,56 @@ def _validate_policy(record: Mapping[str, Any], context: str) -> None:
         raise QualificationError(f"{context} policy_query_energy cannot be null")
 
 
+def _validate_catalog(record: Mapping[str, Any], context: str) -> None:
+    for field in CATALOG_FIELDS:
+        if field not in record:
+            raise QualificationError(f"{context} is missing {field}")
+    basin = record["catalog_basin"]
+    mutation = record["catalog_mutation"]
+    evicted = record["catalog_evicted"]
+    incumbent = record["catalog_incumbent"]
+    if mutation is None:
+        if any(value is not None for value in (basin, evicted, incumbent)):
+            raise QualificationError(
+                f"{context} catalog fields must all be null without a mutation"
+            )
+        return
+
+    mutation = _enum(mutation, CATALOG_MUTATIONS, f"{context} catalog_mutation")
+    _nonnegative_integer(basin, f"{context} catalog_basin")
+    if not isinstance(evicted, list):
+        raise QualificationError(f"{context} catalog_evicted must be an array")
+    evicted_ids = [
+        _nonnegative_integer(value, f"{context} catalog_evicted") for value in evicted
+    ]
+    if len(set(evicted_ids)) != len(evicted_ids):
+        raise QualificationError(f"{context} catalog_evicted must contain unique basins")
+    if _optional_nonnegative_integer(incumbent, f"{context} catalog_incumbent") is None:
+        raise QualificationError(f"{context} catalog_incumbent cannot be null")
+
+    kind = record.get("kind")
+    if mutation in ADMITTED_CATALOG_MUTATIONS and kind != "admission":
+        raise QualificationError(f"{context} {mutation} must be an admission event")
+    if mutation in REJECTED_CATALOG_MUTATIONS and kind != "rejection":
+        raise QualificationError(f"{context} {mutation} must be a rejection event")
+    if mutation in {
+        "added",
+        "replaced_same_basin",
+        "rejected_same_basin",
+        "rejected_conflict",
+        "rejected_capacity",
+    } and evicted_ids:
+        raise QualificationError(f"{context} {mutation} cannot report evictions")
+    if mutation == "replaced_conflicts" and not evicted_ids:
+        raise QualificationError(
+            f"{context} replaced_conflicts must report at least one eviction"
+        )
+    if mutation == "replaced_capacity" and len(evicted_ids) != 1:
+        raise QualificationError(
+            f"{context} replaced_capacity must report exactly one eviction"
+        )
+
+
 def _validate_slice(
     record: Mapping[str, Any], context: str, expected_slice: int
 ) -> tuple[str, str, int]:
@@ -192,7 +255,9 @@ def _validate_slice(
             f"{context} slice indices must be contiguous; expected {expected_slice}, got {index}"
         )
     _optional_nonnegative_integer(record["slice_current_basin"], f"{context} slice_current_basin")
-    _optional_nonnegative_integer(record["slice_sampled_basin"], f"{context} slice_sampled_basin")
+    sampled_basin = _optional_nonnegative_integer(
+        record["slice_sampled_basin"], f"{context} slice_sampled_basin"
+    )
     relation = record["slice_active_relation"]
     if relation is not None:
         _enum(
@@ -224,9 +289,29 @@ def _validate_slice(
     ):
         _optional_finite(record[field], f"{context} {field}", nonnegative=True)
     _optional_finite(record["slice_energy"], f"{context} slice_energy", nonnegative=False)
-    _enum(record["slice_validation"], VALIDATION_RESULTS, f"{context} slice_validation")
+    validation = _enum(
+        record["slice_validation"], VALIDATION_RESULTS, f"{context} slice_validation"
+    )
     _enum(record["slice_quench"], QUENCH_RESULTS, f"{context} slice_quench")
-    _enum(record["slice_adoption"], ADOPTION_RESULTS, f"{context} slice_adoption")
+    adoption = _enum(
+        record["slice_adoption"], ADOPTION_RESULTS, f"{context} slice_adoption"
+    )
+    if sampled_basin is not None and family != "catalog_sample":
+        raise QualificationError(
+            f"{context} slice_sampled_basin requires the catalog_sample proposal family"
+        )
+    if family == "catalog_sample" and validation != "not_attempted" and sampled_basin is None:
+        raise QualificationError(
+            f"{context} attempted catalog validation requires slice_sampled_basin"
+        )
+    if validation == "rejected" and adoption != "rejected":
+        raise QualificationError(
+            f"{context} rejected validation requires rejected adoption"
+        )
+    if validation == "accepted" and adoption not in {"adopted", "not_improved"}:
+        raise QualificationError(
+            f"{context} accepted validation requires adopted or not_improved adoption"
+        )
     charged = _nonnegative_integer(record["slice_charged_work"], f"{context} slice_charged_work")
     return role, family, charged
 
@@ -271,6 +356,7 @@ def validate_ensemble_traces(paths: Sequence[Path]) -> QualificationSummary:
             last_aggregate = aggregate
             maximum_aggregate = max(maximum_aggregate, aggregate)
             _validate_policy(record, context)
+            _validate_catalog(record, context)
             if record.get("kind") == "slice":
                 role, family, _ = _validate_slice(record, context, expected_slice)
                 roles.add(role)
