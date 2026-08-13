@@ -141,6 +141,7 @@ def test_pixi_package_task_uses_the_release_tag_packager() -> None:
     config = tomllib.loads((PROJECT_ROOT / "pixi.toml").read_text(encoding="utf-8"))
     command = config["tasks"]["package-archive"]
 
+    assert "workflow/scripts/validate_release_payload.py" in command
     assert "workflow/scripts/package_archive.py" in command
     assert "$ANNEAL_REPRO_RELEASE_TAG" in command
     assert "--output-dir dist" in command
