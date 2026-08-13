@@ -15,6 +15,7 @@ import tempfile
 from typing import Iterable, Mapping, Sequence
 
 from workflow.jcc import analyze_hard_lj, analyze_molslab
+from workflow.jcc.artifact_integrity import ArtifactIntegrityError, verify_sha256s
 
 
 SYSTEMS = tuple(analyze_hard_lj.REFERENCES) + tuple(analyze_molslab.TARGETS)
@@ -235,22 +236,22 @@ def _write_seal(root: Path, expected_files: set[str]) -> tuple[Path, Path]:
     return marker, checksums
 
 
-def seal_production(
-    root: Path,
-    *,
-    systems: Sequence[str] = SYSTEMS,
-    ensemble_counts: Mapping[str, int] = ENSEMBLE_COUNTS,
-) -> tuple[Path, Path]:
-    """Reanalyze every capsule and write a closed-world terminal seal."""
-    root = Path(root)
-    if (root / "TERMINAL_OK").exists() or (root / "SHA256SUMS").exists():
-        raise ProductionSealError(f"production evidence {root} is already sealed")
+def _validate_contract(
+    systems: Sequence[str], ensemble_counts: Mapping[str, int]
+) -> set[str]:
     if len(set(systems)) != len(systems) or not systems:
         raise ProductionSealError("production systems must be unique and nonempty")
     unknown = sorted(set(systems) - set(SYSTEMS))
     if unknown:
         raise ProductionSealError(f"unknown production systems: {unknown}")
-    expected_files = _expected_files(systems)
+    for system in systems:
+        count = ensemble_counts.get(system)
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            raise ProductionSealError(f"no positive ensemble count for {system}")
+    return _expected_files(systems)
+
+
+def _require_root_files(root: Path, expected_files: set[str]) -> None:
     try:
         paths = list(root.iterdir())
     except OSError as error:
@@ -267,16 +268,58 @@ def seal_production(
             f"unexpected={sorted(available - expected_files)}"
         )
 
+
+def _validate_capsules(
+    root: Path,
+    systems: Sequence[str],
+    ensemble_counts: Mapping[str, int],
+) -> None:
     for system in systems:
-        count = ensemble_counts.get(system)
-        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
-            raise ProductionSealError(f"no positive ensemble count for {system}")
         archive = root / f"{system}-campaign.tar.xz"
         checksum = root / f"{archive.name}.sha256"
         summary = root / f"{system}-paired.json"
         _verify_archive_checksum(archive, checksum)
-        _validate_counts(summary, system, count)
+        _validate_counts(summary, system, ensemble_counts[system])
         _reanalyze(archive, summary, system)
+
+
+def validate_sealed_production(
+    root: Path,
+    *,
+    systems: Sequence[str] = SYSTEMS,
+    ensemble_counts: Mapping[str, int] = ENSEMBLE_COUNTS,
+) -> None:
+    """Verify a sealed production directory and reanalyze every capsule."""
+    root = Path(root)
+    expected_files = _validate_contract(systems, ensemble_counts)
+    _require_root_files(root, expected_files | {"TERMINAL_OK", "SHA256SUMS"})
+    marker = root / "TERMINAL_OK"
+    try:
+        marker_payload = marker.read_bytes()
+    except OSError as error:
+        raise ProductionSealError(f"cannot read terminal marker {marker}") from error
+    if marker_payload != TERMINAL_PAYLOAD:
+        raise ProductionSealError(f"terminal marker {marker} has the wrong content")
+    try:
+        verify_sha256s(root)
+    except ArtifactIntegrityError as error:
+        raise ProductionSealError(f"production integrity: {error}") from error
+    _validate_capsules(root, systems, ensemble_counts)
+
+
+def seal_production(
+    root: Path,
+    *,
+    systems: Sequence[str] = SYSTEMS,
+    ensemble_counts: Mapping[str, int] = ENSEMBLE_COUNTS,
+) -> tuple[Path, Path]:
+    """Reanalyze every capsule and write a closed-world terminal seal."""
+    root = Path(root)
+    if (root / "TERMINAL_OK").exists() or (root / "SHA256SUMS").exists():
+        raise ProductionSealError(f"production evidence {root} is already sealed")
+    expected_files = _validate_contract(systems, ensemble_counts)
+    _require_root_files(root, expected_files)
+    _validate_capsules(root, systems, ensemble_counts)
     return _write_seal(root, expected_files)
 
 
@@ -285,6 +328,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("production_root", type=Path)
     parser.add_argument("--hard-ensembles", type=int, default=4)
     parser.add_argument("--molslab-ensembles", type=int, default=24)
+    parser.add_argument(
+        "--verify-sealed",
+        action="store_true",
+        help="verify an existing seal and reanalyze every deposited capsule",
+    )
     arguments = parser.parse_args(argv)
     counts = {
         **{system: arguments.hard_ensembles for system in analyze_hard_lj.REFERENCES},
@@ -294,10 +342,17 @@ def main(argv: Iterable[str] | None = None) -> int:
         },
     }
     try:
-        outputs = seal_production(
-            arguments.production_root,
-            ensemble_counts=counts,
-        )
+        if arguments.verify_sealed:
+            validate_sealed_production(
+                arguments.production_root,
+                ensemble_counts=counts,
+            )
+            outputs = (arguments.production_root,)
+        else:
+            outputs = seal_production(
+                arguments.production_root,
+                ensemble_counts=counts,
+            )
     except ProductionSealError as error:
         parser.error(str(error))
     for output in outputs:
