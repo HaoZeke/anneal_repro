@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 
@@ -9,6 +10,15 @@ from workflow.jcc.analyze_hard_lj import (
     paired_posterior,
     trace_ensemble_outcome,
 )
+
+
+def _seal(root: Path) -> None:
+    records = []
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path.name != "SHA256SUMS":
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            records.append(f"{digest}  ./{path.relative_to(root).as_posix()}\n")
+    (root / "SHA256SUMS").write_text("".join(records))
 
 
 def _write_trace(
@@ -138,6 +148,7 @@ def _write_completed_ensemble(
     )
     if terminal_ok:
         (ensemble / "TERMINAL_OK").touch()
+    _seal(ensemble)
 
 
 def test_campaign_uses_completed_manifest_budgets_and_requires_equal_pair(
@@ -157,6 +168,7 @@ def test_campaign_uses_completed_manifest_budgets_and_requires_equal_pair(
             "aggregate_budget=44", "aggregate_budget=48"
         )
     )
+    _seal(control_manifest.parent)
     with pytest.raises(ValueError, match="equal aggregate budgets"):
         analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
 
@@ -178,6 +190,7 @@ def test_campaign_requires_equal_causal_settings(tmp_path: Path) -> None:
     control_manifest.write_text(
         control_manifest.read_text().replace("seed_base=0", "seed_base=4")
     )
+    _seal(control_manifest.parent)
 
     with pytest.raises(ValueError, match="equal causal settings"):
         analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
@@ -189,8 +202,19 @@ def test_campaign_rejects_trace_from_the_wrong_arm(tmp_path: Path) -> None:
     shared_traces = tmp_path / "lj75/shared/lj75-shared-0000/traces"
     for replica, trace in enumerate(sorted(shared_traces.glob("replica-*.jsonl"))):
         _write_trace(trace, replica, [-396.0, -396.5], [5, 5], sharing=False)
+    _seal(shared_traces.parent)
 
     with pytest.raises(ValueError, match="sharing mode"):
+        analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
+
+
+def test_campaign_rejects_postseal_trace_mutation(tmp_path: Path) -> None:
+    _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
+    _write_completed_ensemble(tmp_path, "control", terminal_budget=44)
+    trace = tmp_path / "lj75/shared/lj75-shared-0000/traces/replica-0.jsonl"
+    trace.write_text(trace.read_text() + "\n")
+
+    with pytest.raises(ValueError, match="digest mismatch"):
         analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
 
 

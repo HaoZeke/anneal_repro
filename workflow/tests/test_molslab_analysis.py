@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,15 @@ from workflow.jcc.analyze_molslab import analyze_campaign
 
 
 TARGET = -276.168547
+
+
+def _seal(root: Path) -> None:
+    records = []
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path.name != "SHA256SUMS":
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            records.append(f"{digest}  ./{path.relative_to(root).as_posix()}\n")
+    (root / "SHA256SUMS").write_text("".join(records))
 
 
 def _write_ensemble(
@@ -60,6 +70,7 @@ def _write_ensemble(
     )
     if terminal_ok:
         (ensemble / "TERMINAL_OK").touch()
+    _seal(ensemble)
     return ensemble
 
 
@@ -112,6 +123,7 @@ def test_molecular_campaign_requires_completed_causal_topologies(
             "bank_topology=shared", "bank_topology=private_per_replica"
         )
     )
+    _seal(shared)
 
     with pytest.raises(ValueError, match="bank_topology=shared"):
         analyze_campaign(tmp_path, "h2o2", draws=100)
@@ -147,6 +159,25 @@ def test_molecular_campaign_rejects_bad_worker_accounting(tmp_path: Path) -> Non
     )
     output = shared / "workers/replica-2/stdout.log"
     output.write_text(output.read_text().replace("charged 2500", "charged 2499", 1))
+    _seal(shared)
 
     with pytest.raises(ValueError, match="terminal charge 2500"):
+        analyze_campaign(tmp_path, "h2o2", draws=100)
+
+
+def test_molecular_campaign_rejects_postseal_worker_mutation(tmp_path: Path) -> None:
+    shared = _write_ensemble(
+        tmp_path,
+        "shared",
+        [("censored", 2500)] * 4,
+    )
+    _write_ensemble(
+        tmp_path,
+        "control",
+        [("censored", 2500)] * 4,
+    )
+    output = shared / "workers/replica-0/stdout.log"
+    output.write_text(output.read_text() + "\n")
+
+    with pytest.raises(ValueError, match="digest mismatch"):
         analyze_campaign(tmp_path, "h2o2", draws=100)
