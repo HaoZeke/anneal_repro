@@ -25,9 +25,7 @@ def _digest(path: Path) -> str:
     return sha256.hexdigest()
 
 
-def _safe_relative(
-    raw: str, manifest: Path, manifest_name: str
-) -> PurePosixPath:
+def _safe_relative(raw: str, manifest: Path, manifest_name: str) -> PurePosixPath:
     if raw.startswith("./"):
         raw = raw[2:]
     relative = PurePosixPath(raw)
