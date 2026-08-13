@@ -160,8 +160,10 @@ and population intervals, and checks that every JSON trace belongs to its
 declared sharing arm. Terminal hit inference uses the
 paired four-cell outcomes (neither, shared only, control only, both) with a
 Jeffreys--Dirichlet prior, rather than treating paired arms as independent
-binomial samples. Nested sampling remains a separate search control; INLA is
-not used for this finite paired likelihood.
+binomial samples. The JSON retains each pair's causal clock---source commit,
+seed block, charged budgets, catalog settings, and synchronization cadence---
+beside its outcomes. Nested sampling remains a separate search control; INLA
+is not used for this finite paired likelihood.
 
 Molecular and slab campaigns use one shared bank against four private banks.
 Analyze a completed system with:
