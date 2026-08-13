@@ -39,6 +39,14 @@ class PairedPosterior:
     probability_shared_better: float
 
 
+@dataclass(frozen=True)
+class CampaignEnsemble:
+    """Completed traces and declared terminal budget for one ensemble."""
+
+    paths: tuple[Path, ...]
+    aggregate_budget: int
+
+
 def _trace_slices(path: Path) -> tuple[str, bool, int, list[tuple[int, float | None]]]:
     try:
         records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
@@ -84,7 +92,11 @@ def _trace_slices(path: Path) -> tuple[str, bool, int, list[tuple[int, float | N
 
 
 def trace_ensemble_outcome(
-    paths: Sequence[Path], *, reference: float, tolerance: float = 1e-4
+    paths: Sequence[Path],
+    *,
+    reference: float,
+    tolerance: float = 1e-4,
+    terminal_budget: int | None = None,
 ) -> EnsembleOutcome:
     """Reconstruct an ensemble encounter on common per-slice boundaries.
 
@@ -120,7 +132,18 @@ def trace_ensemble_outcome(
                 best[replica] = min(best[replica], energy)
         if first is None and min(best) <= reference + tolerance:
             first = sum(cumulative)
-    terminal = sum(cumulative)
+    reconstructed_terminal = sum(cumulative)
+    if terminal_budget is None:
+        terminal = reconstructed_terminal
+    else:
+        if isinstance(terminal_budget, bool) or not isinstance(terminal_budget, int):
+            raise ValueError("terminal budget must be an integer")
+        if terminal_budget < reconstructed_terminal:
+            raise ValueError(
+                "terminal budget is smaller than reconstructed slice work: "
+                f"{terminal_budget} < {reconstructed_terminal}"
+            )
+        terminal = terminal_budget
     return EnsembleOutcome(first is not None, first, terminal)
 
 
@@ -182,13 +205,56 @@ def paired_posterior(
     )
 
 
-def _discover(root: Path, system: str, arm: str) -> dict[str, list[Path]]:
+def _completed_ensemble(
+    ensemble: Path, *, system: str, arm: str
+) -> CampaignEnsemble:
+    terminal_marker = ensemble / "TERMINAL_OK"
+    if not terminal_marker.is_file():
+        raise ValueError(f"ensemble {ensemble} has no TERMINAL_OK marker")
+    manifest_path = ensemble / "run.manifest"
+    try:
+        lines = manifest_path.read_text().splitlines()
+    except OSError as error:
+        raise ValueError(f"cannot read manifest {manifest_path}: {error}") from error
+    manifest: dict[str, str] = {}
+    for line in lines:
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key in manifest:
+            raise ValueError(f"manifest {manifest_path} repeats {key}")
+        manifest[key] = value
+    expected = {
+        "system": system,
+        "arm": arm,
+        "ensemble": ensemble.name,
+        "replicas": "4",
+    }
+    for key, value in expected.items():
+        if manifest.get(key) != value:
+            raise ValueError(
+                f"manifest {manifest_path} requires {key}={value}, "
+                f"got {manifest.get(key)!r}"
+            )
+    try:
+        aggregate_budget = int(manifest["aggregate_budget"])
+    except (KeyError, ValueError) as error:
+        raise ValueError(
+            f"manifest {manifest_path} has no valid aggregate_budget"
+        ) from error
+    if aggregate_budget < 1:
+        raise ValueError(f"manifest {manifest_path} has a nonpositive aggregate_budget")
+    traces = tuple(sorted((ensemble / "traces").glob("replica-*.jsonl")))
+    return CampaignEnsemble(traces, aggregate_budget)
+
+
+def _discover(root: Path, system: str, arm: str) -> dict[str, CampaignEnsemble]:
     arm_root = root / system / arm
-    result: dict[str, list[Path]] = {}
+    result: dict[str, CampaignEnsemble] = {}
     for ensemble in sorted(arm_root.glob(f"{system}-{arm}-*")):
-        traces = sorted((ensemble / "traces").glob("replica-*.jsonl"))
-        if traces:
-            result[ensemble.name.rsplit("-", 1)[-1]] = traces
+        result[ensemble.name.rsplit("-", 1)[-1]] = _completed_ensemble(
+            ensemble, system=system, arm=arm
+        )
     return result
 
 
@@ -208,12 +274,30 @@ def analyze_campaign(
     if set(shared_paths) != set(control_paths) or not shared_paths:
         raise ValueError("campaign must contain matching shared/control ensemble indices")
     indices = sorted(shared_paths)
+    for index in indices:
+        shared_budget = shared_paths[index].aggregate_budget
+        control_budget = control_paths[index].aggregate_budget
+        if shared_budget != control_budget:
+            raise ValueError(
+                f"paired ensemble {index} must have equal aggregate budgets, "
+                f"got {shared_budget} and {control_budget}"
+            )
     shared = [
-        trace_ensemble_outcome(shared_paths[index], reference=REFERENCES[system], tolerance=tolerance)
+        trace_ensemble_outcome(
+            shared_paths[index].paths,
+            reference=REFERENCES[system],
+            tolerance=tolerance,
+            terminal_budget=shared_paths[index].aggregate_budget,
+        )
         for index in indices
     ]
     control = [
-        trace_ensemble_outcome(control_paths[index], reference=REFERENCES[system], tolerance=tolerance)
+        trace_ensemble_outcome(
+            control_paths[index].paths,
+            reference=REFERENCES[system],
+            tolerance=tolerance,
+            terminal_budget=control_paths[index].aggregate_budget,
+        )
         for index in indices
     ]
     posterior = paired_posterior(shared, control, draws=draws, seed=seed)
