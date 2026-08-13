@@ -1,0 +1,16 @@
+627 cells, 13 methods
+
+          method   wins   win%  meanrank near-best%   fail
+       portfolio    584  93.1%      4.53      97.3%      0
+    basinhopping    528  84.2%      4.95      93.3%      0
+       hybrid_de    514  82.0%      4.91      95.4%      0
+          cma_es    512  81.7%      5.33      89.6%      0
+     cma_es_ipop    497  79.3%      5.42      88.7%      0
+          bobyqa    482  76.9%      5.74      85.3%      0
+  dual_annealing    456  72.7%      5.48      93.1%      0
+portfolio_legacy    455  72.6%      5.61      92.3%      0
+       diff_evol    340  54.2%      7.15      81.0%      0
+           ngopt    280  44.7%      8.60      71.9%      3
+       classical     65  10.4%     11.38      55.8%      0
+         dmc_pop     15   2.4%     11.18      64.1%      0
+           turbo     14   2.2%     10.73      71.9%      0

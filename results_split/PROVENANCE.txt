@@ -1,0 +1,27 @@
+anneal-repro-provenance-v1
+platform=Linux-7.0.13-arch1-1-rg-x86_64-with-glibc2.43
+python=3.12.13 | packaged by conda-forge | (main, Mar  5 2026, 16:50:00) [GCC 14.3.0]
+rustc=rustc 1.96.0 (ac68faa20 2026-05-25)
+cargo=cargo 1.96.0 (30a34c682 2026-05-25)
+java=openjdk version "25.0.2-internal" 2026-01-20
+source_tree_files=167
+source_tree_sha256=ec126d20d586cd9c5fe892ed043ad2ed8b41ca72325b9e19e615fbeb598f48c3
+campaign_config=config/config.yaml
+campaign_config_sha256=21b15ac843534f00a1b362524dbce7ae2c9b56655d527b404d4850f70dca6c41
+file_sha256[pixi.toml]=3c0090fbba9119c85319891d850731a64aa98538800df98ae1454da7fb653143
+file_sha256[pixi.lock]=e9079d2d3d5fae7d442eea694df484ed81a0948de460565156a9fb81a1902d20
+file_sha256[anneal/Cargo.toml]=ea0c617bedbb9d87effba42dfc8f264e9420126add79b33850edc679280e74f0
+file_sha256[anneal/Cargo.lock]=3cacb993260033e217d535c42ddb5c865067347a89e8a721754c5c137517ff19
+file_sha256[anneal/.gitrepo]=6604eeb1c280a4d72177765ef7986e04ed2b00c60b265a6cfb4e7fe6d7480362
+file_sha256[config/toms_cutest_manifest.csv]=6ada018438fed635f6ed8aeb16c95a6c573c02ef7690f48a0d5eabf54824b03b
+file_sha256[config/toms_cutest_census.csv]=f30b26b29786d8a6c87188e4aea98967e81e7bfed76b71ad026552ef4881fabc
+package[anneal]=0.5.0
+package[botorch]=0.18.1
+package[cma]=4.4.4
+package[nevergrad]=1.0.12
+package[numpy]=1.26.4
+package[py-bobyqa]=1.5.0
+package[pycutest]=1.8.2
+package[scipy]=1.17.1
+package[snakemake]=9.22.0
+package[sympy]=1.14.0
