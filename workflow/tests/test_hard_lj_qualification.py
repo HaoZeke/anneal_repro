@@ -9,7 +9,23 @@ from workflow.jcc.validate_hard_lj_qualification import (
 )
 
 
-def write_trace(path: Path, replica: int, slices: list[dict]) -> None:
+def catalog_record(replica: int) -> dict:
+    return {
+        "kind": "admission",
+        "replica": replica,
+        "sequence": 2,
+        "aggregate_charged": 7,
+        "catalog_version": 3,
+        "catalog_basin": replica,
+        "catalog_mutation": "added",
+        "catalog_evicted": [],
+        "catalog_incumbent": replica,
+    }
+
+
+def write_trace(
+    path: Path, replica: int, slices: list[dict], catalog: dict | None = None
+) -> None:
     records = [
         {
             "kind": "manifest_header",
@@ -33,7 +49,12 @@ def write_trace(path: Path, replica: int, slices: list[dict]) -> None:
             "policy_novelty": 0.75,
             "policy_transition_uncertainty": 0.5,
             "policy_query_energy": -397.0,
+            "catalog_basin": None,
+            "catalog_mutation": None,
+            "catalog_evicted": None,
+            "catalog_incumbent": None,
         },
+        catalog if catalog is not None else catalog_record(replica),
     ]
     records.extend(slices)
     path.write_text("".join(json.dumps(record) + "\n" for record in records))
@@ -43,7 +64,7 @@ def slice_record(replica: int, index: int, role: str = "explore") -> dict:
     return {
         "kind": "slice",
         "replica": replica,
-        "sequence": index + 1,
+        "sequence": index + 2,
         "aggregate_charged": 7 * index,
         "catalog_version": 2,
         "slice": index,
@@ -61,6 +82,10 @@ def slice_record(replica: int, index: int, role: str = "explore") -> dict:
         "slice_novelty": 0.75,
         "slice_energy": -397.492,
         "slice_charged_work": 7,
+        "catalog_basin": None,
+        "catalog_mutation": None,
+        "catalog_evicted": None,
+        "catalog_incumbent": None,
     }
 
 
@@ -120,4 +145,91 @@ def test_all_leave_ensemble_is_rejected(tmp_path: Path) -> None:
         traces.append(trace)
 
     with pytest.raises(QualificationError, match="all-leave"):
+        validate_ensemble_traces(traces)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        (lambda record: record.pop("catalog_basin"), "catalog_basin"),
+        (
+            lambda record: record.update(catalog_evicted=[9]),
+            "added.*evictions",
+        ),
+        (
+            lambda record: record.update(
+                kind="admission", catalog_mutation="rejected_capacity"
+            ),
+            "rejected_capacity.*rejection",
+        ),
+        (
+            lambda record: record.update(
+                catalog_mutation=None,
+                catalog_evicted=None,
+                catalog_incumbent=None,
+            ),
+            "must all be null",
+        ),
+    ],
+)
+def test_malformed_catalog_evidence_is_rejected(
+    tmp_path: Path, mutation, message: str
+) -> None:
+    traces = []
+    for replica in range(4):
+        catalog = catalog_record(replica)
+        if replica == 2:
+            mutation(catalog)
+        trace = tmp_path / f"replica-{replica}.jsonl"
+        write_trace(trace, replica, [slice_record(replica, 1)], catalog)
+        traces.append(trace)
+
+    with pytest.raises(QualificationError, match=message):
+        validate_ensemble_traces(traces)
+
+
+def test_attempted_catalog_sample_requires_source_basin(tmp_path: Path) -> None:
+    traces = []
+    for replica in range(4):
+        record = slice_record(replica, 1)
+        if replica == 2:
+            record.update(
+                slice_proposal_family="catalog_sample",
+                slice_validation="accepted",
+                slice_adoption="adopted",
+                slice_sampled_basin=None,
+            )
+        trace = tmp_path / f"replica-{replica}.jsonl"
+        write_trace(trace, replica, [record])
+        traces.append(trace)
+
+    with pytest.raises(QualificationError, match="slice_sampled_basin"):
+        validate_ensemble_traces(traces)
+
+
+@pytest.mark.parametrize(
+    ("validation", "adoption", "message"),
+    [
+        ("rejected", "adopted", "rejected validation"),
+        ("accepted", "rejected", "accepted validation"),
+    ],
+)
+def test_transition_failure_has_one_diagnostic_boundary(
+    tmp_path: Path, validation: str, adoption: str, message: str
+) -> None:
+    traces = []
+    for replica in range(4):
+        record = slice_record(replica, 1)
+        if replica == 2:
+            record.update(
+                slice_proposal_family="catalog_sample",
+                slice_sampled_basin=7,
+                slice_validation=validation,
+                slice_adoption=adoption,
+            )
+        trace = tmp_path / f"replica-{replica}.jsonl"
+        write_trace(trace, replica, [record])
+        traces.append(trace)
+
+    with pytest.raises(QualificationError, match=message):
         validate_ensemble_traces(traces)
