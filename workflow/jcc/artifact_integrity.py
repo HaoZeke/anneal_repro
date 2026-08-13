@@ -25,7 +25,9 @@ def _digest(path: Path) -> str:
     return sha256.hexdigest()
 
 
-def _safe_relative(raw: str, manifest: Path) -> PurePosixPath:
+def _safe_relative(
+    raw: str, manifest: Path, manifest_name: str
+) -> PurePosixPath:
     if raw.startswith("./"):
         raw = raw[2:]
     relative = PurePosixPath(raw)
@@ -33,7 +35,7 @@ def _safe_relative(raw: str, manifest: Path) -> PurePosixPath:
         not raw
         or relative.is_absolute()
         or ".." in relative.parts
-        or relative == PurePosixPath("SHA256SUMS")
+        or relative == PurePosixPath(manifest_name)
     ):
         raise ArtifactIntegrityError(
             f"checksum manifest {manifest} contains unsafe path {raw!r}"
@@ -41,10 +43,10 @@ def _safe_relative(raw: str, manifest: Path) -> PurePosixPath:
     return relative
 
 
-def verify_sha256s(root: Path) -> None:
-    """Require ``root`` to match its complete ``SHA256SUMS`` manifest."""
+def verify_sha256s(root: Path, manifest_name: str = "SHA256SUMS") -> None:
+    """Require ``root`` to match its complete checksum manifest."""
     root = Path(root)
-    manifest = root / "SHA256SUMS"
+    manifest = root / manifest_name
     try:
         lines = manifest.read_text().splitlines()
     except OSError as error:
@@ -62,7 +64,7 @@ def verify_sha256s(root: Path) -> None:
                 f"checksum manifest {manifest} has malformed line {number}"
             )
         digest, _mode, raw = match.groups()
-        relative = _safe_relative(raw, manifest)
+        relative = _safe_relative(raw, manifest, manifest_name)
         if relative in expected:
             raise ArtifactIntegrityError(
                 f"checksum manifest {manifest} repeats {relative.as_posix()}"
@@ -80,7 +82,7 @@ def verify_sha256s(root: Path) -> None:
         relative = PurePosixPath(path.relative_to(root).as_posix())
         if path.is_symlink():
             raise ArtifactIntegrityError(f"ensemble {root} contains symlink {relative}")
-        if path.is_file() and relative != PurePosixPath("SHA256SUMS"):
+        if path.is_file() and relative != PurePosixPath(manifest_name):
             actual.add(relative)
 
     if set(expected) != actual:
