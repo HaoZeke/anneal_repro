@@ -7,6 +7,7 @@ import argparse
 import json
 import math
 import random
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -40,11 +41,27 @@ class PairedPosterior:
 
 
 @dataclass(frozen=True)
+class HardLJClock:
+    """Fields that must match inside one shared/control pair."""
+
+    per_replica_budget: int
+    aggregate_budget: int
+    seed_base: int
+    catalog_capacity: int
+    census_radius: float
+    slice: int
+    hole_samples: int
+    population_interval: int
+    source_commit: str
+
+
+@dataclass(frozen=True)
 class CampaignEnsemble:
     """Completed traces and declared terminal budget for one ensemble."""
 
     paths: tuple[Path, ...]
     aggregate_budget: int
+    causal_clock: HardLJClock
 
 
 def _trace_slices(path: Path) -> tuple[str, bool, int, list[tuple[int, float | None]]]:
@@ -99,6 +116,8 @@ def trace_ensemble_outcome(
     reference: float,
     tolerance: float = 1e-4,
     terminal_budget: int | None = None,
+    expected_sharing: bool | None = None,
+    expected_ensemble: str | None = None,
 ) -> EnsembleOutcome:
     """Reconstruct an ensemble encounter on common per-slice boundaries.
 
@@ -113,6 +132,16 @@ def trace_ensemble_outcome(
     replicas = {replica for _, _, replica, _ in parsed}
     if len(manifests) != 1:
         raise ValueError("ensemble traces do not share one manifest")
+    trace_ensemble, trace_sharing = next(iter(manifests))
+    if expected_sharing is not None and trace_sharing != expected_sharing:
+        raise ValueError(
+            f"ensemble traces have sharing mode {trace_sharing}, "
+            f"expected {expected_sharing}"
+        )
+    if expected_ensemble is not None and trace_ensemble != expected_ensemble:
+        raise ValueError(
+            f"trace ensemble {trace_ensemble} does not match {expected_ensemble}"
+        )
     if replicas != {0, 1, 2, 3}:
         raise ValueError(
             f"ensemble replicas must equal [0, 1, 2, 3], got {sorted(replicas)}"
@@ -240,6 +269,26 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
                 f"manifest {manifest_path} requires {key}={value}, "
                 f"got {manifest.get(key)!r}"
             )
+
+    def positive_integer(key: str) -> int:
+        try:
+            value = int(manifest[key])
+        except (KeyError, ValueError) as error:
+            raise ValueError(f"manifest {manifest_path} has no valid {key}") from error
+        if value < 1:
+            raise ValueError(f"manifest {manifest_path} has a nonpositive {key}")
+        return value
+
+    def nonnegative_integer(key: str) -> int:
+        try:
+            value = int(manifest[key])
+        except (KeyError, ValueError) as error:
+            raise ValueError(f"manifest {manifest_path} has no valid {key}") from error
+        if value < 0:
+            raise ValueError(f"manifest {manifest_path} has a negative {key}")
+        return value
+
+    per_replica_budget = positive_integer("per_replica_budget")
     try:
         aggregate_budget = int(manifest["aggregate_budget"])
     except (KeyError, ValueError) as error:
@@ -248,8 +297,38 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
         ) from error
     if aggregate_budget < 1:
         raise ValueError(f"manifest {manifest_path} has a nonpositive aggregate_budget")
+    if aggregate_budget != 4 * per_replica_budget:
+        raise ValueError(
+            "paired ensembles must have equal aggregate budgets, and each aggregate "
+            "must equal four replica budgets"
+        )
+    try:
+        census_radius = float(manifest["census_radius"])
+    except (KeyError, ValueError) as error:
+        raise ValueError(
+            f"manifest {manifest_path} has no valid census_radius"
+        ) from error
+    if not math.isfinite(census_radius) or census_radius <= 0.0:
+        raise ValueError(f"manifest {manifest_path} has a nonpositive census_radius")
+    source_commit = manifest.get("source_commit", "")
+    if re.fullmatch(r"[0-9a-f]{40}", source_commit) is None:
+        raise ValueError(f"manifest {manifest_path} has no full source_commit")
     traces = tuple(sorted((ensemble / "traces").glob("replica-*.jsonl")))
-    return CampaignEnsemble(traces, aggregate_budget)
+    return CampaignEnsemble(
+        traces,
+        aggregate_budget,
+        HardLJClock(
+            per_replica_budget=per_replica_budget,
+            aggregate_budget=aggregate_budget,
+            seed_base=nonnegative_integer("seed_base"),
+            catalog_capacity=positive_integer("catalog_capacity"),
+            census_radius=census_radius,
+            slice=positive_integer("slice"),
+            hole_samples=positive_integer("hole_samples"),
+            population_interval=positive_integer("population_interval"),
+            source_commit=source_commit,
+        ),
+    )
 
 
 def _discover(root: Path, system: str, arm: str) -> dict[str, CampaignEnsemble]:
@@ -288,12 +367,20 @@ def analyze_campaign(
                 f"paired ensemble {index} must have equal aggregate budgets, "
                 f"got {shared_budget} and {control_budget}"
             )
+        if shared_paths[index].causal_clock != control_paths[index].causal_clock:
+            raise ValueError(
+                f"paired ensemble {index} must have equal causal settings: "
+                "replica budget, seed block, catalog parameters, calibration "
+                "radius, synchronization cadence, and source commit"
+            )
     shared = [
         trace_ensemble_outcome(
             shared_paths[index].paths,
             reference=REFERENCES[system],
             tolerance=tolerance,
             terminal_budget=shared_paths[index].aggregate_budget,
+            expected_sharing=True,
+            expected_ensemble=f"{system}-shared-{index}",
         )
         for index in indices
     ]
@@ -303,6 +390,8 @@ def analyze_campaign(
             reference=REFERENCES[system],
             tolerance=tolerance,
             terminal_budget=control_paths[index].aggregate_budget,
+            expected_sharing=False,
+            expected_ensemble=f"{system}-control-{index}",
         )
         for index in indices
     ]
