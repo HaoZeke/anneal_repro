@@ -404,6 +404,9 @@ def analyze_campaign(
         "reference": REFERENCES[system],
         "tolerance": tolerance,
         "ensemble_indices": indices,
+        "paired_causal_clocks": {
+            index: asdict(shared_paths[index].causal_clock) for index in indices
+        },
         "shared": [asdict(outcome) for outcome in shared],
         "control": [asdict(outcome) for outcome in control],
         "paired_posterior": asdict(posterior),

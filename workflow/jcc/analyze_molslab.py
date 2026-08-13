@@ -261,6 +261,9 @@ def analyze_campaign(
         "system": system,
         "target": TARGETS[system],
         "ensemble_indices": indices,
+        "paired_causal_clocks": {
+            index: asdict(shared_ensembles[index].causal_clock) for index in indices
+        },
         "shared": [asdict(outcome) for outcome in shared],
         "control": [asdict(outcome) for outcome in control],
         "paired_posterior": asdict(posterior),
