@@ -187,7 +187,7 @@ control ensembles are sealed:
 #+begin_src bash
 python -m workflow.jcc.package_campaign \
   /path/to/jcc-campaign lj75 \
-  --output-dir results_jcc/production
+  --output-dir dist/jcc-production
 #+end_src
 
 This command runs the appropriate hard-LJ or molecular/slab analyzer before
@@ -201,7 +201,7 @@ therefore requires an explicit, reviewable removal of the old output.
 After all eight systems are packaged, close the production evidence set with:
 
 #+begin_src bash
-python -m workflow.jcc.finalize_production results_jcc/production
+python -m workflow.jcc.finalize_production dist/jcc-production
 #+end_src
 
 The finalizer requires four paired ensembles for each hard-LJ system and 24
@@ -210,6 +210,20 @@ archive checksums, safely extracts every deterministic archive, reruns the
 appropriate sealed analyzer with the recorded posterior controls, and compares
 the regenerated JSON with the deposited summary. Only then does it write the
 directory-level =TERMINAL_OK= and closed-world =SHA256SUMS= seal.
+
+Package that sealed directory as the companion production artifact for the
+same deposit record:
+
+#+begin_src bash
+python -m workflow.jcc.package_production dist/jcc-production \
+  --output-dir dist
+sha256sum --check dist/anneal-jcc-production.tar.xz.sha256
+#+end_src
+
+The source archive and =anneal-jcc-production.tar.xz= are separate files in
+one reproducibility deposit. The source remains pinned to its annotated tag;
+the large raw campaign evidence stays out of Git while its deterministic
+archive, internal seal, and external SHA-256 preserve the complete record.
 
 * Citation
 See =CITATION.cff=. All deposited versions are collected under Zenodo concept
