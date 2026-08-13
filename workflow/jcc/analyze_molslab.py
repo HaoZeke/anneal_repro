@@ -260,6 +260,8 @@ def analyze_campaign(
     return {
         "system": system,
         "target": TARGETS[system],
+        "posterior_draws": draws,
+        "posterior_seed": seed,
         "ensemble_indices": indices,
         "paired_causal_clocks": {
             index: asdict(shared_ensembles[index].causal_clock) for index in indices

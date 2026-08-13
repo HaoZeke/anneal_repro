@@ -403,6 +403,8 @@ def analyze_campaign(
         "system": system,
         "reference": REFERENCES[system],
         "tolerance": tolerance,
+        "posterior_draws": draws,
+        "posterior_seed": seed,
         "ensemble_indices": indices,
         "paired_causal_clocks": {
             index: asdict(shared_paths[index].causal_clock) for index in indices
