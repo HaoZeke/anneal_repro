@@ -109,6 +109,11 @@ submodule or network fetch needed. The =pixi.toml= tasks never run git:
   checkout's =HEAD=, archives only that tag's tracked tree, and writes a stable
   versioned tarball plus its SHA-256 file under =dist/=.
 
+The molecular and slab campaigns use the vendored =4e11d29= tree. The hard-LJ
+campaign uses =6fb8179=; =campaign_sources/= carries a checksum-closed reverse
+patch that reconstructs that complete tree from the vendored source without a
+network fetch. Its workflow test verifies every reconstructed file digest.
+
 Create the deposit payload only after the sealed result artifacts and vendored
 source are committed and the release tag identifies that exact tree:
 

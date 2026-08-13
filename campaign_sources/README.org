@@ -1,0 +1,32 @@
+#+TITLE: Campaign source reconstruction
+
+The vendored =anneal/= tree is commit
+=4e11d29b375fb31bbd50f9c396e9e3124e6075b2=, used by the molecular and slab
+campaigns. The hard Lennard--Jones production campaign uses the older commit
+=6fb8179920b439f28b524c14d1b2606c00b0f934=. The reverse patch in this
+directory reconstructs that exact source tree from the vendored tree without
+requiring a network fetch or a second full source copy.
+
+From a clean tagged =anneal_repro= checkout, reconstruct and verify it with:
+
+#+begin_src bash
+mkdir anneal-hard-lj-6fb8179
+git ls-files -z anneal | while IFS= read -r -d '' source; do
+  relative=${source#anneal/}
+  test "$relative" = .gitrepo && continue
+  mkdir -p "anneal-hard-lj-6fb8179/$(dirname "$relative")"
+  cp "$source" "anneal-hard-lj-6fb8179/$relative"
+done
+(
+  cd anneal-hard-lj-6fb8179
+  git apply --no-index \
+    ../campaign_sources/anneal-hard-lj-6fb8179-from-4e11d29.patch
+  sha256sum --check \
+    ../campaign_sources/anneal-hard-lj-6fb8179.SHA256SUMS
+)
+#+end_src
+
+=workflow/tests/test_campaign_sources.py= executes the same reconstruction in
+an isolated directory and compares the complete regular-file set and every
+digest with the closed manifest. =hard-lj-source.json= records both Git object
+IDs, both tree IDs, and the patch digest used by that contract.

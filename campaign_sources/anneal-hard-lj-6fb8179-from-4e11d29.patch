@@ -1,0 +1,878 @@
+diff --git a/examples/common/efficiency.rs b/examples/common/efficiency.rs
+index 2fa0a8e..bd8afc2 100644
+--- a/examples/common/efficiency.rs
++++ b/examples/common/efficiency.rs
+@@ -32,11 +32,6 @@ pub fn report_trace(out: &Outcome, spent: usize) {
+ 
+ /// Whether this process is talking to a Cap'n bank.
+ pub fn bank_label() -> &'static str {
+-    match std::env::var("BANK_SHARING").as_deref() {
+-        Ok("shared") => return "shared",
+-        Ok("control") => return "control",
+-        _ => {}
+-    }
+     match std::env::var("BANK_RPC") {
+         Ok(s) if !s.is_empty() => "bank",
+         _ => "nobank",
+diff --git a/examples/slab_adsorption.rs b/examples/slab_adsorption.rs
+index 58a3005..4334790 100644
+--- a/examples/slab_adsorption.rs
++++ b/examples/slab_adsorption.rs
+@@ -206,14 +206,6 @@ fn main() {
+             stats.total(),
+             bank_label()
+         );
+-        println!(
+-            "    quench charged screen/full/check {}/{}/{}  screens {}  capped {}",
+-            stats.screen_charged,
+-            stats.full_charged,
+-            stats.check_charged,
+-            stats.screens,
+-            stats.capped
+-        );
+         if let Some((e, g)) = checked {
+             println!("    verify e={e:.6} |g|_mobile={g:.3e}");
+         }
+diff --git a/scripts/elja_build_rgpot_ex.sh b/scripts/elja_build_rgpot_ex.sh
+index bd1166c..f11d52c 100755
+--- a/scripts/elja_build_rgpot_ex.sh
++++ b/scripts/elja_build_rgpot_ex.sh
+@@ -73,18 +73,16 @@ build_examples() {
+   export PATH="${HOME}/.cargo/bin:${PATH}"
+   cd "$ROOT"
+   cargo build --offline --release --features rgpot-ex,featomic,bank-rpc \
+-    --example molecular_cluster --example slab_adsorption --example bank_server \
+-    --example bank_peek
+-  local mol slab bank peek
++    --example molecular_cluster --example slab_adsorption --example bank_server
++  local mol slab bank
+   mol=$ROOT/target/release/examples/molecular_cluster
+   slab=$ROOT/target/release/examples/slab_adsorption
+   bank=$ROOT/target/release/examples/bank_server
+-  peek=$ROOT/target/release/examples/bank_peek
+-  [[ -x $mol && -x $slab && -x $bank && -x $peek ]] || {
++  [[ -x $mol && -x $slab && -x $bank ]] || {
+     echo "examples missing" >&2
+     exit 1
+   }
+-  echo "EXAMPLES_OK $mol $slab $bank $peek"
++  echo "EXAMPLES_OK $mol $slab $bank"
+ }
+ 
+ smoke() {
+diff --git a/scripts/elja_jcc_molslab_ensemble.sh b/scripts/elja_jcc_molslab_ensemble.sh
+deleted file mode 100755
+index 4056f99..0000000
+--- a/scripts/elja_jcc_molslab_ensemble.sh
++++ /dev/null
+@@ -1,280 +0,0 @@
+-#!/usr/bin/env bash
+-# One isolated four-replica molecule or slab ensemble inside an Elja allocation.
+-set -euo pipefail
+-
+-if [[ -z ${SLURM_JOB_ID:-} ]]; then
+-  echo "elja_jcc_molslab_ensemble.sh requires a Slurm allocation" >&2
+-  exit 1
+-fi
+-
+-SYSTEM=${1:?h2o2, h2o4, h2o6, or cuh2}
+-PER_REPLICA_BUDGET=${2:?per-replica charged budget}
+-ARM=${3:?shared or control}
+-ENSEMBLE_INDEX=${4:?ensemble index}
+-if [[ $ENSEMBLE_INDEX == slurm-array ]]; then
+-  ENSEMBLE_INDEX=${SLURM_ARRAY_TASK_ID:?Slurm array index}
+-fi
+-case $ARM in
+-  shared|control) ;;
+-  *)
+-    echo "arm must be shared or control" >&2
+-    exit 2
+-    ;;
+-esac
+-
+-ROOT=${LJ_ROOT:-$HOME/anneal-build}
+-RGPOT=${RGPOT_ROOT:-$HOME/rgpot}
+-CAMPAIGN=${MOLSLAB_CAMPAIGN:-jcc-2026-development}
+-OUT_ROOT=${MOLSLAB_OUT:-$HOME/ljwork/jcc}
+-CAPACITY=${BANK_CAPACITY:-30}
+-SLICE=${BANK_SLICE:-500}
+-SYNC_INTERVAL=${BANK_SYNC:-1}
+-REPLICAS=4
+-TOTAL_BUDGET=$((PER_REPLICA_BUDGET * REPLICAS))
+-SEED_BASE=$((${SEED_OFFSET_BASE:-0} + ENSEMBLE_INDEX * REPLICAS))
+-ENSEMBLE="${SYSTEM}-${ARM}-$(printf '%04d' "$ENSEMBLE_INDEX")"
+-OUT="$OUT_ROOT/$CAMPAIGN/$SYSTEM/$ARM/$ENSEMBLE"
+-SOURCE_COMMIT_FILE=${JCC_SOURCE_COMMIT_FILE:-$ROOT/SOURCE_COMMIT}
+-SERVER=$ROOT/target/release/examples/bank_server
+-PEEK=$ROOT/target/release/examples/bank_peek
+-CON=$ROOT/examples/fixtures/cuh2_fcc_slab.con
+-GCCLIB=${GCCLIB:-/opt/ohpc/pub/compiler/gcc/12.4.0/lib64}
+-IRA_LIB_DIR=${IRA_LIB_DIR:-$HOME/ira/lib}
+-XTBLIB=${XTBLIB:-$RGPOT/.pixi/envs/xtbbld/lib}
+-
+-case $SYSTEM in
+-  h2o2)
+-    BIN=$ROOT/target/release/examples/molecular_cluster
+-    ENGINE=$ROOT/engines/libxtb_engine.so
+-    TARGET=-276.168547
+-    COMMAND_PREFIX=("$BIN" 2)
+-    ;;
+-  h2o4)
+-    BIN=$ROOT/target/release/examples/molecular_cluster
+-    ENGINE=$ROOT/engines/libxtb_engine.so
+-    TARGET=-553.064301
+-    COMMAND_PREFIX=("$BIN" 4)
+-    ;;
+-  h2o6)
+-    BIN=$ROOT/target/release/examples/molecular_cluster
+-    ENGINE=$ROOT/engines/libxtb_engine.so
+-    TARGET=-829.846965
+-    COMMAND_PREFIX=("$BIN" 6)
+-    ;;
+-  cuh2)
+-    BIN=$ROOT/target/release/examples/slab_adsorption
+-    ENGINE=$ROOT/engines/librgpot_cuh2.so
+-    TARGET=-415.971529
+-    COMMAND_PREFIX=("$BIN" "$CON")
+-    ;;
+-  *)
+-    echo "system must be h2o2, h2o4, h2o6, or cuh2" >&2
+-    exit 2
+-    ;;
+-esac
+-
+-if [[ -e $OUT ]]; then
+-  echo "ensemble output already exists: $OUT" >&2
+-  exit 1
+-fi
+-for executable in "$BIN" "$SERVER" "$PEEK"; do
+-  if [[ ! -x $executable ]]; then
+-    echo "missing executable: $executable" >&2
+-    exit 1
+-  fi
+-done
+-if [[ ! -e $ENGINE ]]; then
+-  echo "missing engine: $ENGINE" >&2
+-  exit 1
+-fi
+-if [[ $SYSTEM == cuh2 && ! -f $CON ]]; then
+-  echo "missing slab input: $CON" >&2
+-  exit 1
+-fi
+-if [[ ! -f $SOURCE_COMMIT_FILE ]]; then
+-  echo "missing source commit record: $SOURCE_COMMIT_FILE" >&2
+-  exit 1
+-fi
+-IFS= read -r SOURCE_COMMIT <"$SOURCE_COMMIT_FILE"
+-if [[ ! $SOURCE_COMMIT =~ ^[0-9a-f]{40}$ ]]; then
+-  echo "source commit record must contain one full Git object ID" >&2
+-  exit 1
+-fi
+-export LD_LIBRARY_PATH="${XTBLIB}:${IRA_LIB_DIR}:${GCCLIB}:${LD_LIBRARY_PATH:-}"
+-for executable in "$BIN" "$SERVER" "$PEEK"; do
+-  if ldd "$executable" | grep -q "not found"; then
+-    echo "unresolved libraries in $executable" >&2
+-    ldd "$executable" >&2
+-    exit 1
+-  fi
+-done
+-
+-mkdir -p "$OUT/workers"
+-for replica in 0 1 2 3; do
+-  mkdir -p "$OUT/workers/replica-$replica"
+-done
+-
+-server_pids=()
+-server_prefixes=()
+-private_endpoints=()
+-shared_endpoint=
+-last_started_endpoint=
+-stop_servers() {
+-  local pid
+-  for pid in "${server_pids[@]}"; do
+-    kill "$pid" 2>/dev/null || true
+-  done
+-  for pid in "${server_pids[@]}"; do
+-    wait "$pid" 2>/dev/null || true
+-  done
+-  server_pids=()
+-  server_prefixes=()
+-}
+-trap stop_servers EXIT
+-
+-start_bank() {
+-  local prefix=$1
+-  local pid endpoint=
+-  "$SERVER" 127.0.0.1:0 "$CAPACITY" >"${prefix}.out" 2>"${prefix}.err" &
+-  pid=$!
+-  server_pids+=("$pid")
+-  server_prefixes+=("$prefix")
+-  for _ in $(seq 1 100); do
+-    endpoint=$(grep -oE 'bank listening on [^ ]+' "${prefix}.err" 2>/dev/null \
+-      | head -1 | awk '{print $4}' || true)
+-    if [[ -n $endpoint ]]; then
+-      last_started_endpoint=$endpoint
+-      return
+-    fi
+-    if ! kill -0 "$pid" 2>/dev/null; then
+-      echo "bank server exited during startup: $prefix" >&2
+-      cat "${prefix}.err" >&2
+-      exit 1
+-    fi
+-    sleep 0.1
+-  done
+-  echo "bank server did not publish its allocated address: $prefix" >&2
+-  exit 1
+-}
+-
+-if [[ $ARM == shared ]]; then
+-  start_bank "$OUT/bank-shared"
+-  shared_endpoint=$last_started_endpoint
+-  bank_topology=shared
+-else
+-  for replica in 0 1 2 3; do
+-    start_bank "$OUT/bank-private-$replica"
+-    private_endpoints[$replica]=$last_started_endpoint
+-  done
+-  bank_topology=private_per_replica
+-fi
+-
+-pids=()
+-for replica in 0 1 2 3; do
+-  seed=$((SEED_BASE + replica))
+-  worker=$OUT/workers/replica-$replica
+-  (
+-    export SEED_OFFSET=$seed
+-    export TARGET_ENERGY=$TARGET
+-    export TARGET_TOL=1e-3
+-    export BANK_SLICE=$SLICE
+-    export BANK_SYNC=$SYNC_INTERVAL
+-    export BANK_SHARING=$ARM
+-    if [[ $SYSTEM == h2o2 || $SYSTEM == h2o4 || $SYSTEM == h2o6 ]]; then
+-      export RGPOT_XTB_ENGINE=$ENGINE
+-      export RGPOT_XTB_TRACE=$worker/last-request.txt
+-    else
+-      export RGPOT_CUH2_LIBRARY=$ENGINE
+-    fi
+-    if [[ $ARM == shared ]]; then
+-      export BANK_RPC=$shared_endpoint
+-    else
+-      export BANK_RPC=${private_endpoints[$replica]}
+-    fi
+-    cd "$worker"
+-    exec "${COMMAND_PREFIX[@]}" "$PER_REPLICA_BUDGET" 1
+-  ) >"$worker/stdout.log" 2>"$worker/stderr.log" &
+-  pids+=("$!")
+-done
+-
+-status=0
+-for pid in "${pids[@]}"; do
+-  if ! wait "$pid"; then
+-    status=1
+-  fi
+-done
+-if ((status != 0)); then
+-  echo "at least one molecule/slab replica failed" >&2
+-  exit "$status"
+-fi
+-for index in "${!server_pids[@]}"; do
+-  if ! kill -0 "${server_pids[$index]}" 2>/dev/null; then
+-    wait "${server_pids[$index]}" || true
+-    echo "bank server exited before the ensemble terminal boundary: ${server_prefixes[$index]}" >&2
+-    cat "${server_prefixes[$index]}.err" >&2
+-    exit 1
+-  fi
+-done
+-if [[ $ARM == shared ]]; then
+-  "$PEEK" "$shared_endpoint" >"$OUT/bank-snapshot.txt"
+-else
+-  for replica in 0 1 2 3; do
+-    "$PEEK" "${private_endpoints[$replica]}" >"$OUT/bank-snapshot-replica-$replica.txt"
+-  done
+-fi
+-stop_servers
+-
+-label=$ARM
+-for replica in 0 1 2 3; do
+-  worker=$OUT/workers/replica-$replica
+-  output=$worker/stdout.log
+-  test -s "$output"
+-  test ! -s "$worker/stderr.log"
+-  grep -q "charged ${PER_REPLICA_BUDGET}" "$output"
+-  grep -q "arm ${label}" "$output"
+-  grep -q "encounter target=" "$output"
+-  if grep -q "best inf eV" "$output"; then
+-    if find "$worker" -maxdepth 1 -name 'best_*.xyz' -print -quit | grep -q .; then
+-      echo "replica $replica wrote an unvalidated infinite-best structure" >&2
+-      exit 1
+-    fi
+-  else
+-    grep -q "verify e=" "$output"
+-  fi
+-done
+-
+-grep -h "encounter target=" "$OUT"/workers/replica-*/stdout.log >"$OUT/encounters.txt"
+-grep -h "verify e=" "$OUT"/workers/replica-*/stdout.log >"$OUT/verifications.txt" || true
+-{
+-  printf 'campaign=%s\n' "$CAMPAIGN"
+-  printf 'system=%s\n' "$SYSTEM"
+-  printf 'arm=%s\n' "$ARM"
+-  printf 'ensemble=%s\n' "$ENSEMBLE"
+-  printf 'replicas=%s\n' "$REPLICAS"
+-  printf 'per_replica_budget=%s\n' "$PER_REPLICA_BUDGET"
+-  printf 'aggregate_budget=%s\n' "$TOTAL_BUDGET"
+-  printf 'seed_base=%s\n' "$SEED_BASE"
+-  printf 'target_energy=%s\n' "$TARGET"
+-  printf 'bank_capacity=%s\n' "$CAPACITY"
+-  printf 'bank_slice=%s\n' "$SLICE"
+-  printf 'bank_topology=%s\n' "$bank_topology"
+-  printf 'bank_sync=charged_slices\n'
+-  printf 'bank_sync_interval=%s\n' "$SYNC_INTERVAL"
+-  printf 'source_commit=%s\n' "$SOURCE_COMMIT"
+-  printf 'slurm_job_id=%s\n' "$SLURM_JOB_ID"
+-  printf 'host=%s\n' "$(hostname)"
+-  sha256sum "$BIN"
+-  sha256sum "$ENGINE"
+-  sha256sum "$0"
+-  if [[ $SYSTEM == cuh2 ]]; then
+-    sha256sum "$CON"
+-  fi
+-  sha256sum "$SERVER"
+-  sha256sum "$PEEK"
+-} >"$OUT/run.manifest"
+-
+-touch "$OUT/TERMINAL_OK"
+-(cd "$OUT" && find . -type f ! -name SHA256SUMS -print0 \
+-  | sort -z \
+-  | xargs -0 sha256sum >SHA256SUMS)
+-printf '%s\n' "$OUT"
+diff --git a/scripts/elja_submit_jcc_molslab.sh b/scripts/elja_submit_jcc_molslab.sh
+deleted file mode 100755
+index 2d92531..0000000
+--- a/scripts/elja_submit_jcc_molslab.sh
++++ /dev/null
+@@ -1,54 +0,0 @@
+-#!/usr/bin/env bash
+-# Submit paired shared/control molecule and slab ensemble arrays on Elja.
+-set -euo pipefail
+-
+-STAGE=${1:?development, qualification, or production}
+-ROOT=${LJ_ROOT:-$HOME/anneal-build}
+-RUNNER=$ROOT/scripts/elja_jcc_molslab_ensemble.sh
+-OUT_ROOT=${MOLSLAB_OUT:-$HOME/ljwork/jcc}
+-CAMPAIGN=${JCC_CAMPAIGN:-jcc-2026-${STAGE}}
+-
+-case $STAGE in
+-  development)
+-    ENSEMBLES=${JCC_ENSEMBLES:-4}
+-    SEED_OFFSET_BASE=${SEED_OFFSET_BASE:-0}
+-    ;;
+-  qualification)
+-    ENSEMBLES=${JCC_ENSEMBLES:-12}
+-    SEED_OFFSET_BASE=${SEED_OFFSET_BASE:-100000}
+-    ;;
+-  production)
+-    ENSEMBLES=${JCC_ENSEMBLES:-24}
+-    SEED_OFFSET_BASE=${SEED_OFFSET_BASE:-200000}
+-    ;;
+-  *)
+-    echo "stage must be development, qualification, or production" >&2
+-    exit 2
+-    ;;
+-esac
+-
+-if [[ ! -x $RUNNER ]]; then
+-  echo "missing molecule/slab ensemble runner: $RUNNER" >&2
+-  exit 1
+-fi
+-mkdir -p "$OUT_ROOT/submissions"
+-last=$((ENSEMBLES - 1))
+-systems=(h2o2:2500 h2o4:2500 h2o6:4000 cuh2:2500)
+-for specification in "${systems[@]}"; do
+-  IFS=: read -r system budget <<<"$specification"
+-  for arm in shared control; do
+-    log="$OUT_ROOT/submissions/${CAMPAIGN}-${system}-${arm}-%A_%a.out"
+-    sbatch \
+-      --parsable \
+-      --job-name="jcc-${system}-${arm}" \
+-      --array="0-${last}" \
+-      --partition="${ELJA_PARTITION:-s-normal}" \
+-      --account="${ELJA_ACCOUNT:-chem-ui}" \
+-      --time="${ELJA_MOLSLAB_TIME:-12:00:00}" \
+-      --cpus-per-task=5 \
+-      --mem="${ELJA_MOLSLAB_MEM:-16G}" \
+-      --output="$log" \
+-      --export="ALL,MOLSLAB_CAMPAIGN=${CAMPAIGN},SEED_OFFSET_BASE=${SEED_OFFSET_BASE}" \
+-      "$RUNNER" "$system" "$budget" "$arm" slurm-array
+-  done
+-done
+diff --git a/src/bank_rpc/server.rs b/src/bank_rpc/server.rs
+index b994f2e..c5deaac 100644
+--- a/src/bank_rpc/server.rs
++++ b/src/bank_rpc/server.rs
+@@ -1,7 +1,7 @@
+ //! Single-threaded acceptor; each client is a thread sharing the bank.
+ 
+ use std::io::Write;
+-use std::net::{SocketAddr, TcpListener, TcpStream};
++use std::net::{TcpListener, TcpStream};
+ use std::sync::{Arc, Mutex};
+ 
+ use capnp::message::{Builder, ReaderOptions};
+@@ -350,9 +350,10 @@ fn featomic_hop_fallback() -> f64 {
+ 
+ /// Listen on `addr` (`host:port`).
+ pub fn serve(addr: impl AsRef<str>, capacity: usize) -> std::io::Result<()> {
+-    let (listener, bound_address) = bind_bank_listener(addr.as_ref())?;
++    let listener = TcpListener::bind(addr.as_ref())?;
++    listener.set_nonblocking(false)?;
+     let inner = Arc::new(Mutex::new(Inner::new(capacity.max(1))));
+-    eprintln!("bank listening on {bound_address} capacity {capacity}");
++    eprintln!("bank listening on {} capacity {capacity}", addr.as_ref());
+     #[cfg(all(feature = "ira", feature = "featomic"))]
+     eprintln!(
+         "bank identity: IRA Hausdorff same-state (<={IRA_SAME}), SOAP L2 Lee Dcut, SOAP wells merge {}, FunnelModel EI, AS-KMC/MCAMC raise at {SUPERBASIN_HEIGHT}",
+@@ -384,13 +385,6 @@ pub fn serve(addr: impl AsRef<str>, capacity: usize) -> std::io::Result<()> {
+     Ok(())
+ }
+ 
+-fn bind_bank_listener(addr: &str) -> std::io::Result<(TcpListener, SocketAddr)> {
+-    let listener = TcpListener::bind(addr)?;
+-    listener.set_nonblocking(false)?;
+-    let bound_address = listener.local_addr()?;
+-    Ok((listener, bound_address))
+-}
+-
+ fn handle(mut stream: TcpStream, inner: Arc<Mutex<Inner>>) -> Result<(), String> {
+     loop {
+         let reader = match serialize::read_message(&mut stream, ReaderOptions::new()) {
+@@ -486,14 +480,3 @@ fn handle(mut stream: TcpStream, inner: Arc<Mutex<Inner>>) -> Result<(), String>
+         stream.flush().map_err(|e| e.to_string())?;
+     }
+ }
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+-    #[test]
+-    fn an_ephemeral_bank_reports_its_allocated_port() {
+-        let (_listener, address) = bind_bank_listener("127.0.0.1:0").unwrap();
+-        assert_ne!(address.port(), 0);
+-    }
+-}
+diff --git a/src/methods/cluster_search.rs b/src/methods/cluster_search.rs
+index 8b5d992..a79e926 100644
+--- a/src/methods/cluster_search.rs
++++ b/src/methods/cluster_search.rs
+@@ -99,14 +99,7 @@ impl RelaxStats {
+ /// Loose enough that a screening pass is not called converged and tight enough
+ /// that a genuine minimum is: on a Lennard-Jones cluster a quenched structure
+ /// comes back at about 1e-6.
+-pub const CONVERGED_GRADIENT: f64 = 1e-3;
+-
+-fn gradient_is_converged(gradient: ArrayView1<f64>, threshold: f64) -> bool {
+-    gradient
+-        .iter()
+-        .fold(0.0_f64, |largest, value| largest.max(value.abs()))
+-        < threshold
+-}
++pub const CONVERGED_GRADIENT: f64 = 1e-5;
+ 
+ /// Runs a cluster search on `objective` under `ledger`.
+ ///
+@@ -229,7 +222,7 @@ where
+         let converged = if led.charge() {
+             stats.check_charged += 1;
+             let g = objective.grad(xr.view());
+-            gradient_is_converged(g.view(), cfg.record_gradient)
++            g.iter().fold(0.0_f64, |a, v| a.max(v.abs())) < CONVERGED_GRADIENT
+         } else {
+             false
+         };
+@@ -333,7 +326,7 @@ where
+         let converged = if led.charge() {
+             stats.check_charged += 1;
+             let g = objective.grad(xr.view());
+-            gradient_is_converged(g.view(), cfg.record_gradient)
++            g.iter().fold(0.0_f64, |a, v| a.max(v.abs())) < CONVERGED_GRADIENT
+         } else {
+             false
+         };
+@@ -513,46 +506,6 @@ fn packing_is_known(x: ArrayView1<f64>, cfg: &Config, wells: &[Array1<f64>]) ->
+     })
+ }
+ 
+-/// Recompute a bank member on the receiving engine before it can affect the walk.
+-#[cfg(feature = "bank-rpc")]
+-fn validate_bank_sample<O>(
+-    objective: &O,
+-    cfg: &Config,
+-    ledger: &mut Ledger,
+-    charged_validations: &mut usize,
+-    reported_energy: f64,
+-    state: ArrayView1<f64>,
+-) -> Option<f64>
+-where
+-    O: DifferentiableObjective<f64> + ?Sized,
+-{
+-    if !reported_energy.is_finite() || state.iter().any(|value| !value.is_finite()) {
+-        return None;
+-    }
+-    if !ledger.charge() {
+-        return None;
+-    }
+-    *charged_validations += 1;
+-    let (fresh_energy, gradient) = objective.value_and_gradient(state);
+-    if !fresh_energy.is_finite()
+-        || gradient.len() != state.len()
+-        || gradient.iter().any(|value| !value.is_finite())
+-    {
+-        return None;
+-    }
+-    let gradient_max = gradient
+-        .iter()
+-        .fold(0.0_f64, |largest, value| largest.max(value.abs()));
+-    if gradient_max >= cfg.record_gradient {
+-        return None;
+-    }
+-    let energy_tolerance = 1.0e-6 + 1.0e-10 * reported_energy.abs().max(fresh_energy.abs());
+-    if (reported_energy - fresh_energy).abs() > energy_tolerance {
+-        return None;
+-    }
+-    Some(fresh_energy)
+-}
+-
+ /// Move the current packing mean into a hole of the shared SOAP cloud.
+ #[cfg(feature = "bank-rpc")]
+ fn leave_known_packing(
+@@ -629,7 +582,6 @@ where
+     use rand::Rng;
+ 
+     let mut stats = RelaxStats::default();
+-    let mut bank_validation_charged = 0usize;
+     let mut opt = WarmLbfgs::default();
+     let screen_iters = cfg.screen_steps;
+     let adaptive = cfg.adaptive_screen;
+@@ -697,7 +649,7 @@ where
+         let converged = if led.charge() {
+             stats.check_charged += 1;
+             let g = objective.grad(xr.view());
+-            gradient_is_converged(g.view(), cfg.record_gradient)
++            g.iter().fold(0.0_f64, |a, v| a.max(v.abs())) < CONVERGED_GRADIENT
+         } else {
+             false
+         };
+@@ -750,7 +702,16 @@ where
+     let mut returned = 0usize;
+     let mut slices = 0usize;
+     let mut null_starts = 0usize;
+-    let (mut best, mut best_state, mut improvements) = empty_validated_record();
++    let mut improvements: Vec<(usize, usize, usize, f64)> = Vec::new();
++    let mut best = f64::INFINITY;
++    let mut best_state: Option<Array1<f64>> = Some(start.to_owned());
++    if structure_is_sane(start, sane_sep(cfg)) && ledger.charge() {
++        let (e0, _) = objective.value_and_gradient(start);
++        if e0.is_finite() {
++            best = e0;
++            improvements.push((0, ledger.spent(), 0, e0));
++        }
++    }
+     let total = ledger.remaining();
+     let mut schedule: Option<DiversityAnnealer> = None;
+     let expected = 3 * cfg.n_points;
+@@ -824,7 +785,7 @@ where
+         if pull && swarm.pull {
+             if let Some(c) = client.as_mut() {
+                 match c.sample(rng.random()) {
+-                    Ok(Some((reported_energy, x)))
++                    Ok(Some((e, x)))
+                         if x.len() == expected && structure_is_sane(x.view(), sane_sep(cfg)) =>
+                     {
+                         let theirs = packing_of(x.view(), cfg);
+@@ -837,43 +798,17 @@ where
+                                 .sum::<f64>()
+                                 .sqrt()
+                         };
+-                        let worth_validating = if swarm.win_only {
+-                            reported_energy < best - 0.05
++                        let take = if swarm.win_only {
++                            e < best - 0.05
+                         } else {
+-                            reported_energy < best - 0.05
+-                                || (dist > gap && reported_energy < best + 1.0)
++                            e < best - 0.05 || (dist > gap && e < best + 1.0)
+                         };
+-                        let fresh_energy = worth_validating
+-                            .then(|| {
+-                                validate_bank_sample(
+-                                    objective,
+-                                    cfg,
+-                                    ledger,
+-                                    &mut bank_validation_charged,
+-                                    reported_energy,
+-                                    x.view(),
+-                                )
+-                            })
+-                            .flatten();
+-                        let take = fresh_energy.is_some_and(|energy| {
+-                            if swarm.win_only {
+-                                energy < best - 0.05
+-                            } else {
+-                                energy < best - 0.05 || (dist > gap && energy < best + 1.0)
+-                            }
+-                        });
+                         if take {
+-                            let energy = fresh_energy.expect("take requires fresh bank evidence");
+-                            if energy < best {
+-                                best = energy;
++                            if e < best {
++                                best = e;
+                                 best_state = Some(x.clone());
+                                 if improvements.len() < 512 {
+-                                    improvements.push((
+-                                        hops,
+-                                        ledger.spent(),
+-                                        bias.n_basins(),
+-                                        energy,
+-                                    ));
++                                    improvements.push((hops, ledger.spent(), bias.n_basins(), e));
+                                 }
+                             }
+                             start = x;
+@@ -884,9 +819,6 @@ where
+                 }
+             }
+         }
+-        if ledger.remaining() == 0 {
+-            break;
+-        }
+         if swarm.leave {
+             null_starts += 1;
+             start = leave_known_packing(start.view(), cfg, &wells, ledger, &mut relax, &mut rng);
+@@ -942,7 +874,6 @@ where
+     println!(
+         "      capnp bank: {slices} slices, {null_starts} archive-null starts, best {best:.6}"
+     );
+-    stats.check_charged += bank_validation_charged;
+     let out = Outcome {
+         best,
+         best_state,
+@@ -957,14 +888,6 @@ where
+     (out, stats)
+ }
+ 
+-#[cfg(any(feature = "bank-rpc", test))]
+-type ImprovementRecord = (usize, usize, usize, f64);
+-
+-#[cfg(any(feature = "bank-rpc", test))]
+-fn empty_validated_record() -> (f64, Option<Array1<f64>>, Vec<ImprovementRecord>) {
+-    (f64::INFINITY, None, Vec::new())
+-}
+-
+ /// Work spent before a run first reached `target`, or how much it spent
+ /// without reaching it.
+ ///
+@@ -1084,86 +1007,6 @@ mod tests {
+     use crate::potentials::PairPotential;
+     use ndarray::Array1;
+ 
+-    #[test]
+-    fn convergence_uses_the_configured_recording_threshold() {
+-        let gradient = Array1::from_vec(vec![7.2e-5, -3.0e-5]);
+-        assert!(gradient_is_converged(gradient.view(), 1.0e-3));
+-        assert!(!gradient_is_converged(gradient.view(), 1.0e-5));
+-    }
+-
+-    #[cfg(feature = "bank-rpc")]
+-    #[test]
+-    fn bank_samples_require_charged_local_energy_and_gradient_validation() {
+-        let potential = PairPotential::lennard_jones(2);
+-        let config = Config::for_cluster(2);
+-        let radius = 2.0_f64.powf(1.0 / 6.0) / 2.0;
+-        let minimum = Array1::from_vec(vec![-radius, 0.0, 0.0, radius, 0.0, 0.0]);
+-        let mut ledger = Ledger::new(3);
+-        let mut charged_validations = 0usize;
+-
+-        let accepted = validate_bank_sample(
+-            &potential,
+-            &config,
+-            &mut ledger,
+-            &mut charged_validations,
+-            -1.0,
+-            minimum.view(),
+-        );
+-
+-        assert!((accepted.expect("validated minimum was rejected") + 1.0).abs() < 1e-12);
+-        assert_eq!(ledger.spent(), 1);
+-        assert_eq!(charged_validations, 1);
+-
+-        let rejected = validate_bank_sample(
+-            &potential,
+-            &config,
+-            &mut ledger,
+-            &mut charged_validations,
+-            -0.5,
+-            minimum.view(),
+-        );
+-        assert!(rejected.is_none(), "a peer energy mismatch was adopted");
+-        assert_eq!(ledger.spent(), 2);
+-        assert_eq!(charged_validations, 2);
+-
+-        let separated = 1.2_f64;
+-        let displaced =
+-            Array1::from_vec(vec![-separated / 2.0, 0.0, 0.0, separated / 2.0, 0.0, 0.0]);
+-        let inverse_sixth = separated.powi(-6);
+-        let displaced_energy = 4.0 * (inverse_sixth * inverse_sixth - inverse_sixth);
+-        let unquenched = validate_bank_sample(
+-            &potential,
+-            &config,
+-            &mut ledger,
+-            &mut charged_validations,
+-            displaced_energy,
+-            displaced.view(),
+-        );
+-        assert!(unquenched.is_none(), "a nonminimum bank sample was adopted");
+-        assert_eq!(ledger.spent(), 3);
+-        assert_eq!(charged_validations, 3);
+-
+-        let unaffordable = validate_bank_sample(
+-            &potential,
+-            &config,
+-            &mut ledger,
+-            &mut charged_validations,
+-            -1.0,
+-            minimum.view(),
+-        );
+-        assert!(unaffordable.is_none());
+-        assert_eq!(ledger.spent(), 3);
+-        assert_eq!(charged_validations, 3);
+-    }
+-
+-    #[test]
+-    fn bank_search_does_not_report_its_unquenched_start() {
+-        let (best, best_state, improvements) = empty_validated_record();
+-        assert!(best.is_infinite() && best.is_sign_positive());
+-        assert!(best_state.is_none());
+-        assert!(improvements.is_empty());
+-    }
+-
+     /// The search runs against a potential passed as a trait object, which is
+     /// the whole point: an rgpot potential arrives the same way.
+     #[test]
+diff --git a/src/python.rs b/src/python.rs
+index 3a64fda..90b2587 100644
+--- a/src/python.rs
++++ b/src/python.rs
+@@ -2307,6 +2307,7 @@ fn cluster_archive_search(
+ ) -> PyResult<Py<PyDict>> {
+     use crate::methods::archive_search::{Archive, archive_search};
+     use crate::methods::cluster_hopping::random_cluster_in_radius;
++    use crate::methods::cluster_search::CONVERGED_GRADIENT;
+     use crate::methods::warm_lbfgs::WarmLbfgs;
+     use eindir_core::gradient::{DifferentiableObjective, Gradient};
+     use rand::SeedableRng;
+@@ -2326,7 +2327,7 @@ fn cluster_archive_search(
+                 let _ = Gradient::grad(obj, xr.view())
+                     .iter()
+                     .fold(0.0_f64, |a, v| a.max(v.abs()))
+-                    < cfg.record_gradient;
++                    < CONVERGED_GRADIENT;
+             }
+             (f, xr)
+         };
+diff --git a/tests/elja_submission_contract.rs b/tests/elja_submission_contract.rs
+index 9a8601a..67dee2b 100644
+--- a/tests/elja_submission_contract.rs
++++ b/tests/elja_submission_contract.rs
+@@ -67,12 +67,7 @@ fn molecular_build_produces_every_paired_campaign_executable() {
+     let source = fs::read_to_string(&script)
+         .unwrap_or_else(|error| panic!("failed to read {}: {error}", script.display()));
+ 
+-    for example in [
+-        "molecular_cluster",
+-        "slab_adsorption",
+-        "bank_server",
+-        "bank_peek",
+-    ] {
++    for example in ["molecular_cluster", "slab_adsorption", "bank_server"] {
+         assert!(
+             source.contains(&format!("--example {example}")),
+             "Elja molecular build must compile {example}"
+@@ -84,50 +79,6 @@ fn molecular_build_produces_every_paired_campaign_executable() {
+     }
+ }
+ 
+-#[test]
+-fn molecular_ensembles_are_isolated_paired_slurm_runs() {
+-    let runner = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+-        .join("scripts")
+-        .join("elja_jcc_molslab_ensemble.sh");
+-    let source = fs::read_to_string(&runner)
+-        .unwrap_or_else(|error| panic!("failed to read {}: {error}", runner.display()));
+-
+-    for required in [
+-        r#"REPLICAS=4"#,
+-        r#"127.0.0.1:0"#,
+-        r#"private_endpoints"#,
+-        r#"BANK_SHARING=$ARM"#,
+-        r#"BANK_RPC=${private_endpoints[$replica]}"#,
+-        r#"source_commit=%s\n"#,
+-        r#"bank_sync=charged_slices\n"#,
+-        r#"touch "$OUT/TERMINAL_OK""#,
+-        r#"xargs -0 sha256sum >SHA256SUMS"#,
+-    ] {
+-        assert!(
+-            source.contains(required),
+-            "molecule/slab ensemble runner is missing contract {required}"
+-        );
+-    }
+-}
+-
+-#[test]
+-fn molecular_submission_pairs_every_system_and_arm() {
+-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+-        .join("scripts")
+-        .join("elja_submit_jcc_molslab.sh");
+-    let source = fs::read_to_string(&script)
+-        .unwrap_or_else(|error| panic!("failed to read {}: {error}", script.display()));
+-
+-    for system in ["h2o2", "h2o4", "h2o6", "cuh2"] {
+-        assert!(
+-            source.contains(&format!("{system}:")),
+-            "molecule/slab submission omits {system}"
+-        );
+-    }
+-    assert!(source.contains("for arm in shared control"));
+-    assert!(source.contains(r#"CAMPAIGN=${JCC_CAMPAIGN:-jcc-2026-${STAGE}}"#));
+-}
+-
+ #[test]
+ fn molecular_driver_keeps_the_measured_quench_defaults() {
+     let example = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+@@ -149,25 +100,3 @@ fn molecular_driver_keeps_the_measured_quench_defaults() {
+         "molecular campaign output must expose where charged quench work went"
+     );
+ }
+-
+-#[test]
+-fn slab_driver_reports_quench_accounting() {
+-    let driver = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+-        .join("examples")
+-        .join("slab_adsorption.rs");
+-    let source = fs::read_to_string(&driver)
+-        .unwrap_or_else(|error| panic!("failed to read {}: {error}", driver.display()));
+-
+-    for field in [
+-        "stats.screen_charged",
+-        "stats.full_charged",
+-        "stats.check_charged",
+-        "stats.screens",
+-        "stats.capped",
+-    ] {
+-        assert!(
+-            source.contains(field),
+-            "slab driver must report quench accounting field {field}"
+-        );
+-    }
+-}
