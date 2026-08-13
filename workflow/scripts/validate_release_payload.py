@@ -31,7 +31,6 @@ SOTA_FIELDS = [
 ]
 SOTA_ARTIFACTS = {
     "README.org",
-    "SOURCE_RECORD.txt",
     "PROVENANCE.txt",
     "sota_full.csv",
     "sota_table.csv",
