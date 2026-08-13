@@ -121,3 +121,28 @@ def test_packages_the_sealed_production_set_deterministically(tmp_path: Path) ->
     assert checksum.read_text(encoding="utf-8") == (
         f"{digest}  anneal-jcc-production.tar.xz\n"
     )
+
+
+def test_packaging_reanalyzes_a_coherently_resealed_summary(tmp_path: Path) -> None:
+    production = _capsules(tmp_path)
+    seal_production(production, systems=SYSTEMS, ensemble_counts=COUNTS)
+    summary_path = production / "lj75-paired.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary["paired_posterior"]["counts"]["shared_only"] = 1
+    summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+
+    checksums = production / "SHA256SUMS"
+    records = checksums.read_text(encoding="utf-8").splitlines()
+    replacement = f"{hashlib.sha256(summary_path.read_bytes()).hexdigest()}  ./lj75-paired.json"
+    checksums.write_text(
+        "\n".join(
+            replacement if record.endswith("  ./lj75-paired.json") else record
+            for record in records
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    verify_sha256s(production)
+
+    with pytest.raises(ProductionSealError, match="does not match raw evidence"):
+        package_production(production, tmp_path / "deposit")
