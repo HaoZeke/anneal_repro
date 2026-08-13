@@ -46,8 +46,14 @@ def _write_ensemble(
                 "replicas=4",
                 f"per_replica_budget={per_replica_budget}",
                 f"aggregate_budget={aggregate_budget}",
+                "seed_base=0",
+                f"target_energy={TARGET}",
+                "bank_capacity=30",
                 f"bank_slice={bank_slice}",
                 f"bank_topology={topology}",
+                "bank_sync=charged_slices",
+                "bank_sync_interval=1",
+                "source_commit=171ca62f14387fb67a6a9358d603beca46ee5f85",
             ]
         )
         + "\n"
