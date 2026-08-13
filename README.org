@@ -131,8 +131,10 @@ The analyzer reconstructs first encounter at common slice boundaries and
 charges the sum of all four replica ledgers. Runs without an encounter stay
 censored at the manifest's terminal aggregate budget, including any charged
 terminal diagnostics that follow the last slice. It accepts only ensembles
-with a =TERMINAL_OK= marker and requires equal declared budgets in each paired
-shared/control comparison. It also requires matching source commits, seed
+with a =TERMINAL_OK= marker and a closed =SHA256SUMS= file set: every terminal
+artifact must be listed exactly once and match its digest. It requires equal
+declared budgets in each paired shared/control comparison and matching source
+commits, seed
 blocks, catalog capacities, calibrated census radii, hole counts, slice widths,
 and population intervals, and checks that every JSON trace belongs to its
 declared sharing arm. Terminal hit inference uses the
