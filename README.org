@@ -142,7 +142,7 @@ traces under each shared or control ensemble. Validate each ensemble during
 the allocation, then summarize matching shared/control indices with:
 
 #+begin_src bash
-python workflow/jcc/analyze_hard_lj.py \
+python -m workflow.jcc.analyze_hard_lj \
   /path/to/jcc-campaign lj75 \
   --output results_jcc/lj75-paired.json
 #+end_src
@@ -167,7 +167,7 @@ Molecular and slab campaigns use one shared bank against four private banks.
 Analyze a completed system with:
 
 #+begin_src bash
-python workflow/jcc/analyze_molslab.py \
+python -m workflow.jcc.analyze_molslab \
   /path/to/jcc-campaign h2o4 \
   --output results_jcc/h2o4-paired.json
 #+end_src
@@ -178,6 +178,23 @@ at charge (c) enters the ensemble clock at the common boundary
 (4\min(\lceil c/S\rceil S,B)), where (S) is the slice width and (B) is
 the per-replica budget. It applies the same paired four-cell posterior to the
 terminal outcomes.
+
+For the deposit, package each completed system only after its shared and
+control ensembles are sealed:
+
+#+begin_src bash
+python -m workflow.jcc.package_campaign \
+  /path/to/jcc-campaign lj75 \
+  --output-dir results_jcc/production
+#+end_src
+
+This command runs the appropriate hard-LJ or molecular/slab analyzer before
+writing anything. It emits =lj75-paired.json=, a deterministic
+=lj75-campaign.tar.xz= containing only the validated ensemble trees, and the
+archive's SHA-256 file. Archive members have normalized ownership, modes, and
+timestamps, so identical sealed inputs produce identical package bytes. The
+command refuses to overwrite an existing package; replacing campaign evidence
+therefore requires an explicit, reviewable removal of the old output.
 
 * Citation
 See =CITATION.cff=. All deposited versions are collected under Zenodo concept
