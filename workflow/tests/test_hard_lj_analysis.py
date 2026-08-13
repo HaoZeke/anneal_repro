@@ -161,6 +161,17 @@ def test_campaign_uses_completed_manifest_budgets_and_requires_equal_pair(
 
     assert summary["shared"][0]["terminal_charged"] == 44
     assert summary["control"][0]["terminal_charged"] == 44
+    assert summary["paired_causal_clocks"]["0000"] == {
+        "per_replica_budget": 11,
+        "aggregate_budget": 44,
+        "seed_base": 0,
+        "catalog_capacity": 30,
+        "census_radius": 0.125,
+        "slice": 5,
+        "hole_samples": 24,
+        "population_interval": 10,
+        "source_commit": "6fb8179000000000000000000000000000000000",
+    }
 
     control_manifest = tmp_path / "lj75/control/lj75-control-0000/run.manifest"
     control_manifest.write_text(

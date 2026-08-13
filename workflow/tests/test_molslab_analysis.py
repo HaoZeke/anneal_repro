@@ -102,6 +102,15 @@ def test_molecular_campaign_maps_local_hits_to_common_slice_boundaries(
         "control_only": 0,
         "both": 0,
     }
+    assert summary["paired_causal_clocks"]["0000"] == {
+        "per_replica_budget": 2500,
+        "aggregate_budget": 10_000,
+        "bank_slice": 500,
+        "bank_sync_interval": 1,
+        "seed_base": 0,
+        "bank_capacity": 30,
+        "source_commit": "171ca62f14387fb67a6a9358d603beca46ee5f85",
+    }
 
 
 def test_molecular_campaign_requires_completed_causal_topologies(
