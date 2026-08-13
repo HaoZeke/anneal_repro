@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from workflow.jcc.artifact_integrity import verify_sha256s
+from workflow.jcc.finalize_production import ProductionSealError, seal_production
+from workflow.jcc.package_campaign import package_campaign
+from workflow.tests.test_hard_lj_analysis import _write_completed_ensemble
+from workflow.tests.test_molslab_analysis import _write_ensemble
+
+
+SYSTEMS = ("lj75", "h2o2")
+COUNTS = {"lj75": 1, "h2o2": 1}
+
+
+def _capsules(tmp_path: Path) -> Path:
+    campaign = tmp_path / "campaign"
+    production = tmp_path / "production"
+    _write_completed_ensemble(campaign, "shared", terminal_budget=44)
+    _write_completed_ensemble(campaign, "control", terminal_budget=44)
+    _write_ensemble(campaign, "shared", [("censored", 2500)] * 4)
+    _write_ensemble(campaign, "control", [("censored", 2500)] * 4)
+    package_campaign(campaign, "lj75", production, draws=20, seed=3)
+    package_campaign(campaign, "h2o2", production, draws=20, seed=3)
+    return production
+
+
+def test_seals_a_revalidated_complete_production_set(tmp_path: Path) -> None:
+    production = _capsules(tmp_path)
+
+    marker, checksums = seal_production(
+        production,
+        systems=SYSTEMS,
+        ensemble_counts=COUNTS,
+    )
+
+    assert marker.read_text(encoding="utf-8") == "sealed JCC production evidence\n"
+    assert len(checksums.read_text(encoding="utf-8").splitlines()) == 7
+    verify_sha256s(production)
+    with pytest.raises(ProductionSealError, match="already sealed"):
+        seal_production(
+            production,
+            systems=SYSTEMS,
+            ensemble_counts=COUNTS,
+        )
+
+
+def test_rejects_a_summary_that_does_not_match_raw_evidence(tmp_path: Path) -> None:
+    production = _capsules(tmp_path)
+    summary_path = production / "lj75-paired.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary["paired_posterior"]["counts"]["shared_only"] = 1
+    summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+
+    with pytest.raises(ProductionSealError, match="does not match raw evidence"):
+        seal_production(
+            production,
+            systems=SYSTEMS,
+            ensemble_counts=COUNTS,
+        )
+
+
+def test_rejects_an_incomplete_production_set(tmp_path: Path) -> None:
+    production = _capsules(tmp_path)
+    (production / "h2o2-campaign.tar.xz.sha256").unlink()
+
+    with pytest.raises(ProductionSealError, match="file set"):
+        seal_production(
+            production,
+            systems=SYSTEMS,
+            ensemble_counts=COUNTS,
+        )
