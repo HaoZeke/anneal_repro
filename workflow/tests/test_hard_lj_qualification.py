@@ -253,3 +253,62 @@ def test_transition_failure_has_one_diagnostic_boundary(
 
     with pytest.raises(QualificationError, match=message):
         validate_ensemble_traces(traces)
+
+
+def _ensemble_with_workers(tmp_path: Path, worker_text: dict[int, str]) -> list[Path]:
+    """A shared ensemble laid out as a campaign writes it: traces beside workers."""
+    workers = tmp_path / "workers"
+    workers.mkdir(parents=True, exist_ok=True)
+    traces_dir = tmp_path / "traces"
+    traces_dir.mkdir(parents=True, exist_ok=True)
+    traces = []
+    for replica in range(4):
+        trace = traces_dir / f"replica-{replica}.jsonl"
+        write_trace(trace, replica, [slice_record(replica, 1)])
+        traces.append(trace)
+        (workers / f"replica-{replica}.out").write_text(
+            worker_text.get(replica, "  isolated descriptor catalog 127.0.0.1:40701\n"),
+            encoding="utf-8",
+        )
+    return traces
+
+
+def test_shared_ensemble_with_reachable_catalog_is_accepted(tmp_path: Path) -> None:
+    traces = _ensemble_with_workers(tmp_path, {})
+
+    summary = validate_ensemble_traces(traces, require_worker_logs=True)
+
+    assert summary.sharing is True
+
+
+def test_shared_ensemble_that_fell_back_to_local_execution_is_rejected(
+    tmp_path: Path,
+) -> None:
+    """A replica that lost its coordinator is a control wearing a shared label.
+
+    The manifest still carries the sharing flag because that flag records
+    the endpoint the run was given, so only the worker log shows it.
+    """
+    traces = _ensemble_with_workers(
+        tmp_path,
+        {
+            2: "catalog 127.0.0.1:40701 unavailable (connection refused); "
+            "local execution remains active\n"
+        },
+    )
+
+    with pytest.raises(QualificationError, match="degraded to local execution"):
+        validate_ensemble_traces(traces, require_worker_logs=True)
+
+
+def test_shared_ensemble_without_worker_logs_is_rejected_on_the_campaign_path(
+    tmp_path: Path,
+) -> None:
+    traces = []
+    for replica in range(4):
+        trace = tmp_path / f"replica-{replica}.jsonl"
+        write_trace(trace, replica, [slice_record(replica, 1)])
+        traces.append(trace)
+
+    with pytest.raises(QualificationError, match="no worker logs"):
+        validate_ensemble_traces(traces, require_worker_logs=True)

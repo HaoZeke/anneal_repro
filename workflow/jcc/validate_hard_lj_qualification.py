@@ -320,8 +320,73 @@ def _validate_slice(
     return role, family, charged
 
 
-def validate_ensemble_traces(paths: Sequence[Path]) -> QualificationSummary:
-    """Validate four replica traces and return their canonical ensemble summary."""
+CATALOG_DEGRADATION_MARKER = "local execution remains active"
+
+
+def _worker_logs(paths: Sequence[Path]) -> list[Path]:
+    """Worker logs for the ensemble the traces belong to.
+
+    The search walks up from a trace toward the ensemble root rather than
+    assuming a fixed depth, so a trace layout that changes below the
+    ensemble directory does not silently disable the check.
+    """
+    for path_value in paths:
+        for parent in Path(path_value).resolve().parents:
+            workers = parent / "workers"
+            if workers.is_dir():
+                return sorted(workers.glob("replica-*.out")) + sorted(
+                    workers.glob("replica-*.err")
+                )
+    return []
+
+
+def _assert_catalog_stayed_reachable(
+    paths: Sequence[Path], *, require_logs: bool
+) -> None:
+    """Reject a shared ensemble whose replicas fell back to local execution.
+
+    A replica that cannot reach its coordinator keeps searching alone and
+    still writes a trace whose manifest carries the sharing flag, because
+    that flag records the endpoint the run was given rather than the
+    connection it obtained. Such an ensemble is a control wearing a shared
+    label: it would enter the paired comparison on the shared side and
+    move the estimate toward no difference. Structural trace validation
+    cannot see this, so the worker logs are the evidence.
+    """
+    logs = _worker_logs(paths)
+    if not logs:
+        if require_logs:
+            raise QualificationError(
+                "shared ensemble has no worker logs to check for catalog degradation"
+            )
+        return
+    degraded = []
+    for log in logs:
+        try:
+            text = log.read_text(encoding="utf-8", errors="replace")
+        except OSError as error:
+            raise QualificationError(f"cannot read worker log {log}: {error}") from error
+        if CATALOG_DEGRADATION_MARKER in text:
+            degraded.append(log.name)
+    if degraded:
+        raise QualificationError(
+            "shared ensemble degraded to local execution in "
+            f"{', '.join(sorted(degraded))}; the catalog was unreachable"
+        )
+
+
+def validate_ensemble_traces(
+    paths: Sequence[Path], *, require_worker_logs: bool = False
+) -> QualificationSummary:
+    """Validate four replica traces and return their canonical ensemble summary.
+
+    ``require_worker_logs`` decides what an absent ``workers`` directory
+    means. Structural callers validate synthetic traces that have no such
+    directory, so the default treats it as out of scope. The command line
+    admits campaign artifacts, where the directory is always written and
+    its absence hides the one failure the traces cannot show, so it sets
+    the flag.
+    """
     if len(paths) != 4:
         raise QualificationError(f"an ensemble requires four traces, got {len(paths)}")
     manifests: set[tuple[str, str, bool]] = set()
@@ -382,6 +447,8 @@ def validate_ensemble_traces(paths: Sequence[Path]) -> QualificationSummary:
     campaign, ensemble, sharing = manifests.pop()
     if sharing and roles == {"leave"}:
         raise QualificationError("shared ensemble exhibits an all-leave policy collapse")
+    if sharing:
+        _assert_catalog_stayed_reachable(paths, require_logs=require_worker_logs)
     return QualificationSummary(
         campaign=campaign,
         ensemble=ensemble,
@@ -407,7 +474,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--output", type=Path)
     arguments = parser.parse_args(argv)
     try:
-        summary = validate_ensemble_traces(arguments.traces)
+        summary = validate_ensemble_traces(arguments.traces, require_worker_logs=True)
     except QualificationError as error:
         parser.error(str(error))
     payload = json.dumps(_json_summary(summary), indent=2, sort_keys=True) + "\n"
