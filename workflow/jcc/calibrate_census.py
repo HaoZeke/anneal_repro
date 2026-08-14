@@ -75,6 +75,7 @@ def calibrate_records(
     minimum_pairs: int,
     quantile: float,
     quantile_method: str,
+    source_policy: str,
 ) -> dict[str, Any]:
     """Validate raw same-minimum pairs and return one canonical artifact."""
     expected_signature = _signature_digest(expected_signature, "expected")
@@ -85,6 +86,10 @@ def calibrate_records(
         raise CalibrationFailure("production census quantile must equal 0.99")
     if quantile_method != "nearest-rank-v1":
         raise CalibrationFailure("quantile method must be nearest-rank-v1")
+    if source_policy != "seeded-random-cluster-quench-v1":
+        raise CalibrationFailure(
+            "calibration source policy must be seeded-random-cluster-quench-v1"
+        )
 
     required = {
         "pair_id",
@@ -209,6 +214,7 @@ def calibrate_records(
         "descriptor_schema": schema,
         "quantile": quantile,
         "quantile_method": quantile_method,
+        "source_policy": source_policy,
         "sample_count": len(canonical),
         "census_radius": ranked[rank - 1]["distance"],
         "pairs": canonical,
@@ -321,9 +327,11 @@ def run_config(config_path: Path) -> list[Path]:
             manifest = _mapping(_read_json(manifest_path), f"system {name} signature manifest")
             signature = manifest.get("signature_digest")
             schema = manifest.get("descriptor_schema")
+            source_policy = manifest.get("source_policy")
         else:
             signature = system.get("signature_digest")
             schema = system.get("descriptor_schema")
+            source_policy = system.get("source_policy")
         signature = _signature_digest(signature, f"system {name}")
         if signature in signatures:
             raise CalibrationFailure(f"system signature {signature} is declared more than once")
@@ -338,6 +346,7 @@ def run_config(config_path: Path) -> list[Path]:
             minimum_pairs=minimum_pairs,
             quantile=quantile,
             quantile_method=method,
+            source_policy=source_policy,
         )
         artifact["system"] = name
         artifact["source"] = source

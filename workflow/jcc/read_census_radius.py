@@ -27,6 +27,10 @@ def validated_radius(artifact: Mapping[str, Any]) -> float:
         raise ValueError("calibration quantile must equal 0.99")
     if artifact.get("quantile_method") != "nearest-rank-v1":
         raise ValueError("calibration quantile method must be nearest-rank-v1")
+    if artifact.get("source_policy") != "seeded-random-cluster-quench-v1":
+        raise ValueError(
+            "calibration source policy must be seeded-random-cluster-quench-v1"
+        )
     sample_count = artifact.get("sample_count")
     if isinstance(sample_count, bool) or not isinstance(sample_count, int) or sample_count < 100:
         raise ValueError("calibration sample count must be at least 100")
