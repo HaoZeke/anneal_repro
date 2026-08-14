@@ -22,6 +22,12 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
         "GIT_AUTHOR_EMAIL": "archive@example.invalid",
         "GIT_COMMITTER_NAME": "Archive Test",
         "GIT_COMMITTER_EMAIL": "archive@example.invalid",
+        # The fixtures distinguish a lightweight tag from an annotated one,
+        # so the host configuration must not decide which object `git tag`
+        # writes. A developer with tag.gpgSign set cannot create the
+        # lightweight tag at all: git rejects it with "no tag message?".
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
     }
     return subprocess.run(
         ["git", *args],
