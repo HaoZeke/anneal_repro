@@ -31,7 +31,16 @@ class QualificationSummary:
 
 ROLES = frozenset({"local", "exploit", "explore", "leave", "unavailable"})
 PROPOSAL_FAMILIES = frozenset(
-    {"local", "catalog_sample", "descriptor_hole", "population_reconfiguration"}
+    {
+        "local",
+        "catalog_sample",
+        "descriptor_hole",
+        "population_reconfiguration",
+        "boundary_transport",
+    }
+)
+SAMPLED_BASIN_FAMILIES = frozenset(
+    {"catalog_sample", "population_reconfiguration", "boundary_transport"}
 )
 VALIDATION_RESULTS = frozenset({"not_attempted", "accepted", "rejected"})
 QUENCH_RESULTS = frozenset({"not_attempted", "converged", "rejected"})
@@ -296,9 +305,9 @@ def _validate_slice(
     adoption = _enum(
         record["slice_adoption"], ADOPTION_RESULTS, f"{context} slice_adoption"
     )
-    if sampled_basin is not None and family != "catalog_sample":
+    if sampled_basin is not None and family not in SAMPLED_BASIN_FAMILIES:
         raise QualificationError(
-            f"{context} slice_sampled_basin requires the catalog_sample proposal family"
+            f"{context} slice_sampled_basin requires a basin-directed proposal family"
         )
     if family == "catalog_sample" and validation != "not_attempted" and sampled_basin is None:
         raise QualificationError(
