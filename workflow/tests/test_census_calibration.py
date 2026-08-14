@@ -58,6 +58,7 @@ def test_driver_matches_the_library_nearest_rank_artifact() -> None:
         minimum_pairs=100,
         quantile=0.99,
         quantile_method="nearest-rank-v1",
+        source_policy="seeded-random-cluster-quench-v1",
     )
 
     assert artifact["signature_digest"] == SIGNATURE
@@ -95,6 +96,7 @@ def test_invalid_development_pairs_are_rejected(mutation, message: str) -> None:
             minimum_pairs=100,
             quantile=0.99,
             quantile_method="nearest-rank-v1",
+            source_policy="seeded-random-cluster-quench-v1",
         )
 
 
@@ -120,6 +122,7 @@ def test_config_materializes_one_artifact_per_declared_signature(tmp_path: Path)
                         "input": pool.name,
                         "output": output.name,
                         "descriptor_schema": SCHEMA,
+                        "source_policy": "seeded-random-cluster-quench-v1",
                     }
                 ],
             }
@@ -145,9 +148,26 @@ def test_submission_radius_requires_a_complete_calibration_artifact() -> None:
         minimum_pairs=100,
         quantile=0.99,
         quantile_method="nearest-rank-v1",
+        source_policy="seeded-random-cluster-quench-v1",
     )
     assert validated_radius(artifact) == 99.0
 
     artifact["sample_count"] = 99
     with pytest.raises(ValueError, match="sample count"):
+        validated_radius(artifact)
+
+
+def test_submission_rejects_calibration_without_target_blind_source_policy() -> None:
+    artifact = calibrate_records(
+        records=records(),
+        expected_signature=SIGNATURE,
+        expected_schema=SCHEMA,
+        minimum_pairs=100,
+        quantile=0.99,
+        quantile_method="nearest-rank-v1",
+        source_policy="seeded-random-cluster-quench-v1",
+    )
+
+    artifact["source_policy"] = "published-reference-perturbation"
+    with pytest.raises(ValueError, match="source policy"):
         validated_radius(artifact)
