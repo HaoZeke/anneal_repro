@@ -139,7 +139,8 @@ def _write_completed_ensemble(
                 "catalog_capacity=30",
                 "census_radius=0.125",
                 "slice=5",
-                "hole_samples=24",
+                "transport_noise=0.05",
+                "transport_radius=8.6602540378443873",
                 "population_interval=10",
                 "source_commit=6fb8179000000000000000000000000000000000",
             ]
@@ -170,7 +171,8 @@ def test_campaign_uses_completed_manifest_budgets_and_requires_equal_pair(
         "catalog_capacity": 30,
         "census_radius": 0.125,
         "slice": 5,
-        "hole_samples": 24,
+        "transport_noise": 0.05,
+        "transport_radius": 8.6602540378443873,
         "population_interval": 10,
         "source_commit": "6fb8179000000000000000000000000000000000",
     }

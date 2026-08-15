@@ -52,7 +52,8 @@ class HardLJClock:
     catalog_capacity: int
     census_radius: float
     slice: int
-    hole_samples: int
+    transport_noise: float
+    transport_radius: float
     population_interval: int
     source_commit: str
 
@@ -282,6 +283,15 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
             raise ValueError(f"manifest {manifest_path} has a nonpositive {key}")
         return value
 
+    def positive_float(key: str) -> float:
+        try:
+            value = float(manifest[key])
+        except (KeyError, ValueError) as error:
+            raise ValueError(f"manifest {manifest_path} has no valid {key}") from error
+        if not math.isfinite(value) or value <= 0.0:
+            raise ValueError(f"manifest {manifest_path} has a nonpositive {key}")
+        return value
+
     def nonnegative_integer(key: str) -> int:
         try:
             value = int(manifest[key])
@@ -327,7 +337,8 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
             catalog_capacity=positive_integer("catalog_capacity"),
             census_radius=census_radius,
             slice=positive_integer("slice"),
-            hole_samples=positive_integer("hole_samples"),
+            transport_noise=positive_float("transport_noise"),
+            transport_radius=positive_float("transport_radius"),
             population_interval=positive_integer("population_interval"),
             source_commit=source_commit,
         ),
