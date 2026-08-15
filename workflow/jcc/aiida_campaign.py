@@ -142,6 +142,7 @@ def launch_probe(arguments: argparse.Namespace) -> None:
                         "account": "chem-ui",
                         "resources": {
                             "num_machines": 1,
+                            "num_mpiprocs_per_machine": 1,
                             "num_cores_per_machine": 5,
                         },
                         "max_memory_kb": 16 * 1024 * 1024,
