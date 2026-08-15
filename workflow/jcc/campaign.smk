@@ -37,9 +37,12 @@ ARMS = {"on": "1", "off": ""}
 
 
 def sealed(arm, index):
+    # A sentinel beside the ensemble tree, not inside it: snakemake
+    # pre-creates output directories and the ensemble runner refuses to
+    # start into one that already exists.
     return (
-        f"{OUT_ROOT}/{CAMPAIGN}-{arm}/lj{SYSTEM}/shared/"
-        f"lj{SYSTEM}-shared-{index:04d}/TERMINAL_OK"
+        f"{OUT_ROOT}/{CAMPAIGN}-{arm}/lj{SYSTEM}/seals/"
+        f"lj{SYSTEM}-shared-{index:04d}.sealed"
     )
 
 
@@ -64,7 +67,7 @@ rule probe_verdict:
         echo "campaign {CAMPAIGN} commit {COMMIT} mechanism {MECHANISM}"
         for arm in on off; do
             echo "arm $arm:"
-            for d in {OUT_ROOT}/{CAMPAIGN}-$arm/lj{SYSTEM}/shared/lj{SYSTEM}-shared-*; do
+            for d in {OUT_ROOT}/{CAMPAIGN}-$arm/lj{SYSTEM}/shared/lj{SYSTEM}-shared-0*; do
                 best=$(grep -hoE 'deepest -[0-9.]+' $d/workers/replica-*.out \
                     | sort -t' ' -k2 -g | head -1)
                 fired=$(grep -hc histo $d/traces/replica-*.jsonl \
@@ -79,7 +82,7 @@ rule probe_verdict:
 
 rule ensemble:
     output:
-        "{out_root}/{campaign}-{arm}/lj{system}/shared/lj{system}-shared-{index}/TERMINAL_OK",
+        "{out_root}/{campaign}-{arm}/lj{system}/seals/lj{system}-shared-{index}.sealed",
     wildcard_constraints:
         arm="on|off",
         system=r"\d+",
@@ -106,7 +109,9 @@ rule ensemble:
         if [ -n "{params.flag}" ]; then export {MECHANISM}={params.flag}; fi
         RADIUS=$({QUALIFIER_PYTHON} workflow/jcc/read_census_radius.py \
             results_jcc/calibration/lj{wildcards.system}.json)
+        ENSEMBLE_DIR={wildcards.out_root}/{wildcards.campaign}-{wildcards.arm}/lj{wildcards.system}/shared/lj{wildcards.system}-shared-{wildcards.index}
+        rmdir "$ENSEMBLE_DIR" 2>/dev/null || true
         {TREE}/scripts/elja_jcc_lj_ensemble.sh \
             {wildcards.system} {BUDGET} shared {params.ensemble_index} "$RADIUS"
-        test -f {output}
+        test -f "$ENSEMBLE_DIR/TERMINAL_OK"
         """
