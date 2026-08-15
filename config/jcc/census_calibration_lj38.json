@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "quantile": 0.99,
+  "quantile_method": "nearest-rank-v1",
+  "minimum_pairs": 100,
+  "systems": [
+    {
+      "name": "lj38",
+      "signature_manifest": "../../development/jcc/signatures/lj38.json",
+      "input": "../../development/jcc/census_pairs/lj38.jsonl",
+      "output": "../../results_jcc/calibration/lj38.json"
+    }
+  ]
+}
