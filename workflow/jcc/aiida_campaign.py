@@ -53,10 +53,15 @@ COMPUTER = "elja-slurm"
 
 def ensure_profile() -> None:
     from aiida.manage.configuration import get_config
+    from aiida.common.exceptions import MissingConfigurationError
 
-    config = get_config()
-    if PROFILE not in [profile.name for profile in config.profiles]:
-        subprocess.run(["verdi", "presto", "--profile-name", PROFILE], check=True)
+    try:
+        profiles = [profile.name for profile in get_config().profiles]
+    except MissingConfigurationError:
+        profiles = []
+    if PROFILE not in profiles:
+        verdi = str(pathlib.Path(sys.executable).parent / "verdi")
+        subprocess.run([verdi, "presto", "--profile-name", PROFILE], check=True)
 
 
 def load(profile: str = PROFILE):
