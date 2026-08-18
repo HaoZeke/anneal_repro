@@ -55,13 +55,15 @@ rule occupancy_ensemble:
         slurm_partition="long",
         slurm_account="chem-ui",
         runtime=lambda wildcards: 2880 if wildcards.n == "38" else 5760,
-        # Two nodes and sixty-four slots, not one node and forty-eight.
-        # The wave is forty-eight replicas and the coordinator is a
-        # forty-ninth process, so the old request was oversubscribed by
-        # one before anything else; it fitted at all only because the
-        # coordinator bound loopback and pinned the ensemble to a
-        # single node by its own addressing.
-        nodes=2,
+        # One node, sixty-four slots. Elja nodes carry ninety-six cores
+        # and up, so a wave of forty-eight and a coordinator fit on one
+        # with room; the previous request of forty-eight cores for
+        # forty-nine processes only mildly oversubscribed, since the
+        # coordinator is mostly idle. What the extra slots buy is the
+        # pilot's freedom to restart a replica without waiting for a
+        # core to free, and headroom for a wave larger than the node
+        # once the coordinator stops binding loopback.
+        nodes=1,
         tasks=64,
         cpus_per_task=1,
         mem_mb=180000,
