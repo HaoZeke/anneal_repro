@@ -5,6 +5,13 @@
 #
 # One rule is one talking ensemble. Resources live in the profile, not
 # in the anneal runner. Every replica is live in that allocation.
+#
+# The allocation is handed to QCG-PilotJob rather than to a bash loop
+# that forks each replica with `&`: the pilot places tasks across every
+# node, binds each to a core, and restarts one that dies, none of which
+# a fork-and-wait launcher does. The coordinator binds a routable
+# address, so the ensemble is no longer confined to one node by its own
+# addressing.
 
 import os
 
@@ -48,7 +55,15 @@ rule occupancy_ensemble:
         slurm_partition="long",
         slurm_account="chem-ui",
         runtime=lambda wildcards: 2880 if wildcards.n == "38" else 5760,
-        cpus_per_task=48,
+        # Two nodes and sixty-four slots, not one node and forty-eight.
+        # The wave is forty-eight replicas and the coordinator is a
+        # forty-ninth process, so the old request was oversubscribed by
+        # one before anything else; it fitted at all only because the
+        # coordinator bound loopback and pinned the ensemble to a
+        # single node by its own addressing.
+        nodes=2,
+        tasks=64,
+        cpus_per_task=1,
         mem_mb=180000,
     params:
         budget=lambda wildcards: SYSTEMS[int(wildcards.n)]["budget"],
@@ -78,8 +93,26 @@ rule occupancy_ensemble:
         RADIUS=$(python3 -c "import json; print(json.load(open('{CALIB}/lj{wildcards.n}.json'))['census_radius'])")
         ENSEMBLE_DIR={wildcards.out_root}/lj{wildcards.n}-occ-repro/lj{wildcards.n}/shared/lj{wildcards.n}-shared-{wildcards.index}
         rmdir "$ENSEMBLE_DIR" 2>/dev/null || true
-        {TREE}/scripts/elja_jcc_lj_many_chains.sh \
-            {wildcards.n} {params.budget} {params.ensemble_index} "$RADIUS"
+        # The gate is a smoke run, not a grep for sentences in the
+        # release binary: grepping asserted that particular strings
+        # survived into the text, so every rename upstream broke it and
+        # every fix was a rename chase, and it could not tell a binary
+        # that runs from one that cannot resolve libira.
+        "$LJ_BIN" 13 200 1 rec >"$ENSEMBLE_DIR.smoke.out" 2>"$ENSEMBLE_DIR.smoke.err"
+        python workflow/scripts/occupancy_pilot.py \
+            --binary "$LJ_BIN" \
+            --server "$CATALOG_SERVER_BIN" \
+            --replica-script workflow/scripts/occupancy_replica.sh \
+            --out "$ENSEMBLE_DIR" \
+            --campaign "$CATALOG_CAMPAIGN" \
+            --ensemble lj{wildcards.n}-shared-{wildcards.index} \
+            --n-points {wildcards.n} \
+            --replicas "$CATALOG_REPLICAS" \
+            --wave "$CATALOG_WAVE" \
+            --budget {params.budget} \
+            --per-replica $(( {params.budget} / CATALOG_REPLICAS )) \
+            --census-radius "$RADIUS" \
+            --seed-base {params.seed_base}
         test -f "$ENSEMBLE_DIR/TERMINAL_OK"
         mkdir -p $(dirname {output})
         touch {output}
