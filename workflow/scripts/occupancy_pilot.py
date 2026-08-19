@@ -1,23 +1,10 @@
 #!/usr/bin/env python3
 """Run one occupancy ensemble as a pilot job inside a Slurm allocation.
 
-The launcher this replaces forks every replica with `&`, waits on pids,
-and polls the coordinator's log for an address. Three things follow
-from that which a pilot job does not have.
-
-It cannot leave one node. The coordinator binds loopback and so do the
-brains, so an allocation of two nodes would have half its replicas
-unable to reach consensus, and the rule asked for one node with
-forty-eight cores to hold forty-eight replicas and a coordinator.
-
-It cannot restart a replica that dies. A two-day allocation loses
-whatever that replica held and finishes with a hole in the ensemble.
-
-It binds nothing. The wave and the coordinator compete for the same
-cores with no affinity.
-
-QCG-PilotJob takes the allocation and schedules inside it: coordinator
-first, then the wave, one core each, placed across every node.
+QCG-PilotJob counts SLURM_TASKS_PER_NODE. A 48-replica wave therefore
+needs an allocation of 48 tasks, one core each. The coordinator is an
+RPC process, not a 49th exclusive core: it is started as a local
+subprocess of this launcher so the 48 slots stay on the 48 replicas.
 """
 
 from __future__ import annotations
@@ -26,6 +13,7 @@ import argparse
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import time
 
@@ -90,46 +78,57 @@ def main() -> int:
     for stale in rendezvous.iterdir():
         stale.unlink()
 
-    manager = LocalManager(cfg={"log_level": "info"}, server_args=["--wd", str(out)])
+    replica_script = str(pathlib.Path(args.replica_script).resolve())
+    binary = str(pathlib.Path(args.binary).resolve())
+    server = str(pathlib.Path(args.server).resolve())
+
+    coord_out = (out / "coordinator.jsonl").open("w")
+    coord_err = (out / "coordinator.err").open("w")
+    coord_cmd = [
+        server,
+        f"{args.bind}:0",
+        str(args.n_points),
+        str(args.capacity),
+        str(args.census_radius),
+        str(args.budget),
+        args.campaign,
+        args.ensemble,
+        ",".join(str(r) for r in range(args.replicas)),
+        str(out / "state"),
+    ]
+    # File-backed stdout is block-buffered; line-buffer so the bind
+    # address is visible before the 180s poll expires.
+    if pathlib.Path("/usr/bin/stdbuf").is_file():
+        coord_cmd = ["/usr/bin/stdbuf", "-oL", "-eL", *coord_cmd]
+    coordinator = subprocess.Popen(
+        coord_cmd,
+        stdout=coord_out,
+        stderr=coord_err,
+    )
+    manager = None
     try:
+        if coordinator.poll() is not None:
+            print("coordinator exited before publishing an address", file=sys.stderr)
+            return 4
+        endpoint = coordinator_endpoint(out / "coordinator.jsonl", timeout=180.0)
+        print(f"coordinator at {endpoint}", flush=True)
+
+        manager = LocalManager(cfg={"log_level": "info"}, server_args=["--wd", str(out)])
         resources = manager.resources()
         cores = resources.get("total_cores", 0)
         print(f"pilot resources: {resources}", flush=True)
-        if cores < args.wave + 1:
+        if cores < args.wave:
             print(
-                f"allocation has {cores} cores; a wave of {args.wave} plus the "
-                "coordinator does not fit and would oversubscribe",
+                f"allocation has {cores} tasks; a wave of {args.wave} "
+                "does not fit",
                 file=sys.stderr,
             )
             return 3
 
-        coordinator = Jobs()
-        coordinator.add(
-            name="coordinator",
-            exec=args.server,
-            args=[
-                f"{args.bind}:0",
-                str(args.n_points),
-                str(args.capacity),
-                str(args.census_radius),
-                str(args.budget),
-                args.campaign,
-                args.ensemble,
-                ",".join(str(r) for r in range(args.replicas)),
-                str(out / "state"),
-            ],
-            stdout=str(out / "coordinator.jsonl"),
-            stderr=str(out / "coordinator.err"),
-            numCores=1,
-        )
-        coordinator_id = manager.submit(coordinator)
-        endpoint = coordinator_endpoint(out / "coordinator.jsonl", timeout=180.0)
-        print(f"coordinator at {endpoint}", flush=True)
-
         wave = Jobs()
         wave.add(
             name="replica",
-            exec=args.replica_script,
+            exec=replica_script,
             stdout=str(out / "workers" / "replica-${it}.out"),
             stderr=str(out / "workers" / "replica-${it}.err"),
             numCores=1,
@@ -142,7 +141,7 @@ def main() -> int:
                 "OCC_REPLICA": "${it}",
                 "OCC_WAVE": str(args.wave),
                 "OCC_RENDEZVOUS": str(rendezvous),
-                "OCC_BIN": args.binary,
+                "OCC_BIN": binary,
                 "OCC_ARGS": f"{args.n_points} {args.per_replica} 1 rec",
                 "OCC_BRAIN_PORT_BASE": str(args.brain_port_base),
                 "SEED_OFFSET": str(args.seed_base),
@@ -157,12 +156,21 @@ def main() -> int:
             for name, job in info.get("jobs", {}).items()
             if job.get("data", {}).get("status") != "SUCCEED"
         ]
-        manager.cancel(coordinator_id)
         if failed:
             print(f"replicas did not succeed: {failed}", file=sys.stderr)
             return 1
+        (out / "TERMINAL_OK").write_text("ok\n")
     finally:
-        manager.finish()
+        if manager is not None:
+            manager.finish()
+        if coordinator.poll() is None:
+            coordinator.terminate()
+            try:
+                coordinator.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                coordinator.kill()
+        coord_out.close()
+        coord_err.close()
     return 0
 
 

@@ -4,14 +4,10 @@
 #         --config commit=<full-sha> occupancy
 #
 # One rule is one talking ensemble. Resources live in the profile, not
-# in the anneal runner. Every replica is live in that allocation.
-#
-# The allocation is handed to QCG-PilotJob rather than to a bash loop
-# that forks each replica with `&`: the pilot places tasks across every
-# node, binds each to a core, and restarts one that dies, none of which
-# a fork-and-wait launcher does. The coordinator binds a routable
-# address, so the ensemble is no longer confined to one node by its own
-# addressing.
+# in the anneal runner. QCG-PilotJob counts SLURM_TASKS_PER_NODE, so
+# the allocation is one node of 48 tasks at one core each. The 48
+# replicas fill those tasks. The coordinator is a local process of the
+# pilot, not a 49th exclusive core.
 
 import os
 
@@ -52,12 +48,14 @@ rule occupancy_ensemble:
         n="38|75|98",
         index=r"\d{4}",
     resources:
-        slurm_partition="long",
+        slurm_partition="48cpu_192mem",
         slurm_account="chem-ui",
         runtime=lambda wildcards: 2880 if wildcards.n == "38" else 5760,
-        tasks=1,
-        cpus_per_task=48,
-        mem_mb=64000,
+        nodes=1,
+        tasks=48,
+        cpus_per_task=1,
+        mem_mb_per_cpu=3900,
+        slurm_extra="--hint=nomultithread",
     params:
         budget=lambda wildcards: SYSTEMS[int(wildcards.n)]["budget"],
         seed_base=lambda wildcards: SYSTEMS[int(wildcards.n)]["seed_base"],
@@ -95,7 +93,7 @@ rule occupancy_ensemble:
         python workflow/scripts/occupancy_pilot.py \
             --binary "$LJ_BIN" \
             --server "$CATALOG_SERVER_BIN" \
-            --replica-script workflow/scripts/occupancy_replica.sh \
+            --replica-script "$ANNEAL_REPRO_ROOT/workflow/scripts/occupancy_replica.sh" \
             --out "$ENSEMBLE_DIR" \
             --campaign "$CATALOG_CAMPAIGN" \
             --ensemble lj{wildcards.n}-shared-{wildcards.index} \
