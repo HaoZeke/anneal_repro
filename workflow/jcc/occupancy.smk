@@ -77,7 +77,6 @@ rule occupancy_ensemble:
         export CATALOG_SLICE=500
         export CATALOG_POPULATION_INTERVAL=50000
         export CATALOG_MAX_HOPS=60000
-        export CATALOG_MIN_FAMILIES=2
         export CATALOG_SHARED_BIAS=1
         export SEED_OFFSET_BASE={params.seed_base}
         export IRA_LIB_DIR=${{IRA_LIB_DIR:-$HOME/ira/lib}}
