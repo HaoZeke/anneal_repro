@@ -1,6 +1,6 @@
 """Coordinator ledger work must divide across the replica wave."""
 
-from workflow.scripts.occupancy_pilot import ledger_budget
+from workflow.scripts.occupancy_pilot import ledger_budget, slurm_task_slots
 
 
 def test_paper_four_million_is_not_a_multiple_of_48():
@@ -16,3 +16,15 @@ def test_ledger_budget_is_the_largest_multiple_at_or_below_the_paper_target():
 
 def test_already_divisible_budget_is_unchanged():
     assert ledger_budget(48, 48) == 48
+
+
+def test_slurm_jobstep_one_task_still_reads_node_cpus(monkeypatch):
+    monkeypatch.setenv("SLURM_NTASKS", "1")
+    monkeypatch.setenv("SLURM_JOB_CPUS_PER_NODE", "48")
+    assert slurm_task_slots() == 48
+
+
+def test_hyperthread_node_count_is_halved(monkeypatch):
+    monkeypatch.delenv("SLURM_NTASKS", raising=False)
+    monkeypatch.setenv("SLURM_CPUS_ON_NODE", "96")
+    assert slurm_task_slots() == 48

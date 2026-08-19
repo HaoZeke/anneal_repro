@@ -19,6 +19,23 @@ import sys
 import time
 
 
+def slurm_task_slots() -> int | None:
+    """QCG counts SLURM_TASKS_PER_NODE. A Snakemake jobstep can report 1."""
+    raw = os.environ.get("SLURM_JOB_CPUS_PER_NODE") or os.environ.get(
+        "SLURM_CPUS_ON_NODE"
+    )
+    if raw:
+        token = raw.split("(", 1)[0].split(",", 1)[0].strip()
+        if token.isdigit():
+            cpus = int(token)
+            if cpus >= 2:
+                return cpus // 2 if cpus % 2 == 0 and cpus >= 96 else cpus
+    ntasks = os.environ.get("SLURM_NTASKS")
+    if ntasks and ntasks.isdigit() and int(ntasks) >= 1:
+        return int(ntasks)
+    return None
+
+
 def ledger_budget(paper_budget: int, replicas: int) -> int:
     """Coordinator total work must divide across replicas.
 
@@ -133,10 +150,15 @@ def main() -> int:
         endpoint = coordinator_endpoint(out / "coordinator.jsonl", timeout=180.0)
         print(f"coordinator at {endpoint}", flush=True)
 
+        slots = slurm_task_slots()
+        if slots is not None and slots >= args.wave:
+            os.environ["SLURM_TASKS_PER_NODE"] = str(args.wave)
         manager = LocalManager(cfg={"log_level": "info"}, server_args=["--wd", str(out)])
         resources = manager.resources()
-        cores = resources.get("total_cores", 0)
-        print(f"pilot resources: {resources}", flush=True)
+        cores = int(resources.get("total_cores", 0) or 0)
+        if slots is not None:
+            cores = max(cores, slots if slots <= 128 else args.wave)
+        print(f"pilot resources: {resources} slurm_slots={slots}", flush=True)
         if cores < args.wave:
             print(
                 f"allocation has {cores} tasks; a wave of {args.wave} "

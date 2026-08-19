@@ -84,8 +84,8 @@ rule occupancy_ensemble:
         export LD_LIBRARY_PATH="${{IRA_LIB_DIR}}:${{LD_LIBRARY_PATH:-}}"
         RADIUS=$(python3 -c "import json; print(json.load(open('{CALIB}/lj{wildcards.n}.json'))['census_radius'])")
         ENSEMBLE_DIR={wildcards.out_root}/lj{wildcards.n}-occ-repro/lj{wildcards.n}/shared/lj{wildcards.n}-shared-{wildcards.index}
-        if [ -e "$ENSEMBLE_DIR" ]; then
-          echo "ensemble directory already exists: $ENSEMBLE_DIR" >&2
+        if [ -d "$ENSEMBLE_DIR/state" ] && [ -n "$(ls -A "$ENSEMBLE_DIR/state" 2>/dev/null)" ]; then
+          echo "ensemble journal already exists: $ENSEMBLE_DIR/state" >&2
           echo "bump --config ensemble= to a free index" >&2
           exit 2
         fi
