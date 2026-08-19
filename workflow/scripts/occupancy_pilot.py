@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import pathlib
+import shlex
 import subprocess
 import sys
 import time
@@ -125,27 +126,35 @@ def main() -> int:
             )
             return 3
 
+        # The simple Jobs.add API has no env= field. The replica reads
+        # OCC_* from the environment, so the iteration is a bash script
+        # that exports them and execs the replica. ${it} is substituted
+        # by the manager before the script runs.
+        replica_script_body = "\n".join(
+            [
+                "#!/bin/bash",
+                "set -euo pipefail",
+                f"export CATALOG_RPC={shlex.quote(endpoint)}",
+                f"export CATALOG_CAMPAIGN={shlex.quote(args.campaign)}",
+                f"export CATALOG_ENSEMBLE={shlex.quote(args.ensemble)}",
+                'export OCC_REPLICA="${it}"',
+                f"export OCC_WAVE={shlex.quote(str(args.wave))}",
+                f"export OCC_RENDEZVOUS={shlex.quote(str(rendezvous))}",
+                f"export OCC_BIN={shlex.quote(binary)}",
+                f"export OCC_ARGS={shlex.quote(f'{args.n_points} {args.per_replica} 1 rec')}",
+                f"export OCC_BRAIN_PORT_BASE={shlex.quote(str(args.brain_port_base))}",
+                f"export SEED_OFFSET={shlex.quote(str(args.seed_base))}",
+                f"exec {shlex.quote(replica_script)}",
+            ]
+        )
         wave = Jobs()
         wave.add(
             name="replica",
-            exec=replica_script,
+            script=replica_script_body,
             stdout=str(out / "workers" / "replica-${it}.out"),
             stderr=str(out / "workers" / "replica-${it}.err"),
             numCores=1,
             iteration={"stop": args.replicas},
-            env={
-                **os.environ,
-                "CATALOG_RPC": endpoint,
-                "CATALOG_CAMPAIGN": args.campaign,
-                "CATALOG_ENSEMBLE": args.ensemble,
-                "OCC_REPLICA": "${it}",
-                "OCC_WAVE": str(args.wave),
-                "OCC_RENDEZVOUS": str(rendezvous),
-                "OCC_BIN": binary,
-                "OCC_ARGS": f"{args.n_points} {args.per_replica} 1 rec",
-                "OCC_BRAIN_PORT_BASE": str(args.brain_port_base),
-                "SEED_OFFSET": str(args.seed_base),
-            },
         )
         wave_ids = manager.submit(wave)
         manager.wait4(wave_ids)
