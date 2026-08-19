@@ -40,6 +40,6 @@ set-resources:
   occupancy_ensemble:
     slurm_partition: long
     runtime: 5760
-    mem_mb: 180000
+    mem_mb: 64000
     tasks: 1
     cpus_per_task: 48

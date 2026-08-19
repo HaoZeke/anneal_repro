@@ -55,18 +55,9 @@ rule occupancy_ensemble:
         slurm_partition="long",
         slurm_account="chem-ui",
         runtime=lambda wildcards: 2880 if wildcards.n == "38" else 5760,
-        # One node, sixty-four slots. Elja nodes carry ninety-six cores
-        # and up, so a wave of forty-eight and a coordinator fit on one
-        # with room; the previous request of forty-eight cores for
-        # forty-nine processes only mildly oversubscribed, since the
-        # coordinator is mostly idle. What the extra slots buy is the
-        # pilot's freedom to restart a replica without waiting for a
-        # core to free, and headroom for a wave larger than the node
-        # once the coordinator stops binding loopback.
-        nodes=1,
-        tasks=64,
-        cpus_per_task=1,
-        mem_mb=180000,
+        tasks=1,
+        cpus_per_task=48,
+        mem_mb=64000,
     params:
         budget=lambda wildcards: SYSTEMS[int(wildcards.n)]["budget"],
         seed_base=lambda wildcards: SYSTEMS[int(wildcards.n)]["seed_base"],
