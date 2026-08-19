@@ -47,6 +47,9 @@ done < <(find "$OCC_RENDEZVOUS" -maxdepth 1 -name '[0-9]*' | sort)
 export CATALOG_REPLICA="$OCC_REPLICA"
 export CATALOG_BRAIN_LISTEN="tcp://${host}:${port}"
 export CATALOG_BRAIN_PEERS="$peers"
-echo "replica $OCC_REPLICA listening on ${host}:${port}"
+# One seed per replica. SEED_OFFSET is the campaign base; the replica
+# index is the seed offset inside the wave.
+export SEED_OFFSET=$(( ${SEED_OFFSET:-0} + OCC_REPLICA ))
+echo "replica $OCC_REPLICA listening on ${host}:${port} seed ${SEED_OFFSET}"
 # shellcheck disable=SC2086
 exec "$OCC_BIN" $OCC_ARGS
