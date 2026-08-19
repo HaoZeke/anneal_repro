@@ -106,8 +106,8 @@ rule occupancy_ensemble:
             --n-points {wildcards.n} \
             --replicas "$CATALOG_REPLICAS" \
             --wave "$CATALOG_WAVE" \
-            --budget {params.budget} \
-            --per-replica $(( {params.budget} / CATALOG_REPLICAS )) \
+            --budget $(( {params.budget} * CATALOG_REPLICAS )) \
+            --per-replica {params.budget} \
             --census-radius "$RADIUS" \
             --seed-base {params.seed_base}
         test -f "$ENSEMBLE_DIR/TERMINAL_OK"

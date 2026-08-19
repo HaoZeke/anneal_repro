@@ -18,6 +18,12 @@ def test_already_divisible_budget_is_unchanged():
     assert ledger_budget(48, 48) == 48
 
 
+def test_paper_budget_per_replica_times_wave_divides():
+    assert ledger_budget(4_000_000 * 48, 48) == 4_000_000 * 48
+    assert ledger_budget(4_000_000 * 48, 48) // 48 == 4_000_000
+    assert ledger_budget(400_000 * 48, 48) // 48 == 400_000
+
+
 def test_slurm_jobstep_one_task_still_reads_node_cpus(monkeypatch):
     monkeypatch.setenv("SLURM_NTASKS", "1")
     monkeypatch.setenv("SLURM_JOB_CPUS_PER_NODE", "48")
