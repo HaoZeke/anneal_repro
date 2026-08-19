@@ -19,6 +19,17 @@ import sys
 import time
 
 
+def ledger_budget(paper_budget: int, replicas: int) -> int:
+    """Coordinator total work must divide across replicas.
+
+    The paper force budget is the campaign target. The ledger is the
+    largest multiple of the replica count that does not exceed it.
+    """
+    if replicas < 1:
+        raise ValueError("replicas must be at least 1")
+    return (paper_budget // replicas) * replicas
+
+
 def coordinator_endpoint(log: pathlib.Path, timeout: float) -> str:
     """Address the coordinator published, or raise.
 
@@ -82,6 +93,8 @@ def main() -> int:
     replica_script = str(pathlib.Path(args.replica_script).resolve())
     binary = str(pathlib.Path(args.binary).resolve())
     server = str(pathlib.Path(args.server).resolve())
+    total_work = ledger_budget(args.budget, args.replicas)
+    per_replica = total_work // args.replicas
 
     coord_out = (out / "coordinator.jsonl").open("w")
     coord_err = (out / "coordinator.err").open("w")
@@ -91,7 +104,7 @@ def main() -> int:
         str(args.n_points),
         str(args.capacity),
         str(args.census_radius),
-        str(args.budget),
+        str(total_work),
         args.campaign,
         args.ensemble,
         ",".join(str(r) for r in range(args.replicas)),
@@ -108,8 +121,14 @@ def main() -> int:
     )
     manager = None
     try:
+        time.sleep(0.2)
         if coordinator.poll() is not None:
-            print("coordinator exited before publishing an address", file=sys.stderr)
+            err = (out / "coordinator.err").read_text().strip()
+            print(
+                "coordinator exited before publishing an address"
+                + (f": {err}" if err else ""),
+                file=sys.stderr,
+            )
             return 4
         endpoint = coordinator_endpoint(out / "coordinator.jsonl", timeout=180.0)
         print(f"coordinator at {endpoint}", flush=True)
@@ -141,7 +160,7 @@ def main() -> int:
                 f"export OCC_WAVE={shlex.quote(str(args.wave))}",
                 f"export OCC_RENDEZVOUS={shlex.quote(str(rendezvous))}",
                 f"export OCC_BIN={shlex.quote(binary)}",
-                f"export OCC_ARGS={shlex.quote(f'{args.n_points} {args.per_replica} 1 rec')}",
+                f"export OCC_ARGS={shlex.quote(f'{args.n_points} {per_replica} 1 rec')}",
                 f"export OCC_BRAIN_PORT_BASE={shlex.quote(str(args.brain_port_base))}",
                 f"export SEED_OFFSET={shlex.quote(str(args.seed_base))}",
                 f"exec {shlex.quote(replica_script)}",
