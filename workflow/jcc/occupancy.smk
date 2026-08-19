@@ -54,7 +54,8 @@ rule occupancy_ensemble:
         nodes=1,
         tasks=48,
         cpus_per_task=1,
-        mem_mb=44000,
+        # 0: do not send --mem. The profile default is 8G.
+        mem_mb=0,
         slurm_extra="--hint=nomultithread",
     params:
         budget=lambda wildcards: SYSTEMS[int(wildcards.n)]["budget"],
