@@ -84,8 +84,12 @@ rule occupancy_ensemble:
         export LD_LIBRARY_PATH="${{IRA_LIB_DIR}}:${{LD_LIBRARY_PATH:-}}"
         RADIUS=$(python3 -c "import json; print(json.load(open('{CALIB}/lj{wildcards.n}.json'))['census_radius'])")
         ENSEMBLE_DIR={wildcards.out_root}/lj{wildcards.n}-occ-repro/lj{wildcards.n}/shared/lj{wildcards.n}-shared-{wildcards.index}
+        if [ -e "$ENSEMBLE_DIR" ]; then
+          echo "ensemble directory already exists: $ENSEMBLE_DIR" >&2
+          echo "bump --config ensemble= to a free index" >&2
+          exit 2
+        fi
         mkdir -p "$(dirname "$ENSEMBLE_DIR")"
-        rmdir "$ENSEMBLE_DIR" 2>/dev/null || true
         # The gate is a smoke run, not a grep for sentences in the
         # release binary: grepping asserted that particular strings
         # survived into the text, so every rename upstream broke it and
