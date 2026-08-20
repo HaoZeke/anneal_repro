@@ -1,6 +1,8 @@
 """Coordinator ledger work must divide across the replica wave."""
 
-from workflow.scripts.occupancy_pilot import ledger_budget, slurm_task_slots
+from pathlib import Path
+
+from workflow.scripts.occupancy_pilot import ledger_budget, pin_qcg_client, slurm_task_slots
 
 
 def test_paper_four_million_is_not_a_multiple_of_48():
@@ -34,3 +36,12 @@ def test_hyperthread_node_count_is_halved(monkeypatch):
     monkeypatch.delenv("SLURM_NTASKS", raising=False)
     monkeypatch.setenv("SLURM_CPUS_ON_NODE", "96")
     assert slurm_task_slots() == 48
+
+
+def test_pin_qcg_client_makes_a_private_log_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "lj75-shared-0009"
+    out.mkdir()
+    pin_qcg_client(out)
+    assert (out / ".qcgpjm-client").is_dir()
+    assert Path.cwd() == out

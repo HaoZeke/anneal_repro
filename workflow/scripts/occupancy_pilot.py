@@ -36,6 +36,17 @@ def slurm_task_slots() -> int | None:
     return None
 
 
+def pin_qcg_client(out: pathlib.Path) -> None:
+    """Give LocalManager a private cwd so concurrent ensembles do not race.
+
+    The client writes ``./.qcgpjm-client/api.log``. Three
+    occupancy_ensemble jobs whose process cwd is anneal_repro collide
+    there. The service already takes ``--wd out``.
+    """
+    os.makedirs(out / ".qcgpjm-client", exist_ok=True)
+    os.chdir(out)
+
+
 def ledger_budget(paper_budget: int, replicas: int) -> int:
     """Coordinator total work must divide across replicas.
 
@@ -153,6 +164,7 @@ def main() -> int:
         slots = slurm_task_slots()
         if slots is not None and slots >= args.wave:
             os.environ["SLURM_TASKS_PER_NODE"] = str(args.wave)
+        pin_qcg_client(out)
         manager = LocalManager(cfg={"log_level": "info"}, server_args=["--wd", str(out)])
         resources = manager.resources()
         cores = int(resources.get("total_cores", 0) or 0)
