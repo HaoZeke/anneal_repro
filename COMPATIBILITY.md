@@ -12,6 +12,6 @@ The active optimizer stack uses `eindir-core 0.6.x` and a newer rgpot source
 revision. Those sources are not interchangeable with the vendored package
 without a compatibility verification and a new reproducibility release.
 
-The pin test in `tests/test_compatibility_pins.py` checks the vendored manifest
-and this document together. A change to either contract requires an explicit
-update to both records.
+The pin test in `tests/test_compatibility_pins.py` checks the vendored manifest,
+lockfile, and this document together. A change to any contract record requires
+an explicit update to all three records.
