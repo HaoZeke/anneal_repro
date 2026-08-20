@@ -18,6 +18,7 @@
 # arms exactly as it reads shared/control.
 
 import os
+import sys
 
 COMMIT = config["commit"]
 MECHANISM = config.get("mechanism", "CATALOG_HISTO_SCREEN")
@@ -29,7 +30,7 @@ HOME = os.environ["HOME"]
 TREE = config.get("tree", f"{HOME}/anneal-build/anneal")
 OUT_ROOT = config.get("out_root", f"{HOME}/ljwork/jcc")
 QUALIFIER_PYTHON = config.get(
-    "qualifier_python", f"{HOME}/rgpot/.pixi/envs/xtbbld/bin/python"
+    "qualifier_python", os.environ.get("JCC_QUALIFIER_PYTHON", sys.executable)
 )
 SEED_BASE = int(config.get("seed_base", 500000))
 

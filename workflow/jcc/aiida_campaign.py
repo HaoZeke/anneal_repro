@@ -45,7 +45,7 @@ OUT_ROOT = pathlib.Path(os.environ.get("LJ_OUT", HOME / "ljwork" / "jcc"))
 REPRO = pathlib.Path(os.environ.get("ANNEAL_REPRO_ROOT", HOME / "anneal_repro"))
 QUALIFIER_PYTHON = os.environ.get(
     "JCC_QUALIFIER_PYTHON",
-    str(HOME / "rgpot" / ".pixi" / "envs" / "xtbbld" / "bin" / "python"),
+    sys.executable,
 )
 PROFILE = "jcc"
 COMPUTER = "elja-slurm"
