@@ -5,13 +5,12 @@ contract is intentionally independent of the active `anneal` checkout.
 
 | Component | Vendored reproducibility pin |
 | --- | --- |
-| `eindir-core` | `0.5.2` |
-| `rgpot-core` | `75896909589cb595a251271851e7c31bc6a9936e` |
+| `eindir-core` | `513b8b7fdfaf63cca0b94b2f3316cf2c19a8daaa` |
+| `xtsci-optimize` | `5aeb315af819bce40ec56f9e76b862fab64447fc` |
+| `rgpot-core` | `857aa8e2b71d4365db516e3be9b31bb607b8e9d0` |
 
-The active optimizer stack uses `eindir-core 0.6.x` and a newer rgpot source
-revision. Those sources are not interchangeable with the vendored package
-without a compatibility verification and a new reproducibility release.
+The vendored package uses the same ABI contract as the active optimizer stack.
+The pin test checks the manifest, lockfile, and this document together.
 
-The pin test in `tests/test_compatibility_pins.py` checks the vendored manifest,
-lockfile, and this document together. A change to any contract record requires
-an explicit update to all three records.
+A change to any contract record requires an explicit update to all three
+records.
