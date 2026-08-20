@@ -67,6 +67,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "trybuild",
+ "xtsci-optimize",
 ]
 
 [[package]]
@@ -469,7 +470,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 [[package]]
 name = "eindir-core"
 version = "0.6.0"
-source = "git+https://github.com/HaoZeke/eindir.git?rev=8d6887b#8d6887b76ebdff2f5a6b36ce2a3b0a3a667df69c"
+source = "git+https://github.com/HaoZeke/eindir.git?rev=f3c42130bb389ba6cd6e4cfdc8b2e182f4a764e9#f3c42130bb389ba6cd6e4cfdc8b2e182f4a764e9"
 dependencies = [
  "cbindgen 0.29.4",
  "dlpk",
@@ -1314,9 +1315,9 @@ dependencies = [
 
 [[package]]
 name = "readcon-core"
-version = "0.14.0"
+version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17721ccacc5ff103337b21b59a92081cb4e2d2491dc317cc4d7690c494db54a6"
+checksum = "ca69b9f5b44454a379af998150025a3ed07de4c0e12f3efef3879c03d61b1eda"
 dependencies = [
  "dlpk",
  "fast-float2",
@@ -1381,7 +1382,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "rgpot-core"
 version = "3.0.2"
-source = "git+https://github.com/HaoZeke/potlib.git?rev=0ef9cfb#0ef9cfb9288efaacede0450477deed23c116a549"
+source = "git+https://github.com/OmniPotentRPC/rgpot.git?rev=b19227f9197a4c927633f1225f1e7546794a6f1e#b19227f9197a4c927633f1225f1e7546794a6f1e"
 dependencies = [
  "dlpk",
  "eindir-core",
@@ -2013,6 +2014,19 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "xtsci-optimize"
+version = "0.1.0"
+source = "git+https://github.com/HaoZeke/xtsci-optimize.git?rev=2c22d0619cba31026d6f7fa1e4518bb1522417d4#2c22d0619cba31026d6f7fa1e4518bb1522417d4"
+dependencies = [
+ "cbindgen 0.29.4",
+ "dlpk",
+ "eindir-core",
+ "ndarray 0.17.2",
+ "rand",
+ "thiserror",
+]
 
 [[package]]
 name = "zerocopy"

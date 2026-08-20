@@ -35,8 +35,11 @@
 //! exchange). After packing saturation, or if no other family is on
 //! file: record the occupied packing in the shared SOAP archive and
 //! step into a hole of that archive, or amplify the fivefold residual
-//! when the archive is empty. Occupancy extras do not draw a random
-//! cluster.
+//! when the archive is empty. The hole and packing-kick Cartesian
+//! step is ring-lensed: pentagon atoms move when the occupied
+//! profile has pentagons, triangle atoms when it does not. Champion
+//! leftover SOAP is not that lens. Occupancy extras do not draw a
+//! random cluster.
 //! A single hole-and-quench returns to the same family; the hop
 //! then requenches and widens until DECAF says the family changed.
 //!
@@ -62,12 +65,15 @@
 //! shallow families is not retire: extras keep Leaving so an unseen
 //! funnel can still appear. Replicas retire when a mixing putative is
 //! certified and that packing census is saturated and leftover SOAP
-//! has dwelt under the unseen-mass ceiling and FunnelModel EI on
-//! the seen packings is exhausted and the rematched
-//! family floor is met. The floor is the Fiedler split of the hop
+//! has dwelt under the unseen-mass ceiling (or the packing book holds
+//! one family) and FunnelModel EI on the seen packings is exhausted
+//! and the rematched family floor is met. The floor is the Fiedler split of the hop
 //! graph after DECAF labels the sides: two when the seam separates
 //! distinct packing families, one when the seam is leftover wells of
-//! one packing (a superbasin). `CATALOG_MIN_FAMILIES` is an override.
+//! one packing (a superbasin). A landfold (Torgerson MDS of DECAF L1,
+//! then 2-means) floor and a Franzblau primitive-ring floor are
+//! reported beside it and do not retire.
+//! `CATALOG_MIN_FAMILIES` is an override.
 //! Occupant \(\hat R\) uses
 //! [`crate::catalog::CERTIFY_MIN_SAMPLES`] traces; two-point quenches
 //! on two random-start families are not a certificate.
@@ -111,7 +117,7 @@ pub enum OccupancyLeaveTarget {
     ArchiveHole,
 }
 
-/// Consecutive leftover-SOAP occupancy_gt records under the unseen-mass
+/// Consecutive independent leftover-SOAP samples under the unseen-mass
 /// ceiling that count as a dwell. One leftover-sat nick is not enough:
 /// a hatch raises \(\hat p_0\) by \((n-n_1)/(n(n+1))\).
 pub const LEFTOVER_SAT_DWELL: usize = 5;
@@ -131,7 +137,7 @@ pub fn occupancy_ei_exhausted(max_ei: f64, n_obs: usize, noise: f64) -> bool {
 
 /// Leftover dwell from consecutive leftover-sat bits, newest last.
 ///
-/// The last [`LEFTOVER_SAT_DWELL`] records must all be saturated.
+/// The last [`LEFTOVER_SAT_DWELL`] samples must all be saturated.
 /// A one-shot nick, or a nick then a hatch, is not a dwell.
 pub fn leftover_sat_dwell(consecutive: &[bool]) -> bool {
     consecutive.len() >= LEFTOVER_SAT_DWELL
@@ -230,6 +236,640 @@ pub fn occupancy_family_floor(
         }
         _ => DEFAULT_MIN_OCCUPIED_FAMILIES,
     }
+}
+
+/// Secondary family floor from a 2-D folding of packing histograms.
+///
+/// Torgerson MDS of DECAF L1, then a 2-means split. Two when the sides
+/// rematch to distinct packings and the centroids do not overlap.
+/// Live rematch is the wrong input: fold the packing book so a family
+/// extras have Left still sits on the map. A 2-means split is a
+/// bipartition, not a leftover-cloud count; FES maxima stay the
+/// landfold figure path. This is not the hop-graph Fiedler split and
+/// it does not retire.
+pub fn occupancy_map_floor(xy: &[[f64; 2]], family: &[usize]) -> usize {
+    occupancy_map_split(xy, family).0
+}
+
+/// Map floor and the 2-means side counts.
+pub fn occupancy_map_split(xy: &[[f64; 2]], family: &[usize]) -> (usize, usize, usize) {
+    if xy.len() < 2 || xy.len() != family.len() {
+        return (1, xy.len(), 0);
+    }
+    let Some((left, right)) = two_means(xy) else {
+        return (1, xy.len(), 0);
+    };
+    if left.is_empty() || right.is_empty() {
+        return (1, xy.len(), 0);
+    }
+    if family.iter().all(|&f| f == family[0]) {
+        return (1, left.len(), right.len());
+    }
+    let Some(left_family) = majority_family(family, &left) else {
+        return (1, left.len(), right.len());
+    };
+    let Some(right_family) = majority_family(family, &right) else {
+        return (1, left.len(), right.len());
+    };
+    if left_family == right_family {
+        return (1, left.len(), right.len());
+    }
+    let (c0, r0) = centroid_radius(xy, &left);
+    let (c1, r1) = centroid_radius(xy, &right);
+    let gap = ((c0[0] - c1[0]).powi(2) + (c0[1] - c1[1]).powi(2)).sqrt();
+    let floor = if gap > r0 + r1 { 2 } else { 1 };
+    (floor, left.len(), right.len())
+}
+
+/// Torgerson 2-D map of DECAF histograms under L1, then
+/// [`occupancy_map_floor`].
+pub fn occupancy_landfold_floor(histograms: &[Vec<f64>], family: &[usize]) -> usize {
+    occupancy_landfold_split(histograms, family).0
+}
+
+/// Landfold floor and 2-means side counts of DECAF histograms.
+pub fn occupancy_landfold_split(
+    histograms: &[Vec<f64>],
+    family: &[usize],
+) -> (usize, usize, usize) {
+    let Some(xy) = occupancy_map_from_histograms(histograms) else {
+        return (1, histograms.len(), 0);
+    };
+    let (floor, left_n, right_n) = occupancy_map_split(&xy, family);
+    if floor == 1 {
+        return (1, left_n, right_n);
+    }
+    let Some((left, right)) = two_means(&xy) else {
+        return (1, left_n, right_n);
+    };
+    let Some(left_family) = majority_family(family, &left) else {
+        return (1, left_n, right_n);
+    };
+    let Some(right_family) = majority_family(family, &right) else {
+        return (1, left_n, right_n);
+    };
+    let Some(left_i) = left.iter().copied().find(|&i| family[i] == left_family) else {
+        return (1, left_n, right_n);
+    };
+    let Some(right_i) = right.iter().copied().find(|&i| family[i] == right_family) else {
+        return (1, left_n, right_n);
+    };
+    let between = super::packing::packing_distance(&histograms[left_i], &histograms[right_i]);
+    let within = side_spread(histograms, &left).max(side_spread(histograms, &right));
+    if between > within {
+        (2, left_n, right_n)
+    } else {
+        (1, left_n, right_n)
+    }
+}
+
+/// Occupancy free energy. \(F/kT = -\ln(\rho/\rho_{\max})\).
+///
+/// Discrete packing FES uses leftover-well counts per DECAF family.
+/// The landfold-map FES uses a Gaussian KDE on the Torgerson plane.
+/// Equal occupancy is \(\Delta F = 0\), not a DECAF L1 split. This
+/// does not retire.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OccupancyFes {
+    /// Local minima of \(F/kT\).
+    pub minima: usize,
+    /// \(\Delta F/kT\) between the two deepest minima.
+    pub delta: Option<f64>,
+}
+
+/// Invalid input to the continuous occupancy free-energy estimator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum OccupancyFesError {
+    /// A landfold coordinate is NaN or infinite.
+    #[error("landfold point {index} is not finite")]
+    NonFinitePoint {
+        /// Zero-based point index.
+        index: usize,
+    },
+    /// A weight vector must have one entry per landfold point.
+    #[error("weight count {weights} does not match point count {points}")]
+    WeightCountMismatch {
+        /// Number of landfold points.
+        points: usize,
+        /// Number of supplied weights.
+        weights: usize,
+    },
+    /// Weights are finite and non-negative.
+    #[error("landfold weight {index} is not finite and non-negative")]
+    InvalidWeight {
+        /// Zero-based weight index.
+        index: usize,
+    },
+    /// A non-empty sample needs positive density mass.
+    #[error("landfold sample has no positive weight")]
+    NoPositiveWeight,
+    /// The histograms do not define a finite Torgerson map.
+    #[error("histograms do not define a finite landfold map")]
+    MapUnavailable,
+}
+
+const FES_MEAN_SHIFT_ITERATIONS: usize = 512;
+const FES_MEAN_SHIFT_TOLERANCE: f64 = 1e-10;
+const FES_MODE_MERGE_TOLERANCE: f64 = 1e-6;
+const FES_DIAMETER_BANDWIDTH: f64 = 1.0 / 3.0;
+
+/// Discrete packing \(\Delta F/kT = \ln(n_{\max}/n_2)\) from leftover-well
+/// counts. None when fewer than two occupied families have wells.
+pub fn occupancy_fes_delta(counts: &[u64]) -> Option<f64> {
+    let mut occupied: Vec<u64> = counts.iter().copied().filter(|&n| n > 0).collect();
+    if occupied.len() < 2 {
+        return None;
+    }
+    occupied.sort_unstable();
+    let n_max = occupied[occupied.len() - 1] as f64;
+    let n_second = occupied[occupied.len() - 2] as f64;
+    if n_max <= 0.0 || n_second <= 0.0 {
+        return None;
+    }
+    Some((n_max / n_second).ln())
+}
+
+/// Map free energy from landfold points, optional per-point weights.
+///
+/// Density is a Gaussian KDE. \(F_i/kT = -\ln(\rho_i/\rho_{\max})\).
+/// Minima of \(F\) are continuous maxima of \(\rho\), located by mean shift
+/// from every observed point and merged at a scale-relative tolerance.
+/// Bandwidth is \(\max(\mathrm{median\ NN}, \mathrm{diameter}/3)\), broad
+/// enough that a connected interpolant chain remains a single basin.
+///
+/// Returns an error for non-finite coordinates, malformed weights, or a
+/// non-empty sample with no positive density mass.
+pub fn occupancy_fes(
+    xy: &[[f64; 2]],
+    weights: Option<&[f64]>,
+) -> Result<OccupancyFes, OccupancyFesError> {
+    let n = xy.len();
+    if let Some(index) = xy
+        .iter()
+        .position(|point| point.iter().any(|value| !value.is_finite()))
+    {
+        return Err(OccupancyFesError::NonFinitePoint { index });
+    }
+    if let Some(values) = weights {
+        if values.len() != n {
+            return Err(OccupancyFesError::WeightCountMismatch {
+                points: n,
+                weights: values.len(),
+            });
+        }
+        if let Some(index) = values
+            .iter()
+            .position(|&weight| !weight.is_finite() || weight < 0.0)
+        {
+            return Err(OccupancyFesError::InvalidWeight { index });
+        }
+        if n > 0 && values.iter().all(|&weight| weight == 0.0) {
+            return Err(OccupancyFesError::NoPositiveWeight);
+        }
+    }
+    if n < 2 {
+        return Ok(OccupancyFes {
+            minima: 1,
+            delta: None,
+        });
+    }
+    let mut nearest = Vec::with_capacity(n);
+    let mut diameter = 0.0_f64;
+    for i in 0..n {
+        let mut best = f64::INFINITY;
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let d = map_dist(xy[i], xy[j]);
+            best = best.min(d);
+            if j > i {
+                diameter = diameter.max(d);
+            }
+        }
+        nearest.push(best);
+    }
+    nearest.sort_by(|a, b| a.total_cmp(b));
+    let sigma = nearest[n / 2]
+        .max(FES_DIAMETER_BANDWIDTH * diameter)
+        .max(1e-12);
+    let sample_weight = |i: usize| {
+        weights
+            .and_then(|values| values.get(i).copied())
+            .unwrap_or(1.0)
+    };
+    let mut modes: Vec<[f64; 2]> = Vec::new();
+    for &seed in xy {
+        let mut center = seed;
+        for _ in 0..FES_MEAN_SHIFT_ITERATIONS {
+            let mut total = 0.0;
+            let mut next = [0.0, 0.0];
+            for (i, &point) in xy.iter().enumerate() {
+                let weight = sample_weight(i);
+                if !weight.is_finite() || weight <= 0.0 {
+                    continue;
+                }
+                let ratio = map_dist(center, point) / sigma;
+                let kernel_weight = weight * (-0.5 * ratio * ratio).exp();
+                total += kernel_weight;
+                next[0] += kernel_weight * point[0];
+                next[1] += kernel_weight * point[1];
+            }
+            if total <= 0.0 {
+                break;
+            }
+            next[0] /= total;
+            next[1] /= total;
+            let shift = map_dist(center, next);
+            center = next;
+            if shift <= FES_MEAN_SHIFT_TOLERANCE * sigma {
+                break;
+            }
+        }
+        if modes
+            .iter()
+            .all(|&mode| map_dist(mode, center) > FES_MODE_MERGE_TOLERANCE * sigma)
+        {
+            modes.push(center);
+        }
+    }
+    let density_at = |point: [f64; 2]| {
+        xy.iter()
+            .enumerate()
+            .filter_map(|(i, &sample)| {
+                let weight = sample_weight(i);
+                if !weight.is_finite() || weight <= 0.0 {
+                    return None;
+                }
+                let ratio = map_dist(point, sample) / sigma;
+                Some(weight * (-0.5 * ratio * ratio).exp())
+            })
+            .sum::<f64>()
+    };
+    let density: Vec<f64> = modes.iter().copied().map(density_at).collect();
+    let rho_max = density.iter().copied().fold(0.0_f64, f64::max);
+    if rho_max <= 0.0 {
+        return Err(OccupancyFesError::NoPositiveWeight);
+    }
+    let mut minima_f: Vec<f64> = density
+        .into_iter()
+        .filter(|&rho| rho > 0.0)
+        .map(|rho| -(rho / rho_max).ln())
+        .collect();
+    minima_f.sort_by(|a, b| a.total_cmp(b));
+    let minima = minima_f.len().max(1);
+    let delta = if minima_f.len() >= 2 {
+        Some(minima_f[1] - minima_f[0])
+    } else {
+        None
+    };
+    Ok(OccupancyFes { minima, delta })
+}
+
+/// Landfold map of DECAF histograms, then [`occupancy_fes`].
+pub fn occupancy_fes_from_histograms(
+    histograms: &[Vec<f64>],
+) -> Result<OccupancyFes, OccupancyFesError> {
+    if histograms.len() < 2 {
+        if histograms.iter().flatten().any(|value| !value.is_finite()) {
+            return Err(OccupancyFesError::MapUnavailable);
+        }
+        return Ok(OccupancyFes {
+            minima: 1,
+            delta: None,
+        });
+    }
+    let xy = occupancy_map_from_histograms(histograms).ok_or(OccupancyFesError::MapUnavailable)?;
+    occupancy_fes(&xy, None)
+}
+
+fn map_dist(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Secondary family floor from Franzblau primitive-ring profiles.
+///
+/// One (triangles, squares, pentagons) per occupied DECAF family.
+/// Two when two occupied families differ in those counts; one when
+/// every occupied family shares a profile, so leftover ico wells of
+/// one packing stay one community. This is not the hop-graph Fiedler
+/// split and it does not retire.
+pub fn occupancy_ring_floor(profiles: &[(usize, usize, usize)]) -> usize {
+    occupancy_ring_split(profiles).0
+}
+
+/// Ring floor, distinct-profile count, and profile count.
+pub fn occupancy_ring_split(profiles: &[(usize, usize, usize)]) -> (usize, usize, usize) {
+    let n = profiles.len();
+    let mut distinct = std::collections::BTreeSet::new();
+    for &profile in profiles {
+        distinct.insert(profile);
+    }
+    let n_distinct = distinct.len();
+    let floor = if n_distinct >= 2 { 2 } else { 1 };
+    (floor, n_distinct, n)
+}
+
+/// Franzblau (tri, sq, pent) at [`crate::structure::RING_CUTOFF_SCALE`]
+/// times the structure's median nearest-neighbour distance.
+pub fn occupancy_ring_profile(coordinates: &[f64]) -> Option<(usize, usize, usize)> {
+    occupancy_ring_census(coordinates).map(|census| census.profile)
+}
+
+/// Franzblau census of one structure, or `None` below three atoms.
+pub fn occupancy_ring_census(coordinates: &[f64]) -> Option<crate::structure::RingCensus> {
+    let n = coordinates.len() / 3;
+    if n < 3 || coordinates.len() != 3 * n {
+        return None;
+    }
+    let x = ndarray::ArrayView1::from(coordinates);
+    Some(crate::structure::ring_census_nn(x, n))
+}
+
+/// L1 of two Franzblau profiles. Leave prefers a larger value.
+pub fn ring_novelty(origin: (usize, usize, usize), trial: (usize, usize, usize)) -> usize {
+    origin.0.abs_diff(trial.0) + origin.1.abs_diff(trial.1) + origin.2.abs_diff(trial.2)
+}
+
+/// Atom weight when leaving `origin`.
+///
+/// Pentagon-rich occupied packing: break 5-rings (the discrete C5).
+/// No pentagons: disturb remaining triangles, the close-packed
+/// defects. Uniform incidence is a global scale and does not steer.
+pub fn ring_leave_weight(origin: (usize, usize, usize), atom: [u32; 3]) -> f64 {
+    if origin.2 > 0 {
+        1.0 + f64::from(atom[2])
+    } else {
+        1.0 + f64::from(atom[0])
+    }
+}
+
+/// Scale a Cartesian increment so leave-ring atoms move more.
+///
+/// Champion leftover SOAP does not call this. Occupancy archive
+/// holes and packing kicks do. A uniform ring support is a global
+/// scale; the hop's RMS cap removes it.
+pub fn lens_ring_displacement(coordinates: &[f64], dr: &mut [f64]) {
+    if coordinates.len() != dr.len() {
+        return;
+    }
+    let Some(census) = occupancy_ring_census(coordinates) else {
+        return;
+    };
+    let n = census.atom.len();
+    if dr.len() != 3 * n {
+        return;
+    }
+    for (i, &incidence) in census.atom.iter().enumerate() {
+        let weight = ring_leave_weight(census.profile, incidence);
+        dr[3 * i] *= weight;
+        dr[3 * i + 1] *= weight;
+        dr[3 * i + 2] *= weight;
+    }
+}
+
+fn side_spread(histograms: &[Vec<f64>], members: &[usize]) -> f64 {
+    let mut widest = 0.0;
+    for (a, &i) in members.iter().enumerate() {
+        for &j in members.iter().skip(a + 1) {
+            let d = super::packing::packing_distance(&histograms[i], &histograms[j]);
+            if d > widest {
+                widest = d;
+            }
+        }
+    }
+    widest
+}
+
+/// Torgerson (1952) classical MDS of DECAF L1 after a Ceriotti switch.
+///
+/// Raw L1 stretches a leftover-family chain so 2-means splits the
+/// ends. The switch \(F(d)=1-1/(1+(d/\sigma)^2)\) with \(\sigma\) the
+/// median pairwise L1 keeps intra-funnel distances short.
+pub fn occupancy_map_from_histograms(histograms: &[Vec<f64>]) -> Option<Vec<[f64; 2]>> {
+    let n = histograms.len();
+    if n < 2 {
+        return None;
+    }
+    let mut dist = vec![vec![0.0; n]; n];
+    let mut pairs = Vec::new();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let d = super::packing::packing_distance(&histograms[i], &histograms[j]);
+            if !d.is_finite() {
+                return None;
+            }
+            dist[i][j] = d;
+            dist[j][i] = d;
+            if d > 0.0 {
+                pairs.push(d);
+            }
+        }
+    }
+    let sigma = median(&mut pairs).unwrap_or(super::packing::PACKING_MERGE);
+    for i in 0..n {
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            dist[i][j] = ceriotti_switch(dist[i][j], sigma);
+        }
+    }
+    torgerson_2d(&dist)
+}
+
+fn ceriotti_switch(distance: f64, sigma: f64) -> f64 {
+    if !(distance.is_finite() && sigma.is_finite()) || sigma <= 0.0 {
+        return 0.0;
+    }
+    1.0 - 1.0 / (1.0 + (distance / sigma).powi(2))
+}
+
+fn median(values: &mut [f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(|a, b| a.total_cmp(b));
+    Some(values[values.len() / 2])
+}
+
+fn majority_family(family: &[usize], members: &[usize]) -> Option<usize> {
+    let mut best: Option<(usize, usize)> = None;
+    for &i in members {
+        let f = *family.get(i)?;
+        let count = members
+            .iter()
+            .filter(|&&j| family.get(j) == Some(&f))
+            .count();
+        match best {
+            Some((_, held)) if count <= held => {}
+            _ => best = Some((f, count)),
+        }
+    }
+    best.map(|(f, _)| f)
+}
+
+fn centroid_radius(xy: &[[f64; 2]], members: &[usize]) -> ([f64; 2], f64) {
+    let n = members.len().max(1) as f64;
+    let mut c = [0.0, 0.0];
+    for &i in members {
+        c[0] += xy[i][0];
+        c[1] += xy[i][1];
+    }
+    c[0] /= n;
+    c[1] /= n;
+    let radius = members
+        .iter()
+        .map(|&i| {
+            let dx = xy[i][0] - c[0];
+            let dy = xy[i][1] - c[1];
+            (dx * dx + dy * dy).sqrt()
+        })
+        .fold(0.0, f64::max);
+    (c, radius)
+}
+
+fn two_means(xy: &[[f64; 2]]) -> Option<(Vec<usize>, Vec<usize>)> {
+    let n = xy.len();
+    let (a, b) = farthest_pair(xy)?;
+    let mut c0 = xy[a];
+    let mut c1 = xy[b];
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for _ in 0..16 {
+        left.clear();
+        right.clear();
+        for i in 0..n {
+            if dist2(xy[i], c0) <= dist2(xy[i], c1) {
+                left.push(i);
+            } else {
+                right.push(i);
+            }
+        }
+        if left.is_empty() || right.is_empty() {
+            return None;
+        }
+        c0 = mean2(xy, &left);
+        c1 = mean2(xy, &right);
+    }
+    Some((left, right))
+}
+
+fn farthest_pair(xy: &[[f64; 2]]) -> Option<(usize, usize)> {
+    let n = xy.len();
+    if n < 2 {
+        return None;
+    }
+    let mut best = (0, 1);
+    let mut best_d = -1.0;
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let d = dist2(xy[i], xy[j]);
+            if d > best_d {
+                best_d = d;
+                best = (i, j);
+            }
+        }
+    }
+    Some(best)
+}
+
+fn mean2(xy: &[[f64; 2]], members: &[usize]) -> [f64; 2] {
+    let n = members.len().max(1) as f64;
+    let mut c = [0.0, 0.0];
+    for &i in members {
+        c[0] += xy[i][0];
+        c[1] += xy[i][1];
+    }
+    [c[0] / n, c[1] / n]
+}
+
+fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    dx * dx + dy * dy
+}
+
+fn torgerson_2d(dist: &[Vec<f64>]) -> Option<Vec<[f64; 2]>> {
+    let n = dist.len();
+    if n < 2 {
+        return None;
+    }
+    let mut d2 = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            d2[i][j] = dist[i][j] * dist[i][j];
+        }
+    }
+    let mut row_mean = vec![0.0; n];
+    let mut col_mean = vec![0.0; n];
+    let mut total = 0.0;
+    for i in 0..n {
+        for j in 0..n {
+            row_mean[i] += d2[i][j];
+            col_mean[j] += d2[i][j];
+            total += d2[i][j];
+        }
+    }
+    let nf = n as f64;
+    for i in 0..n {
+        row_mean[i] /= nf;
+        col_mean[i] /= nf;
+    }
+    total /= nf * nf;
+    let mut b = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            b[i][j] = -0.5 * (d2[i][j] - row_mean[i] - col_mean[j] + total);
+        }
+    }
+    let mut y = vec![[0.0; 2]; n];
+    for k in 0..2 {
+        let mut v: Vec<f64> = (0..n)
+            .map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        let norm0 = v.iter().map(|z| z * z).sum::<f64>().sqrt().max(1e-15);
+        for z in &mut v {
+            *z /= norm0;
+        }
+        if k == 1 {
+            let prev: f64 = v.iter().zip(y.iter()).map(|(a, row)| a * row[0]).sum();
+            for i in 0..n {
+                v[i] -= prev * y[i][0];
+            }
+            let norm = v.iter().map(|z| z * z).sum::<f64>().sqrt().max(1e-15);
+            for z in &mut v {
+                *z /= norm;
+            }
+        }
+        let mut lambda = 0.0;
+        for _ in 0..80 {
+            let mut w = vec![0.0; n];
+            for i in 0..n {
+                for j in 0..n {
+                    w[i] += b[i][j] * v[j];
+                }
+            }
+            if k == 1 {
+                let prev: f64 = w.iter().zip(y.iter()).map(|(a, row)| a * row[0]).sum();
+                for i in 0..n {
+                    w[i] -= prev * y[i][0];
+                }
+            }
+            lambda = w.iter().zip(v.iter()).map(|(a, c)| a * c).sum();
+            let norm = w.iter().map(|z| z * z).sum::<f64>().sqrt().max(1e-15);
+            for i in 0..n {
+                v[i] = w[i] / norm;
+            }
+        }
+        let scale = lambda.max(0.0).sqrt();
+        for i in 0..n {
+            y[i][k] = scale * v[i];
+        }
+    }
+    Some(y)
 }
 
 /// Occupied-family floor. Spectral split unless `CATALOG_MIN_FAMILIES`
@@ -589,16 +1229,19 @@ pub fn promote_one_sided(seats: &mut [InterfaceSeat]) -> bool {
 /// family floor. CatalogSaturated names census completeness and does
 /// not retire: extras keep Leaving.
 /// `catalog_saturated` is packing-family saturation, not leftover-SOAP.
-/// `leftover_dwell` is consecutive leftover-sat occupancy_gt records,
-/// not a one-shot leftover nick. Required whenever more than one
-/// packing is rematched. A single rematched packing is Boender--Rinnooy
-/// Kan on one cell: leftover-SOAP hatches are intra-well and do not
-/// block. A one-community Fiedler floor with many DECAF packings is
-/// not that case.
+/// `leftover_dwell` is consecutive saturated independent leftover samples,
+/// not repeated diagnostic reports or a one-shot leftover nick. Required
+/// whenever the packing book holds more than one family. A single book
+/// family is Boender--Rinnooy Kan on one cell: leftover-SOAP hatches are
+/// intra-well and do not block. Live rematch of last candidates after extras
+/// Leave is not that count. A one-community Fiedler floor with many DECAF packings
+/// is not that case.
 /// `ei_exhausted` is Jones remaining improvement on observed
 /// FunnelModel morphologies, not a far-field GP probe.
-/// `n_occupied_families` is the rematched packing count, not a
-/// leftover-SOAP basin count and not `2 * certified`.
+/// `n_occupied_families` is the packing-book occupied-family count
+/// (visits > 0), not live rematch of last candidates and not a
+/// leftover-SOAP basin count. One book family is Boender--Rinnooy Kan
+/// on one cell. Many book families with extras already Left is not.
 pub fn occupancy_retire(
     certificate: OccupancyCertificate,
     catalog_saturated: bool,
@@ -639,10 +1282,12 @@ mod tests {
         OccupancyLeaveAdopt, OccupancyLeaveTarget, PackingRole, assign_interfaces,
         in_interface_ensemble, interface_ladder, is_occupancy_leave_action, leave_shot_accepted,
         leftover_lambda, leftover_sat_dwell, occupancy_complete, occupancy_complete_at,
-        occupancy_ei_exhausted, occupancy_family_floor, occupancy_leave_adopt,
-        occupancy_leave_target, occupancy_retire, occupancy_retire_at, packing_role,
-        promote_one_sided, published_energy_score, retis_exchange_adjacent, retis_should_swap,
-        seat_extras,
+        OccupancyFesError, occupancy_ei_exhausted, occupancy_family_floor, occupancy_fes,
+        occupancy_fes_delta, occupancy_fes_from_histograms, occupancy_landfold_floor,
+        occupancy_leave_adopt, occupancy_leave_target, occupancy_map_floor, occupancy_retire,
+        occupancy_retire_at, occupancy_ring_floor, packing_role, promote_one_sided,
+        published_energy_score, retis_exchange_adjacent, retis_should_swap, ring_leave_weight,
+        ring_novelty, seat_extras,
     };
 
     #[test]
@@ -974,6 +1619,154 @@ mod tests {
         assert!(occupancy_ei_exhausted(0.0, 3, 1e-2));
         assert!(occupancy_ei_exhausted(1e-2, 3, 1e-2));
         assert!(!occupancy_ei_exhausted(f64::INFINITY, 3, 1e-2));
+    }
+
+    #[test]
+    fn map_floor_keeps_one_packing_together() {
+        let xy = [[0.0, 0.0], [0.1, 0.0], [0.0, 0.1], [8.0, 8.0]];
+        assert_eq!(occupancy_map_floor(&xy, &[0, 0, 0, 0]), 1);
+    }
+
+    #[test]
+    fn map_floor_splits_two_separated_packings() {
+        let xy = [[0.0, 0.0], [0.1, 0.0], [8.0, 8.0], [8.1, 8.0]];
+        assert_eq!(occupancy_map_floor(&xy, &[0, 0, 1, 1]), 2);
+    }
+
+    #[test]
+    fn landfold_floor_on_identical_histograms_is_one() {
+        let ico = vec![1.0, 0.0];
+        assert_eq!(
+            occupancy_landfold_floor(&[ico.clone(), ico.clone()], &[0, 0]),
+            1
+        );
+    }
+
+    #[test]
+    fn landfold_floor_on_separated_histograms_is_two() {
+        let ico = vec![1.0, 0.0];
+        let oh = vec![0.0, 1.0];
+        assert_eq!(occupancy_landfold_floor(&[ico, oh], &[0, 1]), 2);
+    }
+
+    #[test]
+    fn ring_floor_on_one_profile_is_one() {
+        assert_eq!(occupancy_ring_floor(&[]), 1);
+        assert_eq!(occupancy_ring_floor(&[(165, 17, 6)]), 1);
+        assert_eq!(occupancy_ring_floor(&[(165, 17, 6), (165, 17, 6)]), 1);
+    }
+
+    #[test]
+    fn ring_floor_on_distinct_profiles_is_two() {
+        assert_eq!(occupancy_ring_floor(&[(165, 17, 6), (152, 22, 0)]), 2);
+        assert_eq!(occupancy_ring_floor(&[(400, 42, 21), (360, 55, 2)]), 2);
+    }
+
+    #[test]
+    fn packing_fes_delta_is_log_occupancy_ratio() {
+        assert_eq!(occupancy_fes_delta(&[]), None);
+        assert_eq!(occupancy_fes_delta(&[20]), None);
+        assert_eq!(occupancy_fes_delta(&[0, 0]), None);
+        let delta = occupancy_fes_delta(&[20, 5]).unwrap();
+        assert!((delta - 4.0_f64.ln()).abs() < 1e-12);
+        let even = occupancy_fes_delta(&[10, 10]).unwrap();
+        assert!(even.abs() < 1e-12);
+        assert_eq!(
+            occupancy_fes_delta(&[0, 5, 20]),
+            occupancy_fes_delta(&[100, 0, 25])
+        );
+    }
+
+    #[test]
+    fn fes_map_finds_the_continuous_mode_between_samples() {
+        let shoulder = [[0.0, 0.0], [0.2, 0.0], [0.5, 0.0]];
+        let fes = occupancy_fes(&shoulder, None).unwrap();
+        assert_eq!(
+            fes.minima, 1,
+            "the Gaussian KDE has one mode between the observed points"
+        );
+        assert!(fes.delta.is_none());
+    }
+
+    #[test]
+    fn fes_map_rejects_malformed_samples() {
+        assert_eq!(
+            occupancy_fes(&[[f64::NAN, 0.0]], None),
+            Err(OccupancyFesError::NonFinitePoint { index: 0 })
+        );
+        assert_eq!(
+            occupancy_fes(&[[0.0, 0.0], [1.0, 0.0]], Some(&[1.0])),
+            Err(OccupancyFesError::WeightCountMismatch {
+                points: 2,
+                weights: 1,
+            })
+        );
+        assert_eq!(
+            occupancy_fes(&[[0.0, 0.0], [1.0, 0.0]], Some(&[1.0, -1.0])),
+            Err(OccupancyFesError::InvalidWeight { index: 1 })
+        );
+        assert_eq!(
+            occupancy_fes(&[[0.0, 0.0], [1.0, 0.0]], Some(&[0.0, 0.0])),
+            Err(OccupancyFesError::NoPositiveWeight)
+        );
+        assert_eq!(
+            occupancy_fes_from_histograms(&[vec![f64::INFINITY]]),
+            Err(OccupancyFesError::MapUnavailable)
+        );
+    }
+
+    #[test]
+    fn fes_map_is_invariant_under_rigid_similarity_and_sample_order() {
+        let points = [[0.0, 0.0], [0.1, 0.0], [8.0, 8.0], [8.1, 8.0]];
+        let reference = occupancy_fes(&points, None).unwrap();
+        let transformed = points.map(|[x, y]| [3.0 - 2.5 * y, -4.0 + 2.5 * x]);
+        let permuted = [
+            transformed[2],
+            transformed[0],
+            transformed[3],
+            transformed[1],
+        ];
+        let observed = occupancy_fes(&permuted, None).unwrap();
+        assert_eq!(observed.minima, reference.minima);
+        assert!((observed.delta.unwrap() - reference.delta.unwrap()).abs() < 1e-12);
+        assert!(reference.delta.unwrap().abs() < 1e-12);
+    }
+
+    #[test]
+    fn fes_map_weights_set_the_relative_mode_depth() {
+        let clumps = [[0.0, 0.0], [0.1, 0.0], [8.0, 8.0], [8.1, 8.0]];
+        let fes = occupancy_fes(&clumps, Some(&[2.0, 2.0, 1.0, 1.0])).unwrap();
+        assert_eq!(fes.minima, 2);
+        let delta = fes.delta.unwrap();
+        assert!(
+            (delta - 0.672_940_481_892_900_6).abs() < 1e-12,
+            "finite Gaussian tails contribute density across both modes: {delta}"
+        );
+    }
+
+    #[test]
+    fn fes_map_is_free_energy_not_a_decaf_split() {
+        let chain: Vec<[f64; 2]> = (0..8).map(|i| [i as f64, 0.0]).collect();
+        let chain_fes = occupancy_fes(&chain, None).unwrap();
+        assert_eq!(chain_fes.minima, 1);
+        assert!(chain_fes.delta.is_none());
+        let clumps = [[0.0, 0.0], [0.1, 0.0], [8.0, 8.0], [8.1, 8.0]];
+        let clump_fes = occupancy_fes(&clumps, None).unwrap();
+        assert_eq!(clump_fes.minima, 2);
+        assert!(clump_fes.delta.is_some());
+        let one = occupancy_fes_from_histograms(&[vec![1.0, 0.0]]).unwrap();
+        assert_eq!(one.minima, 1);
+        assert!(one.delta.is_none());
+    }
+
+    #[test]
+    fn ring_leave_weight_breaks_pentagons_on_ico_and_triangles_on_oh() {
+        let ico = (165, 17, 6);
+        let oh = (152, 22, 0);
+        assert!(ring_leave_weight(ico, [0, 0, 3]) > ring_leave_weight(ico, [10, 0, 0]));
+        assert!(ring_leave_weight(oh, [4, 0, 0]) > ring_leave_weight(oh, [0, 2, 0]));
+        assert_eq!(ring_novelty(ico, ico), 0);
+        assert!(ring_novelty(ico, oh) > 0);
     }
 
     #[test]

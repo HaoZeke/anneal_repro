@@ -30,9 +30,9 @@ use crate::catalog::{
     InterfaceSeat, LEFTOVER_SAT_DWELL, MixingEvidence, PackingBook, PackingRole, QuenchStatus,
     REDUCTION_FACTOR, SystemSignature, ValidatedCandidate, ValidatorConfig, WalkRecord,
     euclidean_gradient_norm, explore_must_leave, invert_mixing, leftover_lambda,
-    occupancy_ei_exhausted, occupancy_family_floor, occupancy_min_families, occupant_rhat,
-    packing_fingerprint, packing_role, promote_one_sided, prune, retis_exchange_adjacent,
-    same_packing, seat_extras,
+    occupancy_ei_exhausted, occupancy_family_floor, occupancy_fes_delta, occupancy_landfold_split,
+    occupancy_min_families, occupancy_ring_profile, occupancy_ring_split, occupant_rhat,
+    packing_role, promote_one_sided, prune, retis_exchange_adjacent, same_packing, seat_extras,
 };
 use crate::catalog_policy::proposal::farthest_hole;
 use crate::cooperative_search::ledger::{ChargeKind, CooperativeLedger, ReplicaLedgerEvent};
@@ -278,9 +278,22 @@ struct ScientificState {
     /// Fraction of the ensemble budget spent, which is what the archive
     /// radius anneals against.
     archive_progress: f64,
-    last_gt_report: Option<(u64, u64, u64, u64, u32, u32, bool)>,
+    last_gt_report: Option<(
+        u64,
+        u64,
+        u64,
+        u64,
+        u32,
+        u32,
+        usize,
+        usize,
+        Option<u64>,
+        bool,
+    )>,
+    /// Leftover occupancy sample whose saturation state has been counted
+    /// toward the retirement dwell.
+    last_leftover_dwell_sample: Option<(u64, u64)>,
     leftover_sat_streak: u32,
-    leftover_n_for_streak: u64,
     leftover_dwell: bool,
     funnel: crate::funnel_bo::FunnelModel,
     evaluate: Arc<FreshEvaluator>,
@@ -374,8 +387,8 @@ impl CoordinatorState {
                     archive: Archive::new(scientific.census_radius.max(1e-6), ARCHIVE_RADIUS_FLOOR),
                     archive_progress: 0.0,
                     last_gt_report: None,
+                    last_leftover_dwell_sample: None,
                     leftover_sat_streak: 0,
-                    leftover_n_for_streak: 0,
                     leftover_dwell: false,
                     funnel: crate::funnel_bo::FunnelModel::new(0.15, 20.0, 1e-2),
                     evaluate: Arc::clone(&scientific.evaluate),
@@ -1062,12 +1075,7 @@ fn apply_request(
                     .values()
                     .filter(|seat| seat.rank != CHAMPION_RANK)
                     .count() as u32,
-                occupied_family_count: scientific.packing.occupied_among(
-                    scientific
-                        .last_candidate_by_replica
-                        .values()
-                        .map(|candidate| candidate.coordinates.as_slice()),
-                ) as u32,
+                occupied_family_count: scientific.packing.occupied_family_count() as u32,
                 packing_saturated: packing_census_saturated(scientific),
                 leftover_dwell: leftover_census_dwell(scientific),
                 ei_exhausted: occupancy_funnel_ei_exhausted(scientific),
@@ -1720,6 +1728,22 @@ fn apply_request(
                             scientific,
                             request.identity.replica,
                             destination_candidate.clone(),
+                        );
+                        let arrival = scientific
+                            .arrival_basin_by_replica
+                            .insert(request.identity.replica, observation.basin_id)
+                            != Some(observation.basin_id);
+                        observe_packing(
+                            scientific,
+                            request.identity.replica,
+                            &destination_candidate.coordinates,
+                            Some(observation.basin_id),
+                            arrival,
+                        );
+                        record_energy(
+                            scientific,
+                            request.identity.replica,
+                            destination_candidate.energy,
                         );
                         if scientific.transition_capacity > 0
                             && source_basin != observation.basin_id
@@ -2392,6 +2416,14 @@ fn observe_packing(
                     .or_insert(0) += 1;
             }
         }
+        let changed = scientific
+            .family_history
+            .get(&replica)
+            .and_then(|history| history.back().copied())
+            .is_some_and(|previous| previous as usize != index);
+        if changed {
+            scientific.energy_history.remove(&replica);
+        }
         let history = scientific.family_history.entry(replica).or_default();
         history.push_back(index as f64);
         while history.len() > 64 {
@@ -2571,7 +2603,7 @@ fn highest_ei_family_entry(scientific: &mut ScientificState) -> Option<(usize, u
         .collect();
     let mut best: Option<(f64, usize, usize)> = None;
     for (slot, coordinates, descriptor) in &sites {
-        let Some(histogram) = packing_fingerprint(coordinates) else {
+        let Some(histogram) = scientific.packing.histogram(coordinates) else {
             continue;
         };
         let ei = scientific
@@ -2598,17 +2630,40 @@ fn packing_census_saturated(scientific: &ScientificState) -> bool {
 }
 
 fn occupancy_funnel_ei_exhausted(scientific: &mut ScientificState) -> bool {
-    let observations: Vec<(Vec<f64>, f64)> = scientific
-        .last_candidate_by_replica
-        .values()
-        .map(|candidate| (candidate.coordinates.clone(), candidate.energy))
-        .collect();
-    for (coordinates, energy) in observations {
-        if let Some(histogram) = packing_fingerprint(&coordinates) {
-            scientific
-                .funnel
-                .observe(ndarray::Array1::from(histogram).view(), energy);
+    let mut best: BTreeMap<usize, (Vec<f64>, f64)> = BTreeMap::new();
+    {
+        let packing = &scientific.packing;
+        let mut consider = |coordinates: &[f64], energy: f64| {
+            if !energy.is_finite() {
+                return;
+            }
+            let Some(histogram) = packing.histogram(coordinates) else {
+                return;
+            };
+            let Some(family) = packing.family_of(&histogram) else {
+                return;
+            };
+            match best.get(&family) {
+                Some((_, held)) if energy >= *held - 1e-15 => {}
+                _ => {
+                    best.insert(family, (histogram, energy));
+                }
+            }
+        };
+        for candidate in scientific.last_candidate_by_replica.values() {
+            consider(&candidate.coordinates, candidate.energy);
         }
+        for candidate in scientific.best_candidate_by_replica.values() {
+            consider(&candidate.coordinates, candidate.energy);
+        }
+        for entry in scientific.catalog.entries() {
+            consider(entry.coordinates(), entry.energy());
+        }
+    }
+    for (histogram, energy) in best.values() {
+        scientific
+            .funnel
+            .observe(ndarray::Array1::from(histogram.clone()).view(), *energy);
     }
     let max_ei = scientific.funnel.max_expected_improvement_at_data();
     occupancy_ei_exhausted(max_ei, scientific.funnel.len(), scientific.funnel.noise)
@@ -2679,8 +2734,68 @@ fn occupancy_seam_floor(
     }
 }
 
+fn occupancy_landfold_from_book(scientific: &ScientificState) -> (usize, usize, usize) {
+    let occupied = scientific.packing.occupied_histograms();
+    let histograms: Vec<Vec<f64>> = occupied
+        .iter()
+        .map(|(_, histogram)| histogram.clone())
+        .collect();
+    let families: Vec<usize> = occupied.iter().map(|(index, _)| *index).collect();
+    occupancy_landfold_split(&histograms, &families)
+}
+
+fn occupancy_ring_from_book(scientific: &ScientificState) -> (usize, usize, usize) {
+    let occupied: BTreeSet<usize> = scientific
+        .packing
+        .occupied_histograms()
+        .into_iter()
+        .map(|(index, _)| index)
+        .collect();
+    let mut best: BTreeMap<usize, (Vec<f64>, f64)> = BTreeMap::new();
+    let mut consider = |coordinates: &[f64], energy: f64| {
+        if !energy.is_finite() {
+            return;
+        }
+        let Some(histogram) = scientific.packing.histogram(coordinates) else {
+            return;
+        };
+        let Some(family) = scientific.packing.family_of(&histogram) else {
+            return;
+        };
+        if !occupied.contains(&family) {
+            return;
+        }
+        match best.get(&family) {
+            Some((_, held)) if energy >= *held - 1e-15 => {}
+            _ => {
+                best.insert(family, (coordinates.to_vec(), energy));
+            }
+        }
+    };
+    for candidate in scientific.last_candidate_by_replica.values() {
+        consider(&candidate.coordinates, candidate.energy);
+    }
+    for candidate in scientific.best_candidate_by_replica.values() {
+        consider(&candidate.coordinates, candidate.energy);
+    }
+    for entry in scientific.catalog.entries() {
+        consider(entry.coordinates(), entry.energy());
+    }
+    let mut profiles = Vec::new();
+    for (coordinates, _) in best.values() {
+        if let Some(profile) = occupancy_ring_profile(coordinates) {
+            profiles.push(profile);
+        }
+    }
+    occupancy_ring_split(&profiles)
+}
+
 fn occupancy_floor(scientific: &ScientificState) -> usize {
-    if std::env::var("CATALOG_MIN_FAMILIES").is_ok() {
+    if std::env::var("CATALOG_MIN_FAMILIES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .is_some_and(|count: usize| count >= 1)
+    {
         return occupancy_min_families();
     }
     occupancy_seam_floor(scientific).0
@@ -2688,13 +2803,14 @@ fn occupancy_floor(scientific: &ScientificState) -> usize {
 
 fn leftover_census_dwell(scientific: &mut ScientificState) -> bool {
     let leftover = GoodTuringSample::from_counts(scientific.leftover_arrivals.values().copied());
-    if leftover.saturated() {
-        if leftover.n > scientific.leftover_n_for_streak {
+    let sample = (leftover.n, leftover.n1);
+    if scientific.last_leftover_dwell_sample != Some(sample) {
+        scientific.last_leftover_dwell_sample = Some(sample);
+        if leftover.saturated() {
             scientific.leftover_sat_streak = scientific.leftover_sat_streak.saturating_add(1);
-            scientific.leftover_n_for_streak = leftover.n;
+        } else {
+            scientific.leftover_sat_streak = 0;
         }
-    } else {
-        scientific.leftover_sat_streak = 0;
     }
     scientific.leftover_dwell =
         usize::try_from(scientific.leftover_sat_streak).unwrap_or(0) >= LEFTOVER_SAT_DWELL;
@@ -2712,6 +2828,9 @@ fn report_occupancy_gt(scientific: &mut ScientificState) {
     ) as u32;
     let (measured_floor, conductance, algebraic, seam_left, seam_right, seam_packings) =
         occupancy_seam_floor(scientific);
+    let (landfold_floor, landfold_left, landfold_right) = occupancy_landfold_from_book(scientific);
+    let (ring_floor, ring_distinct, ring_n) = occupancy_ring_from_book(scientific);
+    let fes_delta = occupancy_fes_delta(&scientific.packing.occupied_well_counts());
     let min_families = occupancy_floor(scientific) as u32;
     let leftover_sat = leftover.saturated();
     let packing_sat = packing.saturated();
@@ -2723,6 +2842,9 @@ fn report_occupancy_gt(scientific: &mut ScientificState) {
         packing.n1,
         families,
         min_families,
+        landfold_floor,
+        ring_floor,
+        fes_delta.map(f64::to_bits),
         stop,
     );
     if scientific.last_gt_report == Some(key) {
@@ -2743,8 +2865,11 @@ fn report_occupancy_gt(scientific: &mut ScientificState) {
     let algebraic_s = algebraic
         .map(|value| format!("{value:.4}"))
         .unwrap_or_else(|| "null".to_owned());
+    let fes_delta_s = fes_delta
+        .map(|value| format!("{value:.4}"))
+        .unwrap_or_else(|| "null".to_owned());
     println!(
-        "{{\"kind\":\"occupancy_gt\",\"leftover_n\":{},\"leftover_n1\":{},\"leftover_p0\":{},\"leftover_sat\":{},\"leftover_dwell\":{},\"packing_n\":{},\"packing_n1\":{},\"packing_p0\":{},\"packing_sat\":{},\"families\":{},\"min_families\":{},\"n_floor\":{},\"p0_ceiling\":{},\"conductance\":{},\"algebraic_connectivity\":{},\"seam_left\":{},\"seam_right\":{},\"seam_packings\":{},\"measured_floor\":{},\"stop\":{}}}",
+        "{{\"kind\":\"occupancy_gt\",\"leftover_n\":{},\"leftover_n1\":{},\"leftover_p0\":{},\"leftover_sat\":{},\"leftover_dwell\":{},\"packing_n\":{},\"packing_n1\":{},\"packing_p0\":{},\"packing_sat\":{},\"families\":{},\"min_families\":{},\"n_floor\":{},\"p0_ceiling\":{},\"conductance\":{},\"algebraic_connectivity\":{},\"seam_left\":{},\"seam_right\":{},\"seam_packings\":{},\"measured_floor\":{},\"landfold_floor\":{},\"landfold_left\":{},\"landfold_right\":{},\"ring_floor\":{},\"ring_distinct\":{},\"ring_n\":{},\"fes_delta\":{},\"stop\":{}}}",
         leftover.n,
         leftover.n1,
         leftover_p0,
@@ -2764,6 +2889,13 @@ fn report_occupancy_gt(scientific: &mut ScientificState) {
         seam_right,
         seam_packings,
         measured_floor,
+        landfold_floor,
+        landfold_left,
+        landfold_right,
+        ring_floor,
+        ring_distinct,
+        ring_n,
+        fes_delta_s,
         stop,
     );
     let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -2798,11 +2930,7 @@ fn hyperband_prune(scientific: &ScientificState, replica: u32) -> bool {
         .last_candidate_by_replica
         .iter()
         .map(|(id, candidate)| {
-            let family = scientific
-                .family_history
-                .get(id)
-                .and_then(|history| history.back().copied())
-                .map(|index| index as usize);
+            let family = replica_family_index(scientific, *id, Some(candidate));
             WalkRecord {
                 id: *id,
                 resource: scientific.trial_hops.get(id).copied().unwrap_or(0),
@@ -2849,17 +2977,7 @@ fn mixing_from_state(scientific: &ScientificState) -> MixingEvidence {
     for (replica, candidate) in &scientific.last_candidate_by_replica {
         assigned.insert(*replica);
         let series = replica_series(scientific, *replica);
-        let family = scientific
-            .family_history
-            .get(replica)
-            .and_then(|history| history.back().copied())
-            .map(|index| index as usize)
-            .or_else(|| {
-                scientific
-                    .packing
-                    .histogram(&candidate.coordinates)
-                    .and_then(|histogram| scientific.packing.family_of(&histogram))
-            });
+        let family = replica_family_index(scientific, *replica, Some(candidate));
         let Some(index) = family else {
             continue;
         };
@@ -2984,25 +3102,25 @@ fn replica_family_index(
     replica: u32,
     candidate: Option<&CatalogCandidate>,
 ) -> Option<usize> {
+    let coordinates = candidate
+        .map(|candidate| candidate.coordinates.as_slice())
+        .or_else(|| {
+            scientific
+                .last_candidate_by_replica
+                .get(&replica)
+                .map(|candidate| candidate.coordinates.as_slice())
+        });
+    if let Some(family) = coordinates
+        .and_then(|coordinates| scientific.packing.histogram(coordinates))
+        .and_then(|histogram| scientific.packing.family_of(&histogram))
+    {
+        return Some(family);
+    }
     scientific
         .family_history
         .get(&replica)
         .and_then(|history| history.back().copied())
         .map(|index| index as usize)
-        .or_else(|| {
-            let coordinates = candidate
-                .map(|candidate| candidate.coordinates.as_slice())
-                .or_else(|| {
-                    scientific
-                        .last_candidate_by_replica
-                        .get(&replica)
-                        .map(|candidate| candidate.coordinates.as_slice())
-                })?;
-            scientific
-                .packing
-                .histogram(coordinates)
-                .and_then(|histogram| scientific.packing.family_of(&histogram))
-        })
 }
 
 /// Seat this replica and report the \(\lambda\) of the descriptor it

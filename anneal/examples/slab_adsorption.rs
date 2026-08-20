@@ -8,10 +8,10 @@ mod common;
 use anneal_core::methods::cluster_hopping::{Config, Ledger, SoapProposalMode, covalent_radius};
 use anneal_core::methods::cluster_search::{search_from_maybe_bank, verify};
 use common::efficiency::{bank_label, report_trace};
-use common::rgpot_eindir::RgpotObjective;
+use common::rgpot_eindir::{RgpotObjective, emit_engine_manifest};
 use eindir_core::Objective;
 use eindir_core::bounds::Bounds;
-use eindir_core::gradient::Gradient;
+use eindir_core::gradient::{DifferentiableObjective, Gradient};
 use ndarray::{Array1, ArrayView1};
 use rand::Rng;
 use rand::SeedableRng;
@@ -155,6 +155,8 @@ impl<O: Gradient<f64>> Gradient<f64> for Mobile<'_, O> {
     }
 }
 
+impl<O: Objective<f64> + Gradient<f64>> DifferentiableObjective<f64> for Mobile<'_, O> {}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let con = args
@@ -196,6 +198,7 @@ fn main() {
     cfg.soap_mode = soap_mode_from_env();
     write_resolved_config(&cfg);
     let pot = RgpotObjective::cuh2(&atmnrs, box_);
+    emit_engine_manifest("cuh2");
     let inner = pot.wrapper();
     let mut active = vec![false; n];
     for &i in &free_seeds {

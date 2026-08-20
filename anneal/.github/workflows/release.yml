@@ -95,8 +95,12 @@ jobs:
           cp anneal-core.h staging/include/
           cp include/anneal-core.hpp staging/include/
           cp target/${{ matrix.target }}/release/${{ matrix.static_lib }} staging/lib/
-          cp target/${{ matrix.target }}/release/${{ matrix.shared_lib }} staging/lib/ || true
+          cp target/${{ matrix.target }}/release/${{ matrix.shared_lib }} staging/lib/
           tar czf ${{ matrix.artifact }}.tar.gz -C staging .
+          tar tzf ${{ matrix.artifact }}.tar.gz | grep -Fq "./include/anneal-core.h"
+          tar tzf ${{ matrix.artifact }}.tar.gz | grep -Fq "./include/anneal-core.hpp"
+          tar tzf ${{ matrix.artifact }}.tar.gz | grep -Fq "./lib/${{ matrix.static_lib }}"
+          tar tzf ${{ matrix.artifact }}.tar.gz | grep -Fq "./lib/${{ matrix.shared_lib }}"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -143,7 +147,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
@@ -205,7 +209,7 @@ jobs:
             echo "anneal-core ${ver} already on crates.io; nothing to upload."
             exit 0
           fi
-          cargo publish
+          cargo publish --locked
 
   github-release:
     name: GitHub Release
