@@ -2,10 +2,11 @@
 //!
 //! A search epoch supplies one validated representative per chain. The
 //! selection potential combines within-epoch energy rank, descriptor novelty,
-//! and census scarcity. Systematic resampling keeps the chain population
-//! fixed, while a family cap prevents a single observed funnel from occupying
-//! every slot. This is a population-management operator, not a Green-function
-//! approximation and not an electronic-structure convergence claim.
+//! census scarcity, and latent-Gaussian transition uncertainty. Systematic
+//! resampling keeps the chain population fixed, while a family cap prevents a
+//! single observed funnel from occupying every slot. This is a
+//! population-management operator, not a Green-function approximation and not
+//! an electronic-structure convergence claim.
 
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
@@ -467,13 +468,14 @@ impl PopulationEpochPlan {
 /// Result of submitting one replica's evidence to a synchronous epoch.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EpochSubmissionOutcome {
-    /// The epoch remains open until every configured replica has submitted.
+    /// The epoch remains open until every replica the barrier still requires
+    /// has submitted.
     Pending {
         /// Open synchronization epoch.
         epoch: u64,
         /// Unique replica submissions received.
         submitted: usize,
-        /// Complete population size required.
+        /// Replicas the barrier still waits on.
         required: usize,
     },
     /// All replicas submitted and the immutable parent plan is available.
@@ -496,10 +498,18 @@ pub struct SynchronousPopulation {
     open_epoch: u64,
     submissions: BTreeMap<u32, PopulationMember>,
     completed: BTreeMap<u64, CompletedEpoch>,
+    abstained: BTreeSet<u32>,
+    live: BTreeSet<u32>,
+    /// When set, [`Self::required`] counts [`Self::live`] even if retirement
+    /// has emptied that set, instead of falling back to the configured roster.
+    live_roster: bool,
 }
 
 impl SynchronousPopulation {
     /// Construct a collector for one isolated ensemble.
+    ///
+    /// The live roster starts empty, so the barrier waits on every configured
+    /// replica until a submit sees a nonempty live set or a replica retires.
     pub fn new(
         replicas: impl IntoIterator<Item = u32>,
         coefficients: SelectionCoefficients,
@@ -530,6 +540,9 @@ impl SynchronousPopulation {
             open_epoch: 0,
             submissions: BTreeMap::new(),
             completed: BTreeMap::new(),
+            abstained: BTreeSet::new(),
+            live: BTreeSet::new(),
+            live_roster: false,
         })
     }
 
@@ -538,7 +551,158 @@ impl SynchronousPopulation {
         self.open_epoch
     }
 
-    /// Submit one immutable replica representative to an epoch barrier.
+    /// Replicas the open epoch still waits on.
+    ///
+    /// Without a declared live roster the count is the configured population
+    /// minus abstentions. A declared live roster counts live replicas that
+    /// have not abstained, including zero when every live replica has
+    /// retired.
+    fn required(&self) -> usize {
+        if self.live_roster {
+            self.live
+                .iter()
+                .filter(|replica| !self.abstained.contains(replica))
+                .count()
+        } else {
+            self.replicas.len().saturating_sub(self.abstained.len())
+        }
+    }
+
+    /// Declare that `replica` is an active walker the barrier waits on.
+    ///
+    /// Unknown identities, including replicas outside the configured roster,
+    /// return [`ReconfigurationError::UnknownReplica`]. A replica already in
+    /// the live set is accepted again.
+    pub fn mark_live(&mut self, replica: u32) -> Result<(), ReconfigurationError> {
+        if !self.replicas.contains(&replica) {
+            return Err(ReconfigurationError::UnknownReplica { replica });
+        }
+        self.live.insert(replica);
+        Ok(())
+    }
+
+    /// Remove `replica` from the live roster so the barrier no longer waits
+    /// for it.
+    ///
+    /// Retirement is an abstention from the open epoch: the replica is not a
+    /// required destination and any submission it already made is dropped. A
+    /// replica that is already retired is accepted again. Unknown identities
+    /// return [`ReconfigurationError::UnknownReplica`].
+    ///
+    /// If every live replica has retired and nobody remains to submit, the
+    /// open epoch closes vacantly so the barrier does not stay open.
+    pub fn retire(&mut self, replica: u32) -> Result<(), ReconfigurationError> {
+        if !self.replicas.contains(&replica) {
+            return Err(ReconfigurationError::UnknownReplica { replica });
+        }
+        self.live.remove(&replica);
+        self.live_roster = true;
+        self.abstained.insert(replica);
+        self.submissions.remove(&replica);
+        let epoch = self.open_epoch;
+        self.close_if_ready(epoch)?;
+        Ok(())
+    }
+
+    /// Replicas whose submission forms the open epoch, in configured order.
+    fn participants(&self) -> Vec<u32> {
+        self.replicas
+            .iter()
+            .copied()
+            .filter(|replica| self.submissions.contains_key(replica))
+            .collect()
+    }
+
+    /// Replicas the open epoch still requires, after abstentions and
+    /// retirement from the live roster.
+    pub fn open_requirement(&self) -> usize {
+        self.required()
+    }
+
+    /// Whether every replica that can still submit has done so.
+    fn epoch_is_complete(&self) -> bool {
+        !self.submissions.is_empty() && self.submissions.len() >= self.required()
+    }
+
+    /// Close the open epoch when the barrier is met or nobody remains.
+    fn close_if_ready(
+        &mut self,
+        epoch: u64,
+    ) -> Result<EpochSubmissionOutcome, ReconfigurationError> {
+        if self.submissions.is_empty() && self.required() == 0 {
+            // Every replica the barrier still counted declined, so there is
+            // no population to select from, yet the epoch must still close:
+            // leaving it open wedges every replica's epoch counter on a
+            // barrier nobody can meet. A vacant close is reported as zero
+            // submitted of zero required, which no genuinely pending epoch
+            // can produce, since a pending epoch always has at least one
+            // replica still expected.
+            self.abstained.clear();
+            self.open_epoch =
+                self.open_epoch
+                    .checked_add(1)
+                    .ok_or(ReconfigurationError::InvalidParameter {
+                        field: "epoch_overflow",
+                        value: self.open_epoch as f64,
+                    })?;
+            return Ok(EpochSubmissionOutcome::Pending {
+                epoch,
+                submitted: 0,
+                required: 0,
+            });
+        }
+        if !self.epoch_is_complete() {
+            return Ok(EpochSubmissionOutcome::Pending {
+                epoch,
+                submitted: self.submissions.len(),
+                required: self.required(),
+            });
+        }
+        self.complete_open_epoch(epoch)
+    }
+
+    /// Record that a replica will not submit to the open epoch.
+    ///
+    /// A replica reaches this when the barrier arrives and its own state
+    /// yields no validated representative. Announcing it releases the
+    /// replicas already waiting, which otherwise poll until their budgets
+    /// drain, because the barrier requires everyone and a replica that
+    /// cannot submit never arrives.
+    pub fn abstain(
+        &mut self,
+        epoch: u64,
+        replica: u32,
+    ) -> Result<EpochSubmissionOutcome, ReconfigurationError> {
+        if !self.replicas.contains(&replica) {
+            return Err(ReconfigurationError::UnknownReplica { replica });
+        }
+        if epoch < self.open_epoch {
+            return match self.completed.get(&epoch) {
+                Some(completed) => Ok(EpochSubmissionOutcome::Ready(completed.plan.clone())),
+                // Closed with no plan: every replica abstained from it.
+                None => Ok(EpochSubmissionOutcome::Pending {
+                    epoch,
+                    submitted: 0,
+                    required: 0,
+                }),
+            };
+        }
+        if epoch > self.open_epoch {
+            return Err(ReconfigurationError::EpochMismatch {
+                expected: self.open_epoch,
+                received: epoch,
+            });
+        }
+        self.abstained.insert(replica);
+        self.submissions.remove(&replica);
+        self.close_if_ready(epoch)
+    }
+
+    /// Submit one replica's member to the open epoch.
+    ///
+    /// Completes the epoch when every replica the barrier still requires has
+    /// submitted; a repeat of an identical submission is answered from the
+    /// completed record.
     pub fn submit(
         &mut self,
         epoch: u64,
@@ -576,7 +740,7 @@ impl SynchronousPopulation {
                 Ok(EpochSubmissionOutcome::Pending {
                     epoch,
                     submitted: self.submissions.len(),
-                    required: self.replicas.len(),
+                    required: self.required(),
                 })
             } else {
                 Err(ReconfigurationError::ConflictingSubmission {
@@ -585,23 +749,25 @@ impl SynchronousPopulation {
                 })
             };
         }
-        self.submissions.insert(member.replica, member);
-        if self.submissions.len() < self.replicas.len() {
-            return Ok(EpochSubmissionOutcome::Pending {
-                epoch,
-                submitted: self.submissions.len(),
-                required: self.replicas.len(),
-            });
+        if self.live.len() >= 2 {
+            self.live_roster = true;
         }
+        self.submissions.insert(member.replica, member);
+        self.close_if_ready(epoch)
+    }
 
-        let members = self
-            .replicas
+    fn complete_open_epoch(
+        &mut self,
+        epoch: u64,
+    ) -> Result<EpochSubmissionOutcome, ReconfigurationError> {
+        let participants = self.participants();
+        let members = participants
             .iter()
             .map(|replica| {
                 *self
                     .submissions
                     .get(replica)
-                    .expect("complete epoch contains every configured replica")
+                    .expect("a participant has submitted by construction")
             })
             .collect::<Vec<_>>();
         let ranked = rank_population(&members)?;
@@ -617,16 +783,17 @@ impl SynchronousPopulation {
         )?;
         let epoch_plan = PopulationEpochPlan {
             epoch,
-            destinations: self.replicas.clone(),
+            destinations: participants.clone(),
             parents: plan
                 .parents()
                 .iter()
-                .map(|index| self.replicas[*index])
+                .map(|index| participants[*index])
                 .collect(),
             weights: plan.weights().to_vec(),
             diagnostics: plan.diagnostics(),
         };
         let submissions = std::mem::take(&mut self.submissions);
+        self.abstained.clear();
         self.completed.insert(
             epoch,
             CompletedEpoch {
@@ -843,4 +1010,74 @@ fn genealogy_diagnostics(weights: &[f64], parents: &[usize]) -> GenealogyDiagnos
         max_family_size,
         offspring_variance,
     }
+}
+
+/// Destination replica with packing-family identity and energy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PackingOccupant {
+    /// Replica identity.
+    pub replica: u32,
+    /// Packing-family index, or none before DECAF assigns one.
+    pub family: Option<usize>,
+    /// Occupant energy; lower is deeper.
+    pub energy: f64,
+}
+
+/// Assign parents from the shared Keep/Reseed occupancy rule.
+///
+/// [`crate::catalog::keep_ids`] decides who may stay on a packing.
+/// The family champion is its own parent. Kept extras adopt the
+/// champion (better isomer). Everyone else is an extra beyond the
+/// cap: they stay self-parented so the client reseeds instead of
+/// cloning the well. A destination never receives a parent from a
+/// different packing.
+pub fn assign_parents_by_packing(occupants: &[PackingOccupant], max_offspring: usize) -> Vec<u32> {
+    let _ = max_offspring;
+    if occupants.is_empty() {
+        return Vec::new();
+    }
+    let walks: Vec<crate::catalog::WalkRecord> = occupants
+        .iter()
+        .map(|occupant| crate::catalog::WalkRecord {
+            id: occupant.replica,
+            resource: crate::catalog::DEFAULT_MAX_RESOURCE,
+            energy: occupant.energy,
+            family: occupant.family,
+        })
+        .collect();
+    let keep = crate::catalog::keep_ids(&walks, crate::catalog::DEFAULT_MAX_RESOURCE);
+    let mut champion = BTreeMap::<usize, u32>::new();
+    for occupant in occupants {
+        let Some(family) = occupant.family else {
+            continue;
+        };
+        match champion.get(&family) {
+            None => {
+                champion.insert(family, occupant.replica);
+            }
+            Some(&current) => {
+                let current_energy = occupants
+                    .iter()
+                    .find(|other| other.replica == current)
+                    .map(|other| other.energy)
+                    .unwrap_or(f64::INFINITY);
+                if occupant.energy < current_energy - 1e-12 {
+                    champion.insert(family, occupant.replica);
+                }
+            }
+        }
+    }
+    occupants
+        .iter()
+        .map(|occupant| {
+            if !keep.contains(&occupant.replica) {
+                return occupant.replica;
+            }
+            occupant
+                .family
+                .and_then(|family| champion.get(&family).copied())
+                .filter(|donor| keep.contains(donor))
+                .unwrap_or(occupant.replica)
+        })
+        .collect()
 }

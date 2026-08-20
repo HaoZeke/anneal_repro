@@ -5,8 +5,8 @@ use std::net::TcpListener;
 use std::thread;
 
 use anneal_core::catalog::{
-    BasinCensus, DescriptorSignature, EngineSignature, FreshEvaluation, SystemSignature,
-    ValidatorConfig,
+    BasinCensus, DescriptorSignature, EngineSignature, FreshEvaluation, MixingEvidence,
+    SystemSignature, ValidatorConfig,
 };
 use anneal_core::catalog_policy::{
     ActiveCatalogRelation, AggregateProgress, CatalogPolicyInput, CensusEvidence, PolicyAction,
@@ -17,17 +17,19 @@ use anneal_core::catalog_rpc::client::{CatalogClient, CatalogClientError, Client
 use anneal_core::catalog_rpc::server::{CatalogServer, ServerConfig};
 use anneal_core::catalog_rpc::{
     CatalogCandidate, CatalogIdentity, CatalogMutationKind, ProtocolRejection,
+    TransitionDestination,
 };
 use anneal_core::cooperative_search::ledger::ChargeKind;
 use anneal_core::cooperative_search::{
-    CatalogHoleOutcome, CatalogOfferOutcome, CatalogSampleOutcome, CooperativeRun,
-    PolicyEvidenceOutcome, PolicyRole, PopulationSynchronizationOutcome, ProposalFamily,
-    RunManifest, SliceAdoption, SliceQuench, SliceTrace, SliceValidation, SynchronizationOutcome,
-    TraceKind,
+    CatalogBoundaryOutcome, CatalogHoleOutcome, CatalogOfferOutcome, CatalogSampleOutcome,
+    CooperativeRun, PolicyEvidenceOutcome, PolicyRole, PopulationSynchronizationOutcome,
+    ProposalFamily, RunManifest, SliceAdoption, SliceQuench, SliceTrace, SliceValidation,
+    SynchronizationOutcome, TraceKind, TransitionRecordOutcome,
 };
 use anneal_core::descriptor_space::{
     DescriptorBlockKind, DescriptorBlockSpec, DescriptorSchema, DescriptorSpace,
 };
+use anneal_core::transition_graph::AttractionRegionConfig;
 use ndarray::ArrayView1;
 
 fn descriptor_space() -> DescriptorSpace {
@@ -105,6 +107,10 @@ fn server() -> CatalogServer {
 }
 
 fn server_with_capacity(capacity: usize) -> CatalogServer {
+    server_with_region_evidence(capacity, 8)
+}
+
+fn server_with_region_evidence(capacity: usize, minimum_probes: u64) -> CatalogServer {
     let signature = signature();
     let digest = signature.digest();
     let config = ServerConfig::new("jcc-2026", "scientific-ensemble", digest, [0, 1, 2, 3])
@@ -131,6 +137,14 @@ fn server_with_capacity(capacity: usize) -> CatalogServer {
                 })
             },
         )
+        .unwrap()
+        .with_attraction_region_config(AttractionRegionConfig {
+            probe_action: "probe".into(),
+            concentration: 0.5,
+            diffusion_steps: 2,
+            maximum_distance: 0.35,
+            minimum_probes,
+        })
         .unwrap();
     CatalogServer::start("127.0.0.1:0", config).unwrap()
 }
@@ -159,6 +173,134 @@ fn coordinator_validates_before_census_and_catalog_mutation() {
     assert_eq!(unchanged.version, 1);
     assert_eq!(unchanged.census_visits, 1);
     assert_eq!(unchanged.active_entries, 1);
+}
+
+#[test]
+fn visit_merges_the_posted_leftover_soap_without_a_recompute() {
+    let server = server();
+    let digest = signature().digest();
+    let mut client =
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap();
+
+    let mut posted = candidate(0, 1, 1.2);
+    for value in &mut posted.descriptor {
+        *value += 0.05;
+    }
+    let accepted = client.record_visit(1, posted).unwrap();
+    assert_eq!(accepted.version, 1);
+    assert_eq!(client.snapshot(2).unwrap().census_visits, 1);
+}
+
+#[test]
+fn registered_policy_query_assigns_the_live_chain_to_a_census_basin() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0, 1, 2, 3], 400).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+
+    let live = candidate(0, 1, 1.2);
+    assert!(matches!(
+        run.registered_policy_input(0, live, 0, false).unwrap(),
+        PolicyEvidenceOutcome::Remote(_)
+    ));
+    let policy = run
+        .events()
+        .iter()
+        .rev()
+        .find_map(|event| event.policy)
+        .expect("registered policy query did not emit policy evidence");
+    assert!(policy.local_basin.is_some());
+    assert_eq!(policy.total_visits, 1);
+    assert_eq!(policy.local_basin_visits, 1);
+    assert_eq!(policy.local_basin_distance, 0.0);
+}
+
+#[test]
+fn try_policy_input_does_not_block_the_hop() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 400).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+    let admitted = candidate(0, 1, 1.2);
+    let started = std::time::Instant::now();
+    let first = run
+        .try_policy_input(0, admitted.descriptor.clone(), admitted.energy, 0, false)
+        .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(50),
+        "try_policy_input waited {:?}",
+        started.elapsed()
+    );
+    assert!(matches!(
+        first,
+        PolicyEvidenceOutcome::LocalFallback | PolicyEvidenceOutcome::Remote(_)
+    ));
+    let mut remote = matches!(first, PolicyEvidenceOutcome::Remote(_));
+    for _ in 0..200 {
+        if remote {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let next = run
+            .try_policy_input(0, admitted.descriptor.clone(), admitted.energy, 0, false)
+            .unwrap();
+        remote = matches!(next, PolicyEvidenceOutcome::Remote(_));
+    }
+    assert!(remote, "mailbox never delivered a policy");
+}
+
+#[test]
+fn try_descriptor_hole_does_not_block_the_hop() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 400).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+    let admitted = candidate(0, 1, 1.2);
+    assert_eq!(
+        run.offer_candidate(0, admitted.clone()).unwrap(),
+        CatalogOfferOutcome::Admitted
+    );
+    let started = std::time::Instant::now();
+    let first = run
+        .try_descriptor_hole(0, admitted.descriptor.clone(), 32, 7)
+        .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(50),
+        "try_descriptor_hole waited {:?}",
+        started.elapsed()
+    );
+    assert!(matches!(
+        first,
+        CatalogHoleOutcome::LocalFallback | CatalogHoleOutcome::Proposal(_)
+    ));
+    let mut got = matches!(first, CatalogHoleOutcome::Proposal(_));
+    for _ in 0..200 {
+        if got {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let next = run
+            .try_descriptor_hole(0, admitted.descriptor.clone(), 32, 7)
+            .unwrap();
+        got = matches!(next, CatalogHoleOutcome::Proposal(_));
+    }
+    assert!(got, "mailbox never delivered a catalog hole");
 }
 
 #[test]
@@ -266,6 +408,283 @@ fn policy_state_exposes_hard_lj_diagnostic_boundaries() {
 }
 
 #[test]
+fn only_explicit_probe_transitions_update_transition_uncertainty() {
+    let server = server();
+    let digest = signature().digest();
+    let mut client =
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap();
+    let current = candidate(0, 1, 1.2);
+    let descriptor = current.descriptor.clone();
+
+    client.record_visit(1, current.clone()).unwrap();
+    let initialized = client
+        .policy_state(2, descriptor.clone(), current.energy)
+        .unwrap();
+    client.offer_candidate(3, candidate(0, 2, 2.0)).unwrap();
+    let after_offer = client
+        .policy_state(4, descriptor.clone(), current.energy)
+        .unwrap();
+    assert_eq!(
+        after_offer.transition_uncertainty,
+        initialized.transition_uncertainty
+    );
+
+    client
+        .record_transition(
+            5,
+            "probe",
+            TransitionDestination::Resolved(candidate(0, 3, 1.2)),
+            false,
+        )
+        .unwrap();
+    let after_probe = client
+        .policy_state(6, descriptor.clone(), current.energy)
+        .unwrap();
+    assert!(after_probe.transition_uncertainty < after_offer.transition_uncertainty);
+
+    client
+        .record_transition(7, "probe", TransitionDestination::Unresolved, false)
+        .unwrap();
+    let after_unresolved = client.policy_state(8, descriptor, current.energy).unwrap();
+    assert!(after_unresolved.transition_uncertainty < after_probe.transition_uncertainty);
+    assert_eq!(after_unresolved.local_basin, initialized.local_basin);
+}
+
+#[test]
+fn policy_relation_uses_fixed_probe_attraction_regions() {
+    let server = server();
+    let digest = signature().digest();
+    let mut first =
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap();
+    let mut second =
+        CatalogClient::connect(server.addr(), identity(1, digest), ClientConfig::default())
+            .unwrap();
+    let first_state = candidate(0, 1, 1.2);
+    let second_state = candidate(1, 1, 2.0);
+
+    first.record_visit(1, first_state.clone()).unwrap();
+    second.record_visit(1, second_state.clone()).unwrap();
+    for sequence in 2..10 {
+        first
+            .record_transition(
+                sequence,
+                "probe",
+                TransitionDestination::Resolved(candidate(0, sequence, 2.0)),
+                false,
+            )
+            .unwrap();
+        second
+            .record_transition(
+                sequence,
+                "probe",
+                TransitionDestination::Resolved(candidate(1, sequence, 2.0)),
+                false,
+            )
+            .unwrap();
+    }
+
+    let relation = first
+        .policy_state(10, first_state.descriptor, first_state.energy)
+        .unwrap()
+        .relation;
+    assert_eq!(
+        relation,
+        CatalogRelation::SameBasin,
+        "replicas with the same fixed-probe return dynamics must share an attraction region"
+    );
+}
+
+#[test]
+fn attraction_region_evidence_threshold_is_explicit() {
+    let server = server_with_region_evidence(2, 1);
+    let digest = signature().digest();
+    let mut first =
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap();
+    let mut second =
+        CatalogClient::connect(server.addr(), identity(1, digest), ClientConfig::default())
+            .unwrap();
+    let first_state = candidate(0, 1, 1.2);
+    let second_state = candidate(1, 1, 2.0);
+    first.record_visit(1, first_state.clone()).unwrap();
+    second.record_visit(1, second_state.clone()).unwrap();
+    first
+        .record_transition(
+            2,
+            "probe",
+            TransitionDestination::Resolved(candidate(0, 2, 2.0)),
+            false,
+        )
+        .unwrap();
+    second
+        .record_transition(
+            2,
+            "probe",
+            TransitionDestination::Resolved(candidate(1, 2, 2.0)),
+            false,
+        )
+        .unwrap();
+
+    assert_eq!(
+        first
+            .policy_state(3, first_state.descriptor, first_state.energy)
+            .unwrap()
+            .relation,
+        CatalogRelation::SameBasin
+    );
+}
+
+#[test]
+fn observed_adopted_crossing_is_available_to_another_replica() {
+    let server = server();
+    let digest = signature().digest();
+    let mut producer =
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap();
+    let mut consumer =
+        CatalogClient::connect(server.addr(), identity(1, digest), ClientConfig::default())
+            .unwrap();
+    let source = candidate(0, 1, 1.2);
+    let source_descriptor = source.descriptor.clone();
+    let destination = candidate(0, 2, 4.0);
+
+    producer.record_visit(1, source.clone()).unwrap();
+    producer
+        .record_transition(
+            2,
+            "surface_relocate",
+            TransitionDestination::Resolved(destination.clone()),
+            true,
+        )
+        .unwrap();
+    let crossing = consumer
+        .boundary_crossing(1, source_descriptor, 71)
+        .unwrap()
+        .expect("an adopted inter-basin edge must be shareable");
+
+    assert_eq!(crossing.action, "surface_relocate");
+    assert_eq!(crossing.from, source.coordinates);
+    assert_eq!(crossing.to, destination.coordinates);
+    assert_ne!(crossing.source_basin, crossing.destination_basin);
+}
+
+#[test]
+fn cooperative_run_exposes_an_observed_boundary_crossing() {
+    let server = server();
+    let digest = signature().digest();
+    let mut producer =
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap();
+    let source = candidate(0, 1, 1.2);
+    let source_descriptor = source.descriptor.clone();
+    producer.record_visit(1, source).unwrap();
+    producer
+        .record_transition(
+            2,
+            "surface_relocate",
+            TransitionDestination::Resolved(candidate(0, 2, 4.0)),
+            true,
+        )
+        .unwrap();
+    let mut run = CooperativeRun::new([1], 100).unwrap();
+    run.attach_client(
+        1,
+        CatalogClient::connect(server.addr(), identity(1, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+
+    let CatalogBoundaryOutcome::Crossing(crossing) =
+        run.boundary_crossing(1, source_descriptor, 71).unwrap()
+    else {
+        panic!("cooperative run must expose the shared crossing")
+    };
+
+    assert_eq!(crossing.action, "surface_relocate");
+    assert_ne!(crossing.source_basin, crossing.destination_basin);
+}
+
+#[test]
+fn cooperative_run_traces_explicit_transition_records() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 100).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        run.record_current(0, candidate(0, 1, 1.2)).unwrap(),
+        TransitionRecordOutcome::Recorded
+    );
+    assert_eq!(
+        run.record_transition(
+            0,
+            "probe",
+            TransitionDestination::Resolved(candidate(0, 2, 1.2)),
+            false,
+        )
+        .unwrap(),
+        TransitionRecordOutcome::Recorded
+    );
+
+    let event = run.events().last().unwrap();
+    assert_eq!(event.kind, TraceKind::Transition);
+    let transition = event.transition.as_ref().unwrap();
+    assert_eq!(transition.action, "probe");
+    assert!(transition.resolved);
+    assert!(!transition.adopted);
+    let trace = run.json_lines(&RunManifest {
+        campaign: "jcc-2026".into(),
+        ensemble: "scientific-ensemble".into(),
+        sharing: true,
+    });
+    assert!(trace.contains("\"transition_action\":\"probe\""));
+    assert!(trace.contains("\"transition_resolved\":true"));
+    assert!(trace.contains("\"transition_adopted\":false"));
+}
+
+#[test]
+fn cooperative_run_traces_local_execution_without_a_coordinator() {
+    let mut run = CooperativeRun::new([0], 100).unwrap();
+
+    run.record_executed_transition(
+        0,
+        17,
+        "boundary_transport",
+        -170.713_101,
+        -172.877_736,
+        true,
+    )
+    .unwrap();
+
+    let event = run.events().last().unwrap();
+    assert_eq!(event.kind, TraceKind::TransitionExecution);
+    let transition = event.transition.as_ref().unwrap();
+    assert_eq!(transition.action, "boundary_transport");
+    assert_eq!(transition.hop, Some(17));
+    assert_eq!(transition.from_energy, Some(-170.713_101));
+    assert_eq!(transition.to_energy, Some(-172.877_736));
+    assert!(transition.resolved);
+    assert!(transition.adopted);
+
+    let trace = run.json_lines(&RunManifest {
+        campaign: "jcc-2026".into(),
+        ensemble: "scientific-ensemble".into(),
+        sharing: true,
+    });
+    assert!(trace.contains("\"kind\":\"transition_execution\""));
+    assert!(trace.contains("\"transition_hop\":17"));
+    assert!(trace.contains("\"transition_from_energy\":-170.713101"));
+    assert!(trace.contains("\"transition_to_energy\":-172.877736"));
+}
+
+#[test]
 fn cooperative_trace_records_policy_diagnostic_evidence() {
     let server = server();
     let digest = signature().digest();
@@ -332,10 +751,10 @@ fn every_slice_has_one_complete_transition_diagnostic() {
             current_basin: Some(3),
             active_relation: Some(CatalogRelation::SameBasin),
             policy_role: PolicyRole::Explore,
-            policy_reason: "farthest_hole",
-            proposal_family: ProposalFamily::DescriptorHole,
-            sampled_basin: None,
-            descriptor_step_norm: Some(0.25),
+            policy_reason: "observed_boundary_crossing",
+            proposal_family: ProposalFamily::BoundaryTransport,
+            sampled_basin: Some(7),
+            descriptor_step_norm: None,
             cartesian_step_norm: Some(0.5),
             validation: SliceValidation::Accepted,
             quench: SliceQuench::Converged,
@@ -355,7 +774,7 @@ fn every_slice_has_one_complete_transition_diagnostic() {
     assert_eq!(slice.slice, 1);
     assert_eq!(slice.current_basin, Some(3));
     assert_eq!(slice.policy_role, PolicyRole::Explore);
-    assert_eq!(slice.proposal_family, ProposalFamily::DescriptorHole);
+    assert_eq!(slice.proposal_family, ProposalFamily::BoundaryTransport);
     assert_eq!(slice.validation, SliceValidation::Accepted);
     assert_eq!(slice.quench, SliceQuench::Converged);
     assert_eq!(slice.adoption, SliceAdoption::Adopted);
@@ -370,7 +789,7 @@ fn every_slice_has_one_complete_transition_diagnostic() {
     assert!(trace.contains("\"slice\":1"));
     assert!(trace.contains("\"slice_current_basin\":3"));
     assert!(trace.contains("\"slice_policy_role\":\"explore\""));
-    assert!(trace.contains("\"slice_proposal_family\":\"descriptor_hole\""));
+    assert!(trace.contains("\"slice_proposal_family\":\"boundary_transport\""));
     assert!(trace.contains("\"slice_validation\":\"accepted\""));
     assert!(trace.contains("\"slice_quench\":\"converged\""));
     assert!(trace.contains("\"slice_adoption\":\"adopted\""));
@@ -431,6 +850,47 @@ fn coordinator_closes_population_epoch_only_after_all_replicas_submit() {
 }
 
 #[test]
+fn population_barrier_covers_distinct_regions_before_duplicate_families() {
+    let server = server();
+    let digest = signature().digest();
+    let mut clients = (0..4)
+        .map(|replica| {
+            CatalogClient::connect(
+                server.addr(),
+                identity(replica, digest),
+                ClientConfig::default(),
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let separations = [4.0, 4.0, 1.0, 1.2];
+
+    for (replica, client) in clients.iter_mut().enumerate() {
+        let _ = client
+            .offer_candidate(1, candidate(replica as u32, 1, separations[replica]))
+            .unwrap();
+    }
+    let mut completed = None;
+    for (replica, client) in clients.iter_mut().enumerate() {
+        let state = client
+            .submit_population(2, 0, candidate(replica as u32, 2, separations[replica]))
+            .unwrap();
+        if let Some(plan) = state.plan {
+            completed = Some(plan);
+        }
+    }
+    let plan = completed.expect("complete barrier must return a plan");
+    let represented = plan
+        .parent_candidates
+        .iter()
+        .map(|candidate| candidate.census_basin.unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+
+    assert_eq!(represented.len(), 3);
+    assert!(plan.max_family_size <= 2);
+}
+
+#[test]
 fn cooperative_run_exposes_population_barrier_and_assigned_parent() {
     let server = server();
     let digest = signature().digest();
@@ -487,6 +947,17 @@ fn cooperative_run_exposes_population_barrier_and_assigned_parent() {
     assert_eq!(parent.producer_replica, 0);
     assert_eq!(plan.unique_parents, 4);
     assert_eq!(plan.max_family_size, 1);
+
+    let ahead = run.join_population(0, 5).unwrap();
+    assert!(
+        matches!(
+            ahead,
+            PopulationSynchronizationOutcome::Pending { .. }
+                | PopulationSynchronizationOutcome::Unaddressed
+                | PopulationSynchronizationOutcome::Rejected
+        ),
+        "a join on a non-open epoch must not kill the walk: {ahead:?}"
+    );
     assert!(
         run.events()
             .iter()
@@ -539,6 +1010,9 @@ fn cooperative_run_builds_policy_input_from_exact_remote_evidence() {
         .unwrap();
         run.record_work(replica, ChargeKind::AcceptedQuench, 60)
             .unwrap();
+        // The aggregate this run reads below is the coordinator's, and
+        // record_work only posts toward it.
+        run.flush(replica).unwrap();
     }
     let admitted = candidate(0, 1, 1.2);
     assert_eq!(
@@ -626,6 +1100,10 @@ fn distributed_trace_uses_the_coordinator_aggregate_counter() {
     second
         .record_work(1, ChargeKind::AcceptedQuench, 40)
         .unwrap();
+    // record_work posts and returns, so the aggregate the coordinator
+    // reports next is only guaranteed to include replica 1 once its
+    // mailbox has drained.
+    second.flush(1).unwrap();
     first.synchronize(0).unwrap();
 
     assert_eq!(first.ledger().ensemble_total(), 60);
@@ -650,6 +1128,7 @@ fn four_replica_trace_covers_policy_ingress_refresh_and_fallback() {
         .unwrap();
         run.record_work(replica, ChargeKind::AcceptedQuench, 5)
             .unwrap();
+        run.flush(replica).unwrap();
     }
 
     assert_eq!(
@@ -682,8 +1161,18 @@ fn four_replica_trace_covers_policy_ingress_refresh_and_fallback() {
         progress,
         local_stall_slices: 0,
         local_deepened: false,
+        mixing: MixingEvidence::default(),
+        leftover_lambda: 0.0,
+        interface_rank: u32::MAX,
+        interface_threshold: 0.0,
+        occupied_family_count: 0,
+        packing_saturated: false,
+        leftover_dwell: false,
+        ei_exhausted: false,
+        min_families: 1,
+        on_published_prize: false,
     };
-    assert!(matches!(
+    assert_eq!(
         run.decide(
             0,
             input(ActiveCatalogRelation::Unrelated {
@@ -692,8 +1181,8 @@ fn four_replica_trace_covers_policy_ingress_refresh_and_fallback() {
         )
         .unwrap()
         .action,
-        PolicyAction::Exploit { .. }
-    ));
+        PolicyAction::Exploit { win_only: false }
+    );
     assert_eq!(
         run.decide(
             1,

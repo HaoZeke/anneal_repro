@@ -1,4 +1,19 @@
 #![warn(missing_docs)]
+// Fixed-axis tensor contractions are written with index notation so each loop
+// follows the corresponding equation and preserves its bounds visibly.
+#![allow(clippy::needless_range_loop)]
+// Numerical kernels keep physical inputs explicit; packing them into transport
+// structs would obscure the equations without reducing the required state.
+#![allow(clippy::too_many_arguments)]
+// Callback and evidence tuples encode coupled numerical contracts at their use
+// sites, where aliases would hide rather than clarify their components.
+#![allow(clippy::type_complexity)]
+// Protocol enums keep payloads inline to avoid allocation in the cooperative
+// search path; variant size is part of that performance choice.
+#![allow(clippy::large_enum_variant)]
+// Negated floating-point bounds intentionally classify NaN as invalid. Rewriting
+// them as ordered comparisons silently admits NaN.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
 //! anneal-core: simulated-annealing components on the eindir typed primitives.
 //!
 //! This crate ships the typed component algebra (Cool / Neigh / Move / Accept
@@ -12,13 +27,23 @@ pub mod bank_rpc;
 #[cfg(feature = "bank-rpc")]
 #[allow(missing_docs, dead_code, clippy::all, non_camel_case_types)]
 #[rustfmt::skip]
+#[allow(non_snake_case)]
 pub mod Bank_capnp {
     include!("bank_rpc/Bank_capnp.rs");
+}
+/// Generated Cap'n Proto schema for [`raft`] consensus traffic.
+#[cfg(feature = "bank-rpc")]
+#[allow(missing_docs, dead_code, clippy::all, non_camel_case_types)]
+#[rustfmt::skip]
+#[allow(non_snake_case)]
+pub mod Raft_capnp {
+    include!("Raft_capnp.rs");
 }
 /// Generated Cap'n Proto schema for [`catalog_rpc`].
 #[cfg(feature = "bank-rpc")]
 #[allow(missing_docs, dead_code, clippy::all, non_camel_case_types)]
 #[rustfmt::skip]
+#[allow(non_snake_case)]
 pub mod Catalog_capnp {
     include!("catalog_rpc/Catalog_capnp.rs");
 }
@@ -33,6 +58,8 @@ pub mod adapter;
 /// Proposal allocation and the budget-window temperature law.
 pub mod allocate;
 pub mod bias;
+/// Transport proposals from observed attraction-region crossings.
+pub mod boundary_transport;
 /// Spectral statistics of the curvature, without forming a Hessian.
 pub mod calibrate;
 /// Event catalogue keyed by local topology.
@@ -49,6 +76,9 @@ pub mod contextual;
 pub mod cool;
 pub mod cooperative_search;
 pub mod curvature;
+/// Transport for consensus traffic between server brains.
+#[cfg(feature = "bank-rpc")]
+pub mod decree_bus;
 pub mod delayed;
 /// Versioned multiscale invariant coordinates for basin catalogs.
 pub mod descriptor_space;
@@ -85,6 +115,8 @@ pub mod laws;
 /// Local two-shell topology keys (k-ART).
 #[cfg(feature = "graphkey")]
 pub mod localkey;
+/// Short MD segments through external engines (LAMMPS, GROMACS).
+pub mod md_engine;
 /// Annealing-method extensions built on the typed algebra:
 /// MCMC-style multi-chain SA with Gelman-Rubin termination, Bayesian
 /// pilot adaptation, parallel tempering, etc.
@@ -103,9 +135,17 @@ pub mod noise_accept;
 pub mod path;
 pub mod potentials;
 pub mod quench;
+/// Leader consensus over exploration decrees between server brains.
+pub mod raft;
+/// Joint population assignment across fixed-probe attraction regions.
+pub mod region_assignment;
+/// Temperature spread across a cooperative ensemble and its exchange.
+pub mod replica_exchange;
 /// GMRF residual intensity on the class graph.
 pub mod residual_field;
 pub mod runner;
+/// Run-time distributions: what a search's time to target supports.
+pub mod runtime_distribution;
 /// Stan-style single-step sampler trait: `trait Sampler<T>`.
 pub mod sampler;
 pub mod screen;
@@ -117,6 +157,8 @@ pub mod structure;
 pub mod swarm;
 pub mod symmetrise;
 pub mod terminate;
+/// Action-conditioned structural transition evidence.
+pub mod transition_graph;
 pub mod twin;
 /// Shared algebra-facing type definitions.
 pub mod types;
@@ -143,7 +185,7 @@ pub use error::Error;
 pub use exchange::{Exchange, MetropolisExchange, TsallisExchange};
 pub use free_energy::BarEstimator;
 pub use grad::{AnalyticGradient, DifferentiableObjective, FiniteDiffGradient, Gradient};
-pub use history::{EpochLine, History, State};
+pub use history::{trajectory_stationarity_flags, EpochLine, History, State};
 pub use hmc::{
     HmcIntegrator, HmcSaSampler, LeapfrogIntegrator, LeapfrogResult, NutsSaSampler, NutsTransition,
     OMELYAN_LAMBDA, OmelyanIntegrator,

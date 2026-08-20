@@ -9,7 +9,8 @@ use super::*;
 /// the lever: at 75 points the merge radius on a distance spectrum is sharply
 /// sensitive, 13 seeds in 24 at 0.7 against 0 in 8 at 0.95, and a descriptor
 /// that separates distinct structures more cleanly is what would widen that.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Keying {
     /// Sorted pairwise distances.
     #[default]
@@ -42,8 +43,20 @@ pub enum Keying {
     SoapPacking,
 }
 
+/// Constraint applied to SOAP proposals on grouped systems.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoapProposalMode {
+    /// Apply the ambient Cartesian pullback. Internal geometry may change.
+    Flexible,
+    /// Retract each declared group onto its nearest rigid motion.
+    Rigid,
+    /// Do not include a SOAP proposal in the move library.
+    Off,
+}
+
 /// Driver settings.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Config {
     /// Points in a state; the state length must be `3 * n_points`.
     pub n_points: usize,
@@ -141,6 +154,15 @@ pub struct Config {
     /// improving costs a few per cent and supplies the one thing a biased
     /// random walk has no mechanism for: leaving a funnel on purpose.
     pub escape_on_stall: bool,
+    /// Leave a stalled basin back through the door the chain came in.
+    ///
+    /// The screen state of the accepted trial that entered the current basin
+    /// is an evaluated waypoint of the descent, partway down from the ridge.
+    /// Restarting from it with an outward push costs only the requench,
+    /// against 637 evaluations for a Lanczos climb, and starts from a point
+    /// the landscape has already priced. The climb remains the fallback when
+    /// no entry is on record.
+    pub trail_on_stall: bool,
     /// Smallest number of hops without improvement before a climb is
     /// triggered.
     ///
@@ -438,9 +460,9 @@ pub struct Config {
     /// SOAP hop uses the 555→421 / fcc-prototype oracle. Off (recommended)
     /// is the observed-cloud residual `2p − μ`.
     pub soap_class_residual: bool,
-    /// Offer the SOAP pullback arm. Recommended leaves this on. Off is the
-    /// control that asks whether the arm does any work.
-    pub soap_hop: bool,
+    /// Molecular constraint mode for the SOAP proposal. Recommended uses the
+    /// flexible Cartesian pullback; `Off` removes the arm for the control.
+    pub soap_mode: SoapProposalMode,
     /// Extra relaxation steps on a returning trial when `return_screen` is on.
     ///
     /// Zero (the recommended default) skips the full quench entirely, which is
@@ -536,6 +558,16 @@ pub struct Config {
     /// comes back near 1e-6, and tight enough to bar a partial quench, which
     /// comes back near 1e-1 or worse.
     pub record_gradient: f64,
+    /// Extra relaxation steps spent polishing a new best to share tolerance.
+    ///
+    /// Screened hopping's economy is that almost no hop is fully relaxed, so
+    /// almost no state meets the tolerance a shared census identifies basins
+    /// at, and a cooperative run has nothing valid to offer. Polishing only
+    /// the states that improve the record bounds the cost to the number of
+    /// improvements, a few hundred evaluations each over tens of events,
+    /// about one percent of a campaign budget, all charged to the ledger.
+    /// Zero disables the polish and leaves the solo behaviour untouched.
+    pub polish_records: usize,
     /// Predictive spread, in units of the temperature, above which the first
     /// stage abstains rather than deciding.
     ///
@@ -580,6 +612,29 @@ pub struct Config {
 }
 
 impl Config {
+    /// Canonical, versioned JSON for the fully resolved configuration.
+    pub fn resolved_json(&self) -> Result<String, serde_json::Error> {
+        #[derive(serde::Serialize)]
+        struct ResolvedConfig<'a> {
+            schema: &'static str,
+            #[serde(flatten)]
+            config: &'a Config,
+        }
+
+        serde_json::to_string(&ResolvedConfig {
+            schema: "anneal-cluster-config-v1",
+            config: self,
+        })
+    }
+
+    /// SHA-256 of [`Config::resolved_json`] as lowercase hexadecimal.
+    pub fn resolved_sha256(&self) -> Result<String, serde_json::Error> {
+        use sha2::{Digest, Sha256};
+
+        let digest = Sha256::digest(self.resolved_json()?.as_bytes());
+        Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
     /// Settings for `n_points` at the campaign's measured defaults.
     /// The measured configuration: the stack every layer of which beat or
     /// matched its paired control across four cluster morphologies.
@@ -603,23 +658,30 @@ impl Config {
     /// Thompson allocates SOAP with surface, single, burst and sym. The
     /// return screen and stall symmetrisation are on; Ih-dominated stalls
     /// withhold symmetrise rather than invent a missing packing.
+    ///
+    /// Basin identity stays the measured pair-spectrum merge at 0.7.
+    /// [`Config::packing_superbasin`] is the unmeasured SOAP-packing
+    /// keying and adaptive-height stack.
     pub fn recommended(n_points: usize) -> Self {
         let mut cfg = Self::for_cluster(n_points);
         cfg.move_library = MoveLibrary::LeanBurst;
         cfg.allocate_moves = true;
         cfg.depth_reward = true;
         cfg.tabu_on_stall = true;
-        // Soft-mode climb on an adaptive stall, not a random redraw.
-        // Schönborn, Goedecker, Roy, Oganov, J. Chem. Phys. 130, 144108
-        // (2009): do not keep leaving a minimum along the same mode;
-        // the climb takes a random sign. Doye, Miller, Wales, J. Chem.
-        // Phys. 111, 8417 (1999): LJ75 is a double funnel whose ico
-        // side is the wider one, so a random restart is an ico draw.
-        cfg.escape_on_stall = true;
         cfg.return_screen = true;
         cfg.symmetrise_on_stall = true;
         cfg.soap_class_residual = false;
-        cfg.soap_hop = true;
+        cfg.soap_mode = SoapProposalMode::Flexible;
+        cfg
+    }
+
+    /// Unmeasured SOAP-packing superbasin on top of [`Config::recommended`].
+    ///
+    /// Unit high-`l` mean SOAP merge 0.10 plus adaptive height with
+    /// twenty revisits. Hit rates are not the recommended LJ38/LJ75
+    /// campaign numbers.
+    pub fn packing_superbasin(n_points: usize) -> Self {
+        let mut cfg = Self::recommended(n_points);
         // One deposit of 0.25 exceeds the measured LJ75 intra-funnel
         // gap (~0.09-0.18). That empties a basin on the first revisit
         // and the next start is another ico draw. Adaptive height with
@@ -661,6 +723,7 @@ impl Config {
         cfg
     }
 
+    /// Creates the reduced-unit Lennard-Jones cluster configuration.
     pub fn for_cluster(n_points: usize) -> Self {
         Self::with_scales(
             n_points,
@@ -751,12 +814,13 @@ impl Config {
             escape_overshoot: 1.5,
             escape_max_climb: 24,
             escape_on_stall: false,
+            trail_on_stall: false,
             escape_stall_patience: 5_000,
             escape_stall_factor: 2.0,
             ladder_top: 4.0,
             return_screen: false,
             soap_class_residual: false,
-            soap_hop: true,
+            soap_mode: SoapProposalMode::Flexible,
             return_polish: 0,
             return_polish_after: 0,
             path_on_stall: false,
@@ -769,6 +833,7 @@ impl Config {
             screen_steps: 25,
             adaptive_screen: false,
             record_gradient: LennardJonesPreset::RECORD_GRADIENT * energy_scale / length_scale,
+            polish_records: 0,
             surrogate_tolerance: 0.5,
             delayed_acceptance: false,
             construct_width: 4,
@@ -822,7 +887,7 @@ impl Config {
         cfg.depth_reward = true;
         cfg.tabu_on_stall = true;
         cfg.soap_class_residual = false;
-        cfg.soap_hop = true;
+        cfg.soap_mode = SoapProposalMode::Flexible;
         cfg.adaptive_height = true;
         cfg.height_revisits = 20.0;
         #[cfg(feature = "featomic")]

@@ -7,16 +7,29 @@ use capnp::serialize;
 
 use crate::Catalog_capnp::{
     CatalogMutationKind as WireCatalogMutationKind, CatalogRelation as WireCatalogRelation,
-    QuenchStatus as WireQuenchStatus, RejectionKind, accepted_reply, candidate_record,
-    catalog_mutation_reply, catalog_reply, catalog_request, policy_state_reply,
-    population_epoch_reply,
+    QuenchStatus as WireQuenchStatus, RejectionKind, accepted_reply, bridge_assignment,
+    candidate_record, catalog_mutation_reply, catalog_reply, catalog_request, policy_state_reply,
+    population_epoch_reply, transition_record,
 };
 
 pub mod client;
+pub mod mailbox;
 pub mod server;
 
 /// Wire protocol version accepted by this release.
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 11;
+/// `Sample` draw that returns the active-catalog incumbent.
+pub const INCUMBENT_SAMPLE_DRAW: u64 = u64::MAX;
+
+/// `Sample` draw that returns a representative of the packing family
+/// the fewest live replicas are standing on.
+///
+/// A replica leaving a crowded packing cannot reach another funnel by
+/// perturbing within its own: a move drawn inside a funnel and relaxed
+/// downhill lands back in it, which is what a funnel is. Crossing has
+/// to be a draw from somewhere else. This is that draw, with the
+/// catalog standing in for a fitted model of each funnel.
+pub const SPARSE_SAMPLE_DRAW: u64 = u64::MAX - 1;
 
 /// Complete identity carried by every catalog request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +73,15 @@ pub struct CatalogCandidate {
     pub seed: u64,
     /// Coordinator-assigned fixed-census basin for returned representatives.
     pub census_basin: Option<u64>,
+}
+
+/// Resolved or unresolved result of one action-labelled perturb--quench step.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TransitionDestination {
+    /// The step did not yield a valid classified minimum.
+    Unresolved,
+    /// The step reached a candidate requiring receiving-side validation.
+    Resolved(CatalogCandidate),
 }
 
 /// Exact serialized outcome of one active-catalog admission attempt.
@@ -149,12 +171,21 @@ pub enum CatalogOperation {
         /// Explicit deterministic random draw.
         draw: u64,
     },
+    /// Request an observed crossing usable from the query's attraction region.
+    BoundaryCrossing {
+        /// Current replica descriptor under the fixed catalogue schema.
+        current: Vec<f64>,
+        /// Explicit deterministic random draw.
+        draw: u64,
+    },
     /// Read exact census and active-catalog evidence for one descriptor.
     PolicyState {
         /// Descriptor to classify against the fixed census and active catalog.
         descriptor: Vec<f64>,
         /// Candidate energy used to compare an unrelated incumbent anchor.
         energy: f64,
+        /// Highest leftover-SOAP \(\lambda\) on this replica's Leave path.
+        leftover_lambda: f64,
     },
     /// Submit one replay-safe charged-work event.
     LedgerEvent {
@@ -176,6 +207,39 @@ pub enum CatalogOperation {
     PopulationPlan {
         /// Charged-work synchronization epoch.
         epoch: u64,
+    },
+    /// Decline to submit to one epoch, releasing the replicas waiting on it.
+    PopulationAbstain {
+        /// Charged-work synchronization epoch.
+        epoch: u64,
+    },
+    /// Join one epoch by reference to the best validated candidate on file.
+    PopulationJoin {
+        /// Charged-work synchronization epoch.
+        epoch: u64,
+    },
+    /// Read-only aggregate status, answerable by any observer that names
+    /// the right campaign and ensemble.
+    ObserverStatus,
+    /// Poll for a bridge segment assignment; the argument selects an
+    /// entry state from the assigned region's stored entries.
+    BridgeAssignment {
+        /// Caller-supplied draw for entry selection.
+        draw: u64,
+    },
+    /// Report one attempted exit from a bridge region.
+    BridgeCrossing {
+        /// Crossing record: bridge, regions, descriptor, state, energy.
+        crossing: BridgeCrossingRecord,
+    },
+    /// Record one action-conditioned transition from the replica's live basin.
+    RecordTransition {
+        /// Stable target-blind proposal-action identifier.
+        action: String,
+        /// Resolved validated endpoint or explicit unresolved outcome.
+        destination: TransitionDestination,
+        /// Whether the reached endpoint became the replica's live state.
+        adopted: bool,
     },
 }
 
@@ -245,6 +309,21 @@ pub struct DescriptorHoleProposal {
     pub nearest_catalog_distance: f64,
 }
 
+/// One validated adopted crossing shared across cooperative replicas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundaryCrossingRecord {
+    /// Target-blind move family that generated the crossing.
+    pub action: String,
+    /// Validated source minimum coordinates.
+    pub from: Vec<f64>,
+    /// Validated destination minimum coordinates.
+    pub to: Vec<f64>,
+    /// Fixed-census source basin.
+    pub source_basin: u64,
+    /// Fixed-census destination basin.
+    pub destination_basin: u64,
+}
+
 /// Relation between a replica candidate and the active catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogRelation {
@@ -285,6 +364,60 @@ pub struct PolicyState {
     pub novelty: f64,
     /// Posterior uncertainty of the latent Gaussian basin-transition field.
     pub transition_uncertainty: f64,
+    /// Explore-role chains have mixed onto one attractor.
+    pub explore_collapsed: bool,
+    /// Incumbent attractor won the occupancy contest against competitors.
+    pub certified_attractor: bool,
+    /// Successive halving discarded this walk at a rung.
+    pub pruned: bool,
+    /// Leftover-SOAP \(\lambda\) of the descriptor in this request.
+    ///
+    /// One frame, not the replica's path maximum: the coordinator holds
+    /// the maximum for the interface ladder, and a client that tagged
+    /// every frame with it would have a non-decreasing series in which
+    /// no frame is further from the occupied well than any other.
+    pub leftover_lambda: f64,
+    /// TIS interface rank. `u32::MAX` is the occupied-packing champion.
+    pub interface_rank: u32,
+    /// Threshold \(\lambda_i\) this extra must reach.
+    pub interface_threshold: f64,
+    /// Number of leftover-SOAP interfaces in the current ladder.
+    pub interface_count: u32,
+    /// Occupied DECAF families on the packing book.
+    pub occupied_family_count: u32,
+    /// DECAF-family Good--Turing: unseen packing mass is small.
+    pub packing_saturated: bool,
+    /// Consecutive leftover-SOAP occupancy_gt records under the ceiling.
+    pub leftover_dwell: bool,
+    /// FunnelModel Jones EI on seen packings is at most the model noise.
+    pub ei_exhausted: bool,
+    /// Measured Fiedler-and-DECAF family floor for this hop graph.
+    pub min_families: u32,
+}
+
+/// Which selection produced a barrier's parent map.
+///
+/// The two branches carry different weights, so a reader that cannot
+/// tell them apart cannot interpret the weights it is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopulationSelection {
+    /// Written before the branch was recorded.
+    Unspecified,
+    /// Systematic resampling of the Feynman-Kac weights.
+    SystematicResampling,
+    /// Attraction-region coverage before any source is duplicated.
+    RegionCovering,
+}
+
+impl PopulationSelection {
+    /// Stable token used in the replica event stream.
+    pub fn as_trace_str(self) -> &'static str {
+        match self {
+            Self::Unspecified => "unspecified",
+            Self::SystematicResampling => "systematic_resampling",
+            Self::RegionCovering => "region_covering",
+        }
+    }
 }
 
 /// Replica-addressed fixed-population plan returned by the coordinator.
@@ -308,6 +441,8 @@ pub struct PopulationPlan {
     pub offspring_variance: f64,
     /// Validated parent record paired with every destination.
     pub parent_candidates: Vec<CatalogCandidate>,
+    /// Branch that produced this parent map.
+    pub selection: PopulationSelection,
 }
 
 /// Barrier state for one synchronous population epoch.
@@ -324,6 +459,106 @@ pub struct PopulationEpochState {
 }
 
 /// Optional scientific payload returned by an accepted operation.
+/// One replica's progress inside a coordinator status report.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReplicaProgress {
+    /// Replica identifier.
+    pub replica: u32,
+    /// Force evaluations the replica has recorded.
+    pub charged_work: u64,
+    /// Lowest validated energy the coordinator holds for the replica.
+    pub best_energy: f64,
+}
+
+/// One attempted exit from a bridge region, as the confined replica
+/// reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeCrossingRecord {
+    /// Bridge identifier.
+    pub bridge: u64,
+    /// Region the replica was confined to.
+    pub from_region: u32,
+    /// Region the attempted exit entered.
+    pub to_region: u32,
+    /// Descriptor at the crossing point.
+    pub descriptor: Vec<f64>,
+    /// Full state at the crossing point.
+    pub state: Vec<f64>,
+    /// Energy at the crossing point.
+    pub energy: f64,
+}
+
+/// A bridge segment assignment: the string, the region to confine to,
+/// and an entry state when one is stored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeAssignmentRecord {
+    /// Bridge identifier.
+    pub bridge: u64,
+    /// Catalog basin at the A endpoint.
+    pub from_basin: u64,
+    /// Catalog basin at the B endpoint.
+    pub to_basin: u64,
+    /// String images, row-major: `image_count` rows of the descriptor
+    /// dimension.
+    pub images: Vec<f64>,
+    /// Number of images.
+    pub image_count: u32,
+    /// Region index this replica confines to.
+    pub region: u32,
+    /// Distance from the endpoint chord beyond which a state has left
+    /// the bridge tube.
+    pub tube_radius: f64,
+    /// Stored entry state for the region, when any crossing has
+    /// deposited one.
+    pub entry: Option<Vec<f64>>,
+}
+
+/// The seam between the two most weakly coupled communities of the
+/// explored landscape, as the referee reports it to an observer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LandscapeSeam {
+    /// Second Laplacian eigenvalue of the basin transition graph.
+    pub algebraic_connectivity: f64,
+    /// Cut weight over the smaller community's volume.
+    pub conductance: f64,
+    /// Basin count on the left side.
+    pub community_left: u32,
+    /// Basin count on the right side.
+    pub community_right: u32,
+    /// Best-anchored basin of the left community.
+    pub left_basin: u64,
+    /// Best-anchored basin of the right community.
+    pub right_basin: u64,
+}
+
+/// Read-only aggregate state for an observer outside the ensemble.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoordinatorStatus {
+    /// Monotone coordinator snapshot version.
+    pub snapshot_version: u64,
+    /// Population epoch currently open.
+    pub open_epoch: u64,
+    /// Members submitted to the open epoch.
+    pub epoch_submitted: u32,
+    /// Members the open epoch still requires.
+    pub epoch_required: u32,
+    /// Exact census visit total.
+    pub census_visits: u64,
+    /// Active catalog entries.
+    pub active_entries: u32,
+    /// Sum of the replicas' recorded force evaluations.
+    pub aggregate_charged: u64,
+    /// Declared ensemble budget.
+    pub aggregate_budget: u64,
+    /// Per-replica progress, in replica order.
+    pub replicas: Vec<ReplicaProgress>,
+    /// Basins the transition stream has linked into the referee's graph.
+    pub landscape_basins: u32,
+    /// The referee's seam, when at least two basins have been linked.
+    pub seam: Option<LandscapeSeam>,
+}
+
+/// Scientific record an accepted reply carries alongside the snapshot.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AcceptedPayload {
     /// Snapshot or mutation response without an additional scientific record.
@@ -332,12 +567,18 @@ pub enum AcceptedPayload {
     Candidate(CatalogCandidate),
     /// Seeded target-free descriptor-hole proposal.
     DescriptorHole(DescriptorHoleProposal),
+    /// Observed crossing selected from the current attraction region.
+    BoundaryCrossing(BoundaryCrossingRecord),
     /// Exact census and active-catalog policy evidence.
     PolicyState(PolicyState),
     /// Pending barrier state or a complete synchronous population plan.
     PopulationEpoch(PopulationEpochState),
     /// Exact active-catalog admission result.
     CatalogMutation(CatalogMutation),
+    /// Read-only aggregate status for an observer.
+    CoordinatorStatus(CoordinatorStatus),
+    /// A bridge segment assignment for the requesting replica.
+    BridgeAssignment(BridgeAssignmentRecord),
 }
 
 /// Accepted coordinator response.
@@ -458,13 +699,26 @@ pub fn encode_request(request: &CatalogRequest) -> Result<Vec<u8>, ProtocolError
             hole.set_samples(*samples);
             hole.set_draw(*draw);
         }
-        CatalogOperation::PolicyState { descriptor, energy } => {
+        CatalogOperation::BoundaryCrossing { current, draw } => {
+            let mut crossing = operation.init_boundary_crossing();
+            fill_f64(
+                crossing.reborrow().init_current(current.len() as u32),
+                current,
+            );
+            crossing.set_draw(*draw);
+        }
+        CatalogOperation::PolicyState {
+            descriptor,
+            energy,
+            leftover_lambda,
+        } => {
             let mut state = operation.init_policy_state();
             fill_f64(
                 state.reborrow().init_descriptor(descriptor.len() as u32),
                 descriptor,
             );
             state.set_energy(*energy);
+            state.set_leftover_lambda(*leftover_lambda);
         }
         CatalogOperation::LedgerEvent {
             kind,
@@ -483,6 +737,50 @@ pub fn encode_request(request: &CatalogRequest) -> Result<Vec<u8>, ProtocolError
         }
         CatalogOperation::PopulationPlan { epoch } => {
             operation.init_population_plan().set_epoch(*epoch);
+        }
+        CatalogOperation::PopulationAbstain { epoch } => {
+            operation.init_population_abstain().set_epoch(*epoch);
+        }
+        CatalogOperation::PopulationJoin { epoch } => {
+            operation.init_population_join().set_epoch(*epoch);
+        }
+        CatalogOperation::ObserverStatus => {
+            operation.set_observer_status(());
+        }
+        CatalogOperation::BridgeAssignment { draw } => {
+            operation.set_bridge_assignment(*draw);
+        }
+        CatalogOperation::BridgeCrossing { crossing } => {
+            let mut wire = operation.init_bridge_crossing();
+            wire.set_bridge(crossing.bridge);
+            wire.set_from_region(crossing.from_region);
+            wire.set_to_region(crossing.to_region);
+            fill_f64(
+                wire.reborrow()
+                    .init_descriptor(crossing.descriptor.len() as u32),
+                &crossing.descriptor,
+            );
+            fill_f64(
+                wire.reborrow().init_state(crossing.state.len() as u32),
+                &crossing.state,
+            );
+            wire.set_energy(crossing.energy);
+        }
+        CatalogOperation::RecordTransition {
+            action,
+            destination,
+            adopted,
+        } => {
+            let mut transition = operation.init_record_transition();
+            transition.set_action(action.as_str());
+            transition.set_adopted(*adopted);
+            let mut wire_destination = transition.init_destination();
+            match destination {
+                TransitionDestination::Unresolved => wire_destination.set_unresolved(()),
+                TransitionDestination::Resolved(candidate) => {
+                    fill_candidate(wire_destination.init_resolved(), candidate);
+                }
+            }
         }
     }
     let mut bytes = Vec::new();
@@ -536,11 +834,19 @@ pub(crate) fn decode_request_reader(
                 draw: hole.get_draw(),
             }
         }
+        catalog_request::operation::BoundaryCrossing(crossing) => {
+            let crossing = crossing.map_err(wire_error)?;
+            CatalogOperation::BoundaryCrossing {
+                current: list_f64(crossing.get_current().map_err(wire_error)?),
+                draw: crossing.get_draw(),
+            }
+        }
         catalog_request::operation::PolicyState(state) => {
             let state = state.map_err(wire_error)?;
             CatalogOperation::PolicyState {
                 descriptor: list_f64(state.get_descriptor().map_err(wire_error)?),
                 energy: state.get_energy(),
+                leftover_lambda: state.get_leftover_lambda(),
             }
         }
         catalog_request::operation::LedgerEvent(ledger) => {
@@ -562,6 +868,49 @@ pub(crate) fn decode_request_reader(
             let plan = plan.map_err(wire_error)?;
             CatalogOperation::PopulationPlan {
                 epoch: plan.get_epoch(),
+            }
+        }
+        catalog_request::operation::PopulationAbstain(abstain) => {
+            let abstain = abstain.map_err(wire_error)?;
+            CatalogOperation::PopulationAbstain {
+                epoch: abstain.get_epoch(),
+            }
+        }
+        catalog_request::operation::PopulationJoin(join) => {
+            let join = join.map_err(wire_error)?;
+            CatalogOperation::PopulationJoin {
+                epoch: join.get_epoch(),
+            }
+        }
+        catalog_request::operation::ObserverStatus(()) => CatalogOperation::ObserverStatus,
+        catalog_request::operation::BridgeAssignment(draw) => {
+            CatalogOperation::BridgeAssignment { draw }
+        }
+        catalog_request::operation::BridgeCrossing(crossing) => {
+            let crossing = crossing.map_err(wire_error)?;
+            CatalogOperation::BridgeCrossing {
+                crossing: BridgeCrossingRecord {
+                    bridge: crossing.get_bridge(),
+                    from_region: crossing.get_from_region(),
+                    to_region: crossing.get_to_region(),
+                    descriptor: list_f64(crossing.get_descriptor().map_err(wire_error)?),
+                    state: list_f64(crossing.get_state().map_err(wire_error)?),
+                    energy: crossing.get_energy(),
+                },
+            }
+        }
+        catalog_request::operation::RecordTransition(transition) => {
+            let transition = transition.map_err(wire_error)?;
+            let destination = match transition.get_destination().which().map_err(wire_error)? {
+                transition_record::destination::Unresolved(()) => TransitionDestination::Unresolved,
+                transition_record::destination::Resolved(candidate) => {
+                    TransitionDestination::Resolved(read_candidate(candidate.map_err(wire_error)?)?)
+                }
+            };
+            CatalogOperation::RecordTransition {
+                action: text_value(transition.get_action().map_err(wire_error)?)?,
+                destination,
+                adopted: transition.get_adopted(),
             }
         }
     };
@@ -608,6 +957,69 @@ pub(crate) fn encode_reply(reply: CatalogReply) -> Result<Vec<u8>, ProtocolError
                     );
                     output.set_nearest_catalog_distance(hole.nearest_catalog_distance);
                 }
+                AcceptedPayload::BoundaryCrossing(crossing) => {
+                    let mut output = payload.init_boundary_crossing();
+                    output.set_action(crossing.action.as_str());
+                    fill_f64(
+                        output.reborrow().init_from(crossing.from.len() as u32),
+                        &crossing.from,
+                    );
+                    fill_f64(
+                        output.reborrow().init_to(crossing.to.len() as u32),
+                        &crossing.to,
+                    );
+                    output.set_source_basin(crossing.source_basin);
+                    output.set_destination_basin(crossing.destination_basin);
+                }
+                AcceptedPayload::CoordinatorStatus(status) => {
+                    let mut output = payload.init_coordinator_status();
+                    output.set_snapshot_version(status.snapshot_version);
+                    output.set_open_epoch(status.open_epoch);
+                    output.set_epoch_submitted(status.epoch_submitted);
+                    output.set_epoch_required(status.epoch_required);
+                    output.set_census_visits(status.census_visits);
+                    output.set_active_entries(status.active_entries);
+                    output.set_aggregate_charged(status.aggregate_charged);
+                    output.set_aggregate_budget(status.aggregate_budget);
+                    output.set_landscape_basins(status.landscape_basins);
+                    if let Some(seam) = &status.seam {
+                        output.set_algebraic_connectivity(seam.algebraic_connectivity);
+                        output.set_seam_conductance(seam.conductance);
+                        output.set_community_left(seam.community_left);
+                        output.set_community_right(seam.community_right);
+                        output.set_seam_left_basin(seam.left_basin);
+                        output.set_seam_right_basin(seam.right_basin);
+                    }
+                    let mut replicas = output.init_replicas(status.replicas.len() as u32);
+                    for (index, progress) in status.replicas.iter().enumerate() {
+                        let mut row = replicas.reborrow().get(index as u32);
+                        row.set_replica(progress.replica);
+                        row.set_charged_work(progress.charged_work);
+                        row.set_best_energy(progress.best_energy);
+                    }
+                }
+                AcceptedPayload::BridgeAssignment(assignment) => {
+                    let mut output = payload.init_bridge_assignment();
+                    output.set_bridge(assignment.bridge);
+                    output.set_from_basin(assignment.from_basin);
+                    output.set_to_basin(assignment.to_basin);
+                    fill_f64(
+                        output
+                            .reborrow()
+                            .init_images(assignment.images.len() as u32),
+                        &assignment.images,
+                    );
+                    output.set_image_count(assignment.image_count);
+                    output.set_region(assignment.region);
+                    output.set_tube_radius(assignment.tube_radius);
+                    let mut entry = output.init_entry();
+                    match &assignment.entry {
+                        Some(state) => {
+                            fill_f64(entry.init_state(state.len() as u32), state);
+                        }
+                        None => entry.set_none(()),
+                    }
+                }
                 AcceptedPayload::PolicyState(state) => {
                     let mut output = payload.init_policy_state();
                     output.set_total_visits(state.total_visits);
@@ -627,6 +1039,18 @@ pub(crate) fn encode_reply(reply: CatalogReply) -> Result<Vec<u8>, ProtocolError
                     output.set_local_basin_distance(state.local_basin_distance);
                     output.set_novelty(state.novelty);
                     output.set_transition_uncertainty(state.transition_uncertainty);
+                    output.set_explore_collapsed(state.explore_collapsed);
+                    output.set_certified_attractor(state.certified_attractor);
+                    output.set_pruned(state.pruned);
+                    output.set_leftover_lambda(state.leftover_lambda);
+                    output.set_interface_rank(state.interface_rank);
+                    output.set_interface_threshold(state.interface_threshold);
+                    output.set_interface_count(state.interface_count);
+                    output.set_occupied_family_count(state.occupied_family_count);
+                    output.set_packing_saturated(state.packing_saturated);
+                    output.set_leftover_dwell(state.leftover_dwell);
+                    output.set_ei_exhausted(state.ei_exhausted);
+                    output.set_min_families(state.min_families);
                 }
                 AcceptedPayload::PopulationEpoch(state) => {
                     let mut output = payload.init_population_epoch();
@@ -654,6 +1078,17 @@ pub(crate) fn encode_reply(reply: CatalogReply) -> Result<Vec<u8>, ProtocolError
                         wire.set_unique_parents(plan.unique_parents);
                         wire.set_max_family_size(plan.max_family_size);
                         wire.set_offspring_variance(plan.offspring_variance);
+                        wire.set_selection(match plan.selection {
+                            PopulationSelection::Unspecified => {
+                                crate::Catalog_capnp::PopulationSelection::Unspecified
+                            }
+                            PopulationSelection::SystematicResampling => {
+                                crate::Catalog_capnp::PopulationSelection::SystematicResampling
+                            }
+                            PopulationSelection::RegionCovering => {
+                                crate::Catalog_capnp::PopulationSelection::RegionCovering
+                            }
+                        });
                         let mut candidates = wire
                             .reborrow()
                             .init_parent_candidates(plan.parent_candidates.len() as u32);
@@ -719,6 +1154,69 @@ pub(crate) fn decode_reply_reader(
                         nearest_catalog_distance: hole.get_nearest_catalog_distance(),
                     })
                 }
+                accepted_reply::payload::BoundaryCrossing(crossing) => {
+                    let crossing = crossing.map_err(wire_error)?;
+                    AcceptedPayload::BoundaryCrossing(BoundaryCrossingRecord {
+                        action: text_value(crossing.get_action().map_err(wire_error)?)?,
+                        from: list_f64(crossing.get_from().map_err(wire_error)?),
+                        to: list_f64(crossing.get_to().map_err(wire_error)?),
+                        source_basin: crossing.get_source_basin(),
+                        destination_basin: crossing.get_destination_basin(),
+                    })
+                }
+                accepted_reply::payload::CoordinatorStatus(status) => {
+                    let status = status.map_err(wire_error)?;
+                    let mut replicas = Vec::new();
+                    for row in status.get_replicas().map_err(wire_error)?.iter() {
+                        replicas.push(ReplicaProgress {
+                            replica: row.get_replica(),
+                            charged_work: row.get_charged_work(),
+                            best_energy: row.get_best_energy(),
+                        });
+                    }
+                    let seam = (status.get_community_left() > 0
+                        && status.get_community_right() > 0)
+                        .then(|| LandscapeSeam {
+                            algebraic_connectivity: status.get_algebraic_connectivity(),
+                            conductance: status.get_seam_conductance(),
+                            community_left: status.get_community_left(),
+                            community_right: status.get_community_right(),
+                            left_basin: status.get_seam_left_basin(),
+                            right_basin: status.get_seam_right_basin(),
+                        });
+                    AcceptedPayload::CoordinatorStatus(CoordinatorStatus {
+                        snapshot_version: status.get_snapshot_version(),
+                        open_epoch: status.get_open_epoch(),
+                        epoch_submitted: status.get_epoch_submitted(),
+                        epoch_required: status.get_epoch_required(),
+                        census_visits: status.get_census_visits(),
+                        active_entries: status.get_active_entries(),
+                        aggregate_charged: status.get_aggregate_charged(),
+                        aggregate_budget: status.get_aggregate_budget(),
+                        replicas,
+                        landscape_basins: status.get_landscape_basins(),
+                        seam,
+                    })
+                }
+                accepted_reply::payload::BridgeAssignment(assignment) => {
+                    let assignment = assignment.map_err(wire_error)?;
+                    let entry = match assignment.get_entry().which().map_err(wire_error)? {
+                        bridge_assignment::entry::None(()) => None,
+                        bridge_assignment::entry::State(state) => {
+                            Some(list_f64(state.map_err(wire_error)?))
+                        }
+                    };
+                    AcceptedPayload::BridgeAssignment(BridgeAssignmentRecord {
+                        bridge: assignment.get_bridge(),
+                        from_basin: assignment.get_from_basin(),
+                        to_basin: assignment.get_to_basin(),
+                        images: list_f64(assignment.get_images().map_err(wire_error)?),
+                        image_count: assignment.get_image_count(),
+                        region: assignment.get_region(),
+                        tube_radius: assignment.get_tube_radius(),
+                        entry,
+                    })
+                }
                 accepted_reply::payload::PolicyState(state) => {
                     let state = state.map_err(wire_error)?;
                     let local_basin = match state.get_local_basin().which().map_err(wire_error)? {
@@ -737,6 +1235,18 @@ pub(crate) fn decode_reply_reader(
                         local_basin_distance: state.get_local_basin_distance(),
                         novelty: state.get_novelty(),
                         transition_uncertainty: state.get_transition_uncertainty(),
+                        explore_collapsed: state.get_explore_collapsed(),
+                        certified_attractor: state.get_certified_attractor(),
+                        pruned: state.get_pruned(),
+                        leftover_lambda: state.get_leftover_lambda(),
+                        interface_rank: state.get_interface_rank(),
+                        interface_threshold: state.get_interface_threshold(),
+                        interface_count: state.get_interface_count(),
+                        occupied_family_count: state.get_occupied_family_count(),
+                        packing_saturated: state.get_packing_saturated(),
+                        leftover_dwell: state.get_leftover_dwell(),
+                        ei_exhausted: state.get_ei_exhausted(),
+                        min_families: state.get_min_families(),
                     })
                 }
                 accepted_reply::payload::PopulationEpoch(state) => {
@@ -763,6 +1273,17 @@ pub(crate) fn decode_reply_reader(
                                 max_family_size: plan.get_max_family_size(),
                                 offspring_variance: plan.get_offspring_variance(),
                                 parent_candidates,
+                                selection: match plan.get_selection().map_err(wire_error)? {
+                                    crate::Catalog_capnp::PopulationSelection::Unspecified => {
+                                        PopulationSelection::Unspecified
+                                    }
+                                    crate::Catalog_capnp::PopulationSelection::SystematicResampling => {
+                                        PopulationSelection::SystematicResampling
+                                    }
+                                    crate::Catalog_capnp::PopulationSelection::RegionCovering => {
+                                        PopulationSelection::RegionCovering
+                                    }
+                                },
                             })
                         }
                     };

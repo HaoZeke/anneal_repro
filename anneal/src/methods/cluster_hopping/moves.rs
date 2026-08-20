@@ -7,7 +7,8 @@ use super::*;
 ///
 /// The adaptive allocator may still choose among the kernels inside the
 /// selected library.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MoveLibrary {
     /// Wales-Doye atomic moves.
     Atomic,
@@ -72,7 +73,7 @@ impl MoveLibrary {
                     n_points: cfg.n_points,
                     neighbour_cutoff: cfg.neighbour_cutoff,
                 });
-                if cfg.soap_hop {
+                if cfg.soap_mode != SoapProposalMode::Off {
                     kernels.push(soap_arm(cfg, None, None));
                 }
                 kernels
@@ -133,13 +134,8 @@ impl MoveLibrary {
                         cfg.length_scale,
                     )
                 };
-                let mobile: Vec<usize> = groups.iter().flatten().copied().collect();
-                let mobile = if mobile.len() == cfg.n_points {
-                    None
-                } else {
-                    Some(mobile)
-                };
-                if cfg.soap_hop {
+                let mobile = mobile_atoms(cfg, groups);
+                if cfg.soap_mode != SoapProposalMode::Off {
                     kernels.push(soap_arm(cfg, mobile, Some(groups.clone())));
                 }
                 kernels
@@ -336,12 +332,11 @@ pub enum ClusterMove {
     },
     /// Step in the SOAP power spectrum and pull back through \(J = \partial p/\partial R\).
     ///
-    /// Concerted, not a one-atom hop. On a packing cluster the first
-    /// try is the SOFI C5 residual. If that yields, the featomic hop
-    /// is leftover `p − μ` on a defect or a kick of the mean SOAP
-    /// when leftover is a closed-shell breath. Partitioned by
-    /// `species`, restricted to `mobile`. `class` turns on the
-    /// 555→421 / fcc prototype, cluster-only.
+    /// Concerted, not a one-atom hop. The featomic direction is the observed
+    /// descriptor-cloud leftover `p − μ` on a defect or a kick of the mean SOAP
+    /// when the leftover is a closed-shell breath. Partitioned by `species`,
+    /// restricted to `mobile`. `class` turns on the explicit 555→421 / fcc
+    /// diagnostic, cluster-only.
     Soap {
         /// Cartesian RMSD of the pulled-back step.
         rmsd: f64,
@@ -353,8 +348,8 @@ pub enum ClusterMove {
         species: Option<Vec<u32>>,
         /// Mobile atom indices. `None` is all atoms. Frozen stay as neighbours.
         mobile: Option<Vec<usize>>,
-        /// Rigid groups, forwarded for call-site compatibility. The
-        /// hop is `J⁺` of the stacked leftover, not a post-hoc fit.
+        /// Rigid groups. The ambient `J⁺` step is retracted to their
+        /// nearest finite rigid motions before the proposal is returned.
         groups: Option<Vec<Vec<usize>>>,
     },
 }
@@ -375,7 +370,11 @@ fn soap_arm(
         class: cfg.soap_class_residual && packing,
         species: cfg.species.clone(),
         mobile,
-        groups,
+        groups: if cfg.soap_mode == SoapProposalMode::Rigid {
+            groups
+        } else {
+            None
+        },
     }
 }
 
@@ -842,6 +841,7 @@ impl ClusterMove {
         v
     }
 
+    /// Builds the reduced-unit lean Lennard-Jones move library.
     pub fn library_lean(n: usize) -> Vec<ClusterMove> {
         Self::library_lean_scaled(
             n,
@@ -1192,7 +1192,7 @@ impl ClusterMove {
                 };
                 // A modest rotation, half a radian at most, so the shake stays
                 // a shake rather than a relocation.
-                let angle = (rng.random::<f64>() - 0.5);
+                let angle = rng.random::<f64>() - 0.5;
                 let (sa, ca) = angle.sin_cos();
                 let n = x.len() / 3;
                 for &a in atoms {
@@ -1262,6 +1262,27 @@ impl ClusterMove {
                 let packing = species.is_none() && mobile.is_none();
                 if *class && packing {
                     crate::soap::step_away(x, &[], spec, *rmsd, rng)
+                } else if packing {
+                    // SOFI C5 residual on a fivefold axis. The measured
+                    // single-axis hop is a deterministic function of x,
+                    // so drawing this arm twice from one minimum
+                    // proposes the same trial twice and pays for it
+                    // twice; a chain that revisits a minimum pays every
+                    // time. The drawn-axis hop varies, but yields on a
+                    // disordered shell where too few axes are still
+                    // fivefold, and a proposal that never moves is
+                    // worse than a repeated one. So draw first and keep
+                    // the measured hop for when the draw declines.
+                    let drawn = crate::soap::step_away_fivefold(x, *rmsd, rng);
+                    let moved = drawn
+                        .iter()
+                        .zip(x.iter())
+                        .any(|(after, before)| (after - before).abs() > 1e-12);
+                    if moved {
+                        drawn
+                    } else {
+                        crate::soap::step_away_fivefold_measured(x, *rmsd)
+                    }
                 } else {
                     crate::soap::step_away_cloud(
                         x,
@@ -1276,6 +1297,40 @@ impl ClusterMove {
             }
         }
     }
+}
+
+/// Atoms the SOAP pullback is allowed to move.
+///
+/// Rigid groups say what moves *together*; `active_region` and
+/// `frozen` say what moves *at all*, and on a slab those disagree:
+/// every atom belongs to a water while only the adsorbate is free.
+/// Reading the groups alone therefore hands the pullback the frozen
+/// layer to displace, the quench pins it straight back, and the
+/// descriptor target the step was computed for is never reached.
+///
+/// `active_region` first because it names the movers directly, then
+/// the complement of `frozen`, and only then the grouped atoms, which
+/// is the free-cluster case where all three agree anyway.
+fn mobile_atoms(cfg: &Config, groups: &[Vec<usize>]) -> Option<Vec<usize>> {
+    if let Some((seeds, _)) = cfg.active_region.as_ref()
+        && !seeds.is_empty()
+        && seeds.len() != cfg.n_points
+    {
+        return Some(seeds.clone());
+    }
+    if let Some(frozen) = cfg.frozen.as_ref() {
+        let free: Vec<usize> = frozen
+            .iter()
+            .enumerate()
+            .filter(|(_, held)| !**held)
+            .map(|(index, _)| index)
+            .collect();
+        if free.len() != frozen.len() {
+            return Some(free);
+        }
+    }
+    let grouped: Vec<usize> = groups.iter().flatten().copied().collect();
+    (grouped.len() != cfg.n_points).then_some(grouped)
 }
 
 impl MoveKernel<f64> for ClusterMove {
@@ -1431,29 +1486,73 @@ mod move_scaling_tests {
             "recommended SOAP arm is not the observed-cloud residual"
         );
         assert!(
-            rec.adaptive_height,
-            "recommended must fill a packing over many revisits"
+            !rec.adaptive_height,
+            "recommended keeps the measured pair-spectrum basins"
         );
+        assert_eq!(rec.keying, Keying::Distances);
         assert!(
-            (rec.height_revisits - 20.0).abs() < 1e-12,
-            "recommended N_f analogue is 20 revisits, got {}",
-            rec.height_revisits
+            (rec.merge_radius - 0.7).abs() < 1e-12,
+            "recommended merge is the pair-spectrum 0.7, got {}",
+            rec.merge_radius
         );
-        #[cfg(feature = "featomic")]
-        {
-            assert_eq!(rec.keying, Keying::SoapPacking);
+    }
+
+    #[test]
+    fn recommended_packing_soap_is_the_fivefold_residual() {
+        let rec = Config::recommended(13);
+        let soap = rec
+            .move_library
+            .kernels(&rec)
+            .into_iter()
+            .find(|k| matches!(k, ClusterMove::Soap { class: false, .. }))
+            .expect("recommended LeanBurst has a packing SOAP arm");
+        let ClusterMove::Soap { rmsd, .. } = soap else {
+            panic!("recommended SOAP arm is not Soap");
+        };
+        let x = Array1::from_vec(vec![
+            0.0, 0.0, 0.0, 1.15, 0.08, 0.02, 0.18, 1.22, 0.11, 0.95, 0.85, 1.28, -0.2, 0.9, -0.1,
+            0.4, -1.1, 0.3, -1.0, -0.2, 0.7, 0.6, 0.3, -1.2, -0.7, 0.5, 1.1, 1.2, -0.4, 0.2, -0.3,
+            -0.8, -0.9, 0.1, 1.3, -0.6, 0.8, -1.0, 0.4,
+        ]);
+        let mut move_rng = StdRng::seed_from_u64(11);
+        let proposed = soap.propose(x.view(), 0.8, &mut move_rng);
+        let five = crate::soap::step_away_fivefold_measured(x.view(), rmsd);
+        for index in 0..x.len() {
             assert!(
-                (rec.merge_radius - crate::featomic_hop::SOAP_PACK_MERGE).abs() < 1e-12,
-                "SOAP packing merge is {}, got {}",
-                crate::featomic_hop::SOAP_PACK_MERGE,
-                rec.merge_radius
+                (proposed[index] - five[index]).abs() < 1e-12,
+                "packing SOAP left the measured fivefold residual at {index}"
             );
         }
     }
 
     #[test]
-    fn recommended_molecular_offers_soap_with_species() {
+    fn packing_superbasin_fills_mean_soap_wells() {
+        let pack = Config::packing_superbasin(13);
+        assert!(
+            pack.adaptive_height,
+            "packing superbasin must fill a packing over many revisits"
+        );
+        assert!(
+            (pack.height_revisits - 20.0).abs() < 1e-12,
+            "packing N_f analogue is 20 revisits, got {}",
+            pack.height_revisits
+        );
+        #[cfg(feature = "featomic")]
+        {
+            assert_eq!(pack.keying, Keying::SoapPacking);
+            assert!(
+                (pack.merge_radius - crate::featomic_hop::SOAP_PACK_MERGE).abs() < 1e-12,
+                "SOAP packing merge is {}, got {}",
+                crate::featomic_hop::SOAP_PACK_MERGE,
+                pack.merge_radius
+            );
+        }
+    }
+
+    #[test]
+    fn recommended_molecular_offers_flexible_soap_with_species() {
         let rec = Config::recommended_molecular(vec![8, 1, 1], vec![vec![0, 1, 2]], 1.0);
+        assert_eq!(rec.soap_mode, SoapProposalMode::Flexible);
         assert!(
             !rec.packing_cna_applies(),
             "CNA 555 must not apply to a molecule"
@@ -1465,17 +1564,210 @@ mod move_scaling_tests {
                 ClusterMove::Soap {
                     class: false,
                     species: Some(_),
-                    groups: Some(_),
+                    groups: None,
                     ..
                 }
             )),
-            "recommended_molecular missing species-aware SOAP: {:?}",
+            "recommended_molecular missing flexible species-aware SOAP: {:?}",
             rec.move_library
                 .kernels(&rec)
                 .iter()
                 .map(|k| k.name())
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn molecular_soap_modes_control_internal_deformation() {
+        // The fivefold cloud has an ACE residual above the proposal floor.
+        // One declared group isolates ambient deformation from its Kabsch
+        // retraction without changing the descriptor or its activation gate.
+        let phi = (1.0 + 5.0_f64.sqrt()) / 2.0;
+        let vertices = [
+            [0.0, 1.0, phi],
+            [0.0, 1.0, -phi],
+            [0.0, -1.0, phi],
+            [0.0, -1.0, -phi],
+            [1.0, phi, 0.0],
+            [1.0, -phi, 0.0],
+            [-1.0, phi, 0.0],
+            [-1.0, -phi, 0.0],
+            [phi, 0.0, 1.0],
+            [-phi, 0.0, 1.0],
+            [phi, 0.0, -1.0],
+            [-phi, 0.0, -1.0],
+        ];
+        let scale = 2.0_f64.powf(1.0 / 6.0) / (1.0 + phi * phi).sqrt();
+        let mut x = Array1::zeros(39);
+        for (index, vertex) in vertices.iter().enumerate() {
+            for axis in 0..3 {
+                x[3 * (index + 1) + axis] = scale * vertex[axis];
+            }
+        }
+        let species = vec![1; 13];
+        let groups = vec![(0..13).collect::<Vec<_>>()];
+        let internal = |y: &Array1<f64>| {
+            groups
+                .iter()
+                .flat_map(|group| {
+                    (0..group.len()).flat_map(move |a| {
+                        ((a + 1)..group.len()).map(move |b| {
+                            let i = group[a];
+                            let j = group[b];
+                            (0..3)
+                                .map(|axis| {
+                                    let d = y[3 * i + axis] - y[3 * j + axis];
+                                    d * d
+                                })
+                                .sum::<f64>()
+                                .sqrt()
+                        })
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let mut flexible = Config::recommended_molecular(species.clone(), groups.clone(), 1.0);
+        flexible.length_scale = 1.0;
+        flexible.soap_mode = SoapProposalMode::Flexible;
+        let flexible_move = flexible
+            .move_library
+            .kernels(&flexible)
+            .into_iter()
+            .find(|kernel| matches!(kernel, ClusterMove::Soap { .. }))
+            .expect("flexible mode has no SOAP proposal");
+
+        let mut rigid = flexible.clone();
+        rigid.soap_mode = SoapProposalMode::Rigid;
+        let rigid_move = rigid
+            .move_library
+            .kernels(&rigid)
+            .into_iter()
+            .find(|kernel| matches!(kernel, ClusterMove::Soap { .. }))
+            .expect("rigid mode has no SOAP proposal");
+
+        let mut rng_flexible = StdRng::seed_from_u64(17);
+        let mut rng_rigid = StdRng::seed_from_u64(17);
+        let y_flexible = flexible_move.propose(x.view(), 0.8, &mut rng_flexible);
+        let y_rigid = rigid_move.propose(x.view(), 0.8, &mut rng_rigid);
+        let d0 = internal(&x);
+        let df = internal(&y_flexible);
+        let dr = internal(&y_rigid);
+
+        assert!(
+            df.iter()
+                .zip(&d0)
+                .any(|(after, before)| (after - before).abs() > 1e-8),
+            "flexible SOAP did not deform any internal distance"
+        );
+        for (after, before) in dr.iter().zip(&d0) {
+            assert!(
+                (after - before).abs() < 1e-10,
+                "rigid SOAP changed {before} to {after}"
+            );
+        }
+
+        let mut off = flexible;
+        off.soap_mode = SoapProposalMode::Off;
+        assert!(
+            off.move_library
+                .kernels(&off)
+                .iter()
+                .all(|kernel| !matches!(kernel, ClusterMove::Soap { .. })),
+            "off mode retained a SOAP proposal"
+        );
+    }
+
+    /// What the slab arm actually proposes, as opposed to what mask it
+    /// carries.
+    ///
+    /// A two-water adsorbate is all surface and all alike, so the
+    /// leftover has nothing local in it and `shell_leftover` vetoes
+    /// following the residual. The arm then declines rather than
+    /// kicking: a kick the residual never asked for costs a quench and
+    /// takes the hop from a move that had something to say. Whatever it
+    /// returns, it must never displace the frozen layer, because the
+    /// quench pins that straight back.
+    #[test]
+    fn the_slab_soap_proposal_declines_rather_than_kicking() {
+        use rand::SeedableRng;
+        let mut rec = Config::recommended_molecular(
+            vec![8, 1, 1, 8, 1, 1, 8, 1, 1, 8, 1, 1],
+            vec![vec![0, 1, 2], vec![3, 4, 5], vec![6, 7, 8], vec![9, 10, 11]],
+            1.0,
+        );
+        rec.n_points = 12;
+        rec.active_region = Some((vec![0, 1, 2, 3, 4, 5], 0));
+        rec.frozen = Some(vec![
+            false, false, false, false, false, false, true, true, true, true, true, true,
+        ]);
+        let proto = [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]];
+        let origins = [
+            [0.0, 0.0, 3.3],
+            [1.7, 1.7, 4.1],
+            [0.0, 0.0, 0.0],
+            [3.4, 0.0, 0.0],
+        ];
+        let mut coordinates = Vec::with_capacity(36);
+        for origin in &origins {
+            for point in &proto {
+                for axis in 0..3 {
+                    coordinates.push(point[axis] + origin[axis]);
+                }
+            }
+        }
+        let x = Array1::from(coordinates);
+        let soap = rec
+            .move_library
+            .kernels(&rec)
+            .into_iter()
+            .find(|k| matches!(k, ClusterMove::Soap { .. }))
+            .expect("slab library has a SOAP arm");
+        let mut rng = rand::rngs::StdRng::seed_from_u64(5);
+        let y = ClusterMove::propose(&soap, x.view(), 1.0, &mut rng);
+
+        let adsorbate: f64 = (0..18).map(|i| (y[i] - x[i]).abs()).sum();
+        let slab: f64 = (18..36).map(|i| (y[i] - x[i]).abs()).sum();
+        assert!(
+            slab < 1e-9,
+            "the slab SOAP proposal displaced the frozen layer by {slab}, which the quench pins back"
+        );
+        assert!(
+            adsorbate < 1e-9,
+            "the arm kicked ({adsorbate}) on a leftover with nothing local in it"
+        );
+    }
+
+    /// The shape a real slab has: every atom is in a rigid group, so
+    /// the grouped set covers the structure and says nothing, while
+    /// the active region names the two atoms that actually move. The
+    /// existing mask test uses groups that are already a strict
+    /// subset, so it never sees this.
+    #[test]
+    fn a_fully_grouped_slab_still_masks_to_its_active_region() {
+        let mut rec = Config::recommended_molecular(
+            vec![8, 1, 1, 8, 1, 1],
+            vec![vec![0, 1, 2], vec![3, 4, 5]],
+            1.0,
+        );
+        rec.n_points = 6;
+        rec.active_region = Some((vec![0, 1, 2], 0));
+        rec.frozen = Some(vec![false, false, false, true, true, true]);
+        let soap = rec
+            .move_library
+            .kernels(&rec)
+            .into_iter()
+            .find(|k| matches!(k, ClusterMove::Soap { .. }));
+        match soap {
+            Some(ClusterMove::Soap { mobile, .. }) => {
+                assert_eq!(
+                    mobile.as_deref(),
+                    Some(&[0, 1, 2][..]),
+                    "the pullback was handed the frozen layer to move"
+                );
+            }
+            _ => panic!("slab recommended library has no SOAP arm"),
+        }
     }
 
     #[test]

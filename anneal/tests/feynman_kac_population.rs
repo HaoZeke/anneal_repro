@@ -1,7 +1,9 @@
+use anneal_core::catalog::REDUCTION_FACTOR;
 use anneal_core::methods::feynman_kac::{
-    BasinEvidence, EpochSubmissionOutcome, PopulationMember, SelectionCoefficients,
-    SynchronousPopulation, ascending_fractional_ranks, population_family_position,
-    population_rejuvenation_draw, rank_population, reconfiguration_plan,
+    BasinEvidence, EpochSubmissionOutcome, PackingOccupant, PopulationMember, ReconfigurationError,
+    SelectionCoefficients, SynchronousPopulation, ascending_fractional_ranks,
+    assign_parents_by_packing, population_family_position, population_rejuvenation_draw,
+    rank_population, reconfiguration_plan,
 };
 
 fn coefficients() -> SelectionCoefficients {
@@ -222,4 +224,295 @@ fn cloned_offspring_receive_stable_distinct_rejuvenation_draws() {
     );
     assert!(population_family_position(&destinations, &parents[..3], 0).is_none());
     assert!(population_family_position(&destinations, &parents, 9).is_none());
+}
+
+#[test]
+fn an_abstaining_replica_releases_the_epoch_instead_of_holding_it_open() {
+    // Three replicas submit and one cannot. Requiring the absent one holds
+    // the barrier open until every budget drains, which is what stalled the
+    // 2026-08-14 campaign: one replica polled sixty thousand times while
+    // its peers finished and left.
+    let mut population = SynchronousPopulation::new([0, 1, 2, 3], coefficients(), 2, 17).unwrap();
+    for replica in 0..3u32 {
+        let member = PopulationMember::new(replica, -10.0 + f64::from(replica), 0.3, 2.0).unwrap();
+        assert!(matches!(
+            population.submit(0, member).unwrap(),
+            EpochSubmissionOutcome::Pending { .. }
+        ));
+    }
+
+    let outcome = population.abstain(0, 3).unwrap();
+
+    let EpochSubmissionOutcome::Ready(plan) = outcome else {
+        panic!("an abstention completing the barrier must yield a plan");
+    };
+    assert_eq!(plan.epoch(), 0);
+    // The abstaining replica is not a destination: it has nothing to be
+    // reconfigured into and is not part of this population.
+    assert_eq!(plan.destinations(), &[0, 1, 2]);
+    for parent in plan.parents() {
+        assert!(plan.destinations().contains(parent));
+    }
+}
+
+#[test]
+fn abstention_applies_to_one_epoch_and_not_to_the_next() {
+    let mut population = SynchronousPopulation::new([0, 1], coefficients(), 1, 23).unwrap();
+    population
+        .submit(0, PopulationMember::new(0, -5.0, 0.4, 1.0).unwrap())
+        .unwrap();
+    assert!(matches!(
+        population.abstain(0, 1).unwrap(),
+        EpochSubmissionOutcome::Ready(_)
+    ));
+
+    // Replica 1 abstained because its own state offered nothing at that
+    // barrier, which says nothing about the next one.
+    let outcome = population
+        .submit(1, PopulationMember::new(0, -6.0, 0.4, 1.0).unwrap())
+        .unwrap();
+
+    assert_eq!(
+        outcome,
+        EpochSubmissionOutcome::Pending {
+            epoch: 1,
+            submitted: 1,
+            required: 2,
+        }
+    );
+}
+
+#[test]
+fn an_epoch_every_replica_abstains_from_closes_vacantly() {
+    // Leaving it open would wedge every epoch counter on a barrier nobody
+    // can meet. Zero submitted of zero required is the vacant-close answer,
+    // which no genuinely pending epoch can produce.
+    let mut population = SynchronousPopulation::new([0, 1], coefficients(), 1, 41).unwrap();
+    assert!(matches!(
+        population.abstain(0, 0).unwrap(),
+        EpochSubmissionOutcome::Pending {
+            epoch: 0,
+            submitted: 1,
+            required: 1,
+        } | EpochSubmissionOutcome::Pending {
+            epoch: 0,
+            submitted: 0,
+            required: 1,
+        }
+    ));
+
+    let close = population.abstain(0, 1).unwrap();
+
+    assert_eq!(
+        close,
+        EpochSubmissionOutcome::Pending {
+            epoch: 0,
+            submitted: 0,
+            required: 0,
+        }
+    );
+    // The next epoch is open and both replicas are expected again.
+    let outcome = population
+        .submit(1, PopulationMember::new(0, -3.0, 0.2, 1.0).unwrap())
+        .unwrap();
+    assert_eq!(
+        outcome,
+        EpochSubmissionOutcome::Pending {
+            epoch: 1,
+            submitted: 1,
+            required: 2,
+        }
+    );
+    // A late look back at the vacant epoch answers vacantly, not with an error.
+    assert_eq!(
+        population.abstain(0, 0).unwrap(),
+        EpochSubmissionOutcome::Pending {
+            epoch: 0,
+            submitted: 0,
+            required: 0,
+        }
+    );
+}
+
+#[test]
+fn live_replicas_close_an_epoch_without_the_unstarted_roster() {
+    let mut population = SynchronousPopulation::new(0u32..8, coefficients(), 2, 11).unwrap();
+    for replica in 0..3u32 {
+        population.mark_live(replica).unwrap();
+    }
+
+    let mut last = None;
+    for replica in 0..3u32 {
+        let member = PopulationMember::new(replica, -10.0 + f64::from(replica), 0.3, 2.0).unwrap();
+        last = Some(population.submit(0, member).unwrap());
+        if replica < 2 {
+            assert_eq!(
+                last,
+                Some(EpochSubmissionOutcome::Pending {
+                    epoch: 0,
+                    submitted: replica as usize + 1,
+                    required: 3,
+                })
+            );
+        }
+    }
+
+    let EpochSubmissionOutcome::Ready(plan) = last.expect("three live replicas must submit") else {
+        panic!("three live replicas must close the epoch without waiting for 3..7")
+    };
+    assert_eq!(plan.epoch(), 0);
+    assert_eq!(plan.destinations(), &[0, 1, 2]);
+}
+
+#[test]
+fn a_single_live_replica_cannot_close_the_configured_roster() {
+    let mut population = SynchronousPopulation::new(0u32..8, coefficients(), 2, 29).unwrap();
+    population.mark_live(0).unwrap();
+    let outcome = population
+        .submit(0, PopulationMember::new(0, -10.0, 0.3, 2.0).unwrap())
+        .unwrap();
+    assert_eq!(
+        outcome,
+        EpochSubmissionOutcome::Pending {
+            epoch: 0,
+            submitted: 1,
+            required: 8,
+        }
+    );
+}
+
+#[test]
+fn an_unmarked_population_still_waits_for_every_configured_replica() {
+    let mut population = SynchronousPopulation::new([0, 1, 2, 3], coefficients(), 2, 13).unwrap();
+    let outcome = population
+        .submit(0, PopulationMember::new(0, -10.0, 0.3, 2.0).unwrap())
+        .unwrap();
+    assert_eq!(
+        outcome,
+        EpochSubmissionOutcome::Pending {
+            epoch: 0,
+            submitted: 1,
+            required: 4,
+        }
+    );
+}
+
+#[test]
+fn retiring_a_live_replica_closes_without_that_replica() {
+    let mut population = SynchronousPopulation::new(0u32..8, coefficients(), 2, 19).unwrap();
+    for replica in 0..4u32 {
+        population.mark_live(replica).unwrap();
+    }
+    population.retire(2).unwrap();
+    population.retire(2).unwrap();
+
+    let mut last = None;
+    for replica in [0u32, 1, 3] {
+        let member = PopulationMember::new(replica, -10.0 + f64::from(replica), 0.3, 2.0).unwrap();
+        last = Some(population.submit(0, member).unwrap());
+    }
+
+    let EpochSubmissionOutcome::Ready(plan) = last.expect("remaining live replicas must submit")
+    else {
+        panic!("remaining live replicas must close without the retired one")
+    };
+    assert_eq!(plan.epoch(), 0);
+    assert_eq!(plan.destinations(), &[0, 1, 3]);
+    assert!(!plan.destinations().contains(&2));
+}
+
+#[test]
+fn live_roster_updates_reject_unknown_replicas() {
+    let mut population = SynchronousPopulation::new([0, 1], coefficients(), 1, 29).unwrap();
+    assert_eq!(
+        population.mark_live(7).unwrap_err(),
+        ReconfigurationError::UnknownReplica { replica: 7 }
+    );
+    assert_eq!(
+        population.retire(7).unwrap_err(),
+        ReconfigurationError::UnknownReplica { replica: 7 }
+    );
+}
+
+fn occupant(replica: u32, family: Option<usize>, energy: f64) -> PackingOccupant {
+    PackingOccupant {
+        replica,
+        family,
+        energy,
+    }
+}
+
+#[test]
+fn unique_packing_families_keep_themselves_as_parent() {
+    let occupants = [
+        occupant(0, Some(0), -173.25),
+        occupant(1, Some(1), -173.92),
+        occupant(2, None, -170.0),
+    ];
+    let parents = assign_parents_by_packing(&occupants, 3);
+    assert_eq!(parents, vec![0, 1, 2]);
+}
+
+#[test]
+fn ico_cannot_occupy_half_the_ensemble() {
+    let mut occupants = vec![occupant(0, Some(1), -173.92)];
+    for replica in 1..151u32 {
+        occupants.push(occupant(
+            replica,
+            Some(0),
+            -173.25 + f64::from(replica) * 1e-4,
+        ));
+    }
+
+    let cap = usize::try_from(REDUCTION_FACTOR).unwrap_or(3);
+    let parents = assign_parents_by_packing(&occupants, cap);
+
+    assert_eq!(parents.len(), occupants.len());
+    assert_eq!(parents[0], 0);
+
+    let ico_donor = 1u32;
+    assert_eq!(parents[1], ico_donor);
+
+    for (destination, parent) in occupants.iter().zip(parents.iter()) {
+        let parent_family = occupants
+            .iter()
+            .find(|occupant| occupant.replica == *parent)
+            .and_then(|occupant| occupant.family);
+        assert_eq!(parent_family, destination.family);
+    }
+
+    let ico_clones = occupants
+        .iter()
+        .zip(parents.iter())
+        .filter(|(destination, parent)| {
+            destination.family == Some(0) && destination.replica != **parent
+        })
+        .count();
+    let ico_n = occupants
+        .iter()
+        .filter(|occupant| occupant.family == Some(0))
+        .count();
+    let extras = ico_n.saturating_sub(1);
+    assert_eq!(ico_clones, extras / cap);
+    let ico_self = occupants
+        .iter()
+        .zip(parents.iter())
+        .filter(|(destination, parent)| {
+            destination.family == Some(0) && destination.replica == **parent
+        })
+        .count();
+    assert_eq!(ico_self, ico_n - ico_clones);
+}
+
+#[test]
+fn deepest_ico_is_the_only_packing_donor() {
+    let occupants = [
+        occupant(4, Some(0), -173.24),
+        occupant(7, Some(0), -173.928427),
+        occupant(9, Some(0), -173.20),
+        occupant(2, Some(0), -173.10),
+        occupant(1, Some(1), -172.0),
+    ];
+    let parents = assign_parents_by_packing(&occupants, 3);
+    assert_eq!(parents, vec![7, 7, 9, 2, 1]);
 }

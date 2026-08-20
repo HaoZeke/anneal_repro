@@ -6,7 +6,67 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 <!-- towncrier release notes start -->
 
-## [0.8.0](https://github.com/HaoZeke/anneal/tree/0.8.0) - 2026-08-08
+## [0.9.0](https://github.com/HaoZeke/anneal/tree/v0.9.0) - 2026-08-13
+
+### Added
+
+- A durable cooperative-search protocol with replica identity, monotone event
+  sequences, idempotent replay, snapshot-version checks, validated candidate
+  ingress, descriptor-hole proposals, policy-state queries, and an append-only
+  charged-work ledger.  The Cap'n Proto client and coordinator expose the same
+  catalogue operations in process and over RPC.
+- Cut-and-splice mixing for the CSA bank: a random plane cut between two
+  members, with atom-count repair, as the ``mix_fraction`` step.
+- Elja campaign drivers pin a full source object ID, verify calibrated inputs,
+  record the complete run contract, require terminal markers, and seal every
+  result package with a closed ``SHA256SUMS`` manifest.  Shared and private-bank
+  arms use the same ensemble budget and provenance contract.
+- Event-catalogue residual search (``graphkey``): local NAUTY topology keys,
+  a ``log n`` event catalogue, energy-floor flicker classes with record EI,
+  a remaining-drop screen predictor, a GMRF residual on the class graph, and
+  ``archive_search`` (CLI token ``ras`` / ``pair``). Large-budget ras is one
+  ungated polish hop for ``N >= 70`` (LJ75 Marks) and a 30/70 skip-return
+  then polish split for smaller clusters (LJ38/55). Small-budget molecular
+  and slab walks stay on their own branch. Archive search schedules its
+  return-polish stages on cloned configurations and does not mutate the caller's
+  preset.
+- Persistent in-process minimum-profile adapters for molecular-cluster and slab
+  searches. ``nwchemc`` and ``cpmdc`` load once, reuse the same ``ProfileEngine``
+  for the complete hop loop, and require neither an RPC server nor a result
+  cache. Molecular requests omit a cell while periodic slab requests carry it
+  through the same request type.
+- Synchronous, fixed-population Feynman--Kac reconfiguration for cooperative
+  chains.  Complete epochs rank energy, basin scarcity, and GMRF residual
+  uncertainty, then return a replayable systematic-resampling plan with parent,
+  family-size, rejuvenation, and effective-sample-size diagnostics.
+
+### Changed
+
+- Cluster proposal libraries implement the general ``MoveKernel`` interface and
+  ``Config::proposal_kernel`` plugs them into the same ``HoppingSampler`` used by
+  ordinary bounded objectives. Length- and energy-bearing preset values,
+  including restart and rigid-group repacking geometry, derive from declared
+  ``length_scale`` and ``energy_scale`` values rather than Lennard-Jones units.
+- Shared-bank samples cross a charged local validation boundary before they can
+  affect a receiving chain.  Molecular and slab campaign drivers support one
+  shared bank or one private bank per replica, record the selected topology, and
+  retain per-replica validation and snapshot evidence.
+- ``Config::recommended`` is the complete scientific hop: Thompson-allocated
+  LeanBurst includes the analytic SOAP pullback alongside the atomic proposals,
+  the return screen rejects basin returns before a full quench, and stall
+  symmetrisation is enabled. ``Config::for_cluster`` remains the plain
+  Wales--Doye comparison preset.
+
+### Fixed
+
+- Accepted coordinator sockets are normalized to blocking mode so framed RPC
+  connections remain open across multiple requests on BSD, macOS, and Linux.
+- The recommended SOAP pullback scales both its Cartesian RMSD and descriptor
+  cutoff from the preset's declared ``length_scale`` instead of assuming
+  Lennard-Jones coordinate units.
+
+
+## [0.8.0](https://github.com/HaoZeke/anneal/tree/v0.8.0) - 2026-08-08
 
 ### Added
 
@@ -49,7 +109,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   the early-gated screen.
 
 
-## [0.7.2](https://github.com/HaoZeke/anneal/tree/0.7.2) - 2026-08-01
+## [0.7.2](https://github.com/HaoZeke/anneal/tree/v0.7.2) - 2026-08-01
 
 ### Changed
 
@@ -62,7 +122,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Commit lint in CI now checks from the latest tag; the pre-convention
   legacy history is no longer linted.
 
-## [0.7.1](https://github.com/HaoZeke/anneal/tree/0.7.1) - 2026-07-18
+## [0.7.1](https://github.com/HaoZeke/anneal/tree/v0.7.1) - 2026-07-18
 
 ### Added
 
@@ -74,7 +134,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   portfolio's behaviour is unchanged.
 
 
-## [0.7.0](https://github.com/HaoZeke/anneal/tree/0.7.0) - 2026-07-18
+## [0.7.0](https://github.com/HaoZeke/anneal/tree/v0.7.0) - 2026-07-18
 
 ### Added
 
@@ -98,7 +158,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - `rgpot_minimize` example gated behind the `capi` feature with
   `eindir-core/capi` forwarded, restoring plain `cargo test`.
 
-## [0.6.0](https://github.com/HaoZeke/anneal/tree/0.6.0) - 2026-07-18
+## [0.6.0](https://github.com/HaoZeke/anneal/tree/v0.6.0) - 2026-07-18
 
 ### Added
 
@@ -132,7 +192,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - `eindir-core` requirement raised to 0.5.2 for the parallel
   `eval_batch` and Halton design paths.
 
-## [0.5.0](https://github.com/HaoZeke/anneal/tree/0.5.0) - 2026-06-26
+## [0.5.0](https://github.com/HaoZeke/anneal/tree/v0.5.0) - 2026-06-26
 
 ### Removed
 
@@ -170,7 +230,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   example dependency from crates.io instead of git/path pins, unblocking
   registry publication of ``anneal-core``.
 
-## [0.4.0](https://github.com/HaoZeke/anneal/tree/0.4.0) - 2026-04-26
+## [0.4.0](https://github.com/HaoZeke/anneal/tree/v0.4.0) - 2026-04-26
 
 ### Added
 
@@ -179,14 +239,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - bGSA (Bayesian-pilot + q-deformed HMC + parallel tempering) with Gelman-Rubin termination, MCMC-SA method, CUTEst benchmark catalog, Dolan-More/More-Wild/Pareto figures, and HMC/Bayesian-pilot drivers integrated into the typed algebra (including PyGradient + run_hmc).
 
 
-## [0.3.1](https://github.com/HaoZeke/anneal/tree/0.3.1) - 2026-04-26
+## [0.3.1](https://github.com/HaoZeke/anneal/tree/v0.3.1) - 2026-04-26
 
 ### Added
 
 - Added finite-precision experiments runner plus four manuscript studies (underflow, cancellation, trajectory bias, compensated summation).
 
 
-## [0.3.0](https://github.com/HaoZeke/anneal/tree/0.3.0) - 2026-04-26
+## [0.3.0](https://github.com/HaoZeke/anneal/tree/v0.3.0) - 2026-04-26
 
 ### Added
 
@@ -198,7 +258,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - BREAKING refactor: hard-broke legacy quencher API. New pure-Rust SA driver (run_rs), criterion benches, and tests now use SaVariant + run().
 
 
-## [0.2.0](https://github.com/HaoZeke/anneal/tree/0.2.0) - 2026-04-26
+## [0.2.0](https://github.com/HaoZeke/anneal/tree/v0.2.0) - 2026-04-26
 
 ### Added
 
@@ -213,7 +273,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - BREAKING: build system migrated from PDM to maturin mixed mode. Python sources moved under python/anneal/; wheel now ships Rust extension anneal._core.
 
 
-## [0.1.0](https://github.com/HaoZeke/anneal/tree/0.1.0) - 17-02-2024
+## [0.1.0](https://github.com/HaoZeke/anneal/tree/v0.1.0) - 17-02-2024
 
 
 No significant changes.

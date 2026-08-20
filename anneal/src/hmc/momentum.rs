@@ -95,7 +95,7 @@ impl QGaussianMomentum {
     /// before sampling -- the `dim` arrives at sample time.
     pub fn new(q: f64) -> Self {
         assert!(
-            q > 1.0,
+            q.is_finite() && q > 1.0,
             "q-Gaussian requires q > 1; for q = 1 use GaussianMomentum"
         );
         Self { q }
@@ -109,7 +109,14 @@ impl QGaussianMomentum {
 
     /// Maximum dim for which this `q` gives a valid q-Gaussian.
     pub fn max_dim(&self) -> usize {
-        ((2.0 / (self.q - 1.0)).floor() as usize).saturating_sub(1)
+        let bound = 2.0 / (self.q - 1.0);
+        let nearest = bound.round();
+        let strict_ceil = if (bound - nearest).abs() <= 1e-12 * bound.abs().max(1.0) {
+            nearest as usize
+        } else {
+            bound.ceil() as usize
+        };
+        strict_ceil - 1
     }
 }
 
@@ -172,6 +179,8 @@ mod tests {
         // q = 1.2 -> max_dim should be floor(2/0.2)-1 = 9
         let m2 = QGaussianMomentum::new(1.2);
         assert_eq!(m2.max_dim(), 9);
+        let near_boundary = QGaussianMomentum::new(1.50001);
+        assert_eq!(near_boundary.max_dim(), 3);
     }
 
     #[test]

@@ -38,7 +38,7 @@ checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
 name = "anneal-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "capnp",
  "cbindgen 0.29.4",
@@ -51,6 +51,7 @@ dependencies = [
  "metatensor",
  "nauty-pet",
  "ndarray 0.17.2",
+ "nng",
  "num-traits",
  "numpy",
  "petgraph",
@@ -61,6 +62,8 @@ dependencies = [
  "rayon",
  "readcon-core",
  "rgpot-core",
+ "serde",
+ "serde_json",
  "sha2",
  "thiserror",
  "trybuild",
@@ -465,9 +468,8 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "eindir-core"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6fb7523dd5458e184ceb87773846ff91659efe891a91411c57eea029e31afbe"
+version = "0.6.0"
+source = "git+https://github.com/HaoZeke/eindir.git?rev=8d6887b#8d6887b76ebdff2f5a6b36ce2a3b0a3a667df69c"
 dependencies = [
  "cbindgen 0.29.4",
  "dlpk",
@@ -925,6 +927,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "nng"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20a18ed7ec1c8ff1658bcfea2ce76dcedf8be21dd9e8dd2e9762ba9632d16203"
+dependencies = [
+ "log",
+ "nng-sys",
+]
+
+[[package]]
+name = "nng-sys"
+version = "1.4.0-rc.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50d0e7f39a8fd1792a710da9351320e864dc799cf439960e332c977b2f876da6"
+dependencies = [
+ "cmake",
+ "version_check",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1359,7 +1381,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "rgpot-core"
 version = "3.0.2"
-source = "git+https://github.com/OmniPotentRPC/rgpot.git?rev=75896909589cb595a251271851e7c31bc6a9936e#75896909589cb595a251271851e7c31bc6a9936e"
+source = "git+https://github.com/HaoZeke/potlib.git?rev=0ef9cfb#0ef9cfb9288efaacede0450477deed23c116a549"
 dependencies = [
  "dlpk",
  "eindir-core",

@@ -1,4 +1,5 @@
 use anneal_core::catalog::BasinCensus;
+use anneal_core::catalog::MixingEvidence;
 use anneal_core::catalog_policy::{
     ActiveCatalogRelation, AggregateProgress, CatalogPolicy, CatalogPolicyInput, CensusEvidence,
     PolicyAction, PolicyReason, ValidationState,
@@ -25,24 +26,72 @@ fn input(
         progress,
         local_stall_slices: 0,
         local_deepened: false,
+        mixing: MixingEvidence::default(),
+        leftover_lambda: 0.0,
+        interface_rank: u32::MAX,
+        interface_threshold: 0.0,
+        occupied_family_count: 0,
+        packing_saturated: false,
+        leftover_dwell: false,
+        ei_exhausted: false,
+        min_families: 1,
+        on_published_prize: false,
     }
 }
 
 #[test]
-fn incumbent_replica_continues_despite_saturation_and_stall() {
-    let (census, basin_id) = census_with_repeated_visits(21);
-    let mut state = input(
+fn extras_on_a_published_prize_keep() {
+    let (census, basin_id) = census_with_repeated_visits(4);
+    let mut extra = input(
         ActiveCatalogRelation::Incumbent,
         CensusEvidence::from_census(&census, Some(basin_id)),
         AggregateProgress::new(90, 100).unwrap(),
     );
-    state.local_stall_slices = 100;
+    extra.interface_rank = 1;
+    extra.on_published_prize = true;
+    let decision = CatalogPolicy::decide(extra);
+    assert_eq!(decision.action, PolicyAction::ContinueLocal);
+    extra.on_published_prize = false;
+    let walk = CatalogPolicy::decide(extra);
+    assert_eq!(walk.action, PolicyAction::ContinueLocal);
+}
+
+#[test]
+fn incumbent_replica_stays_in_the_well_until_it_stalls() {
+    let (census, basin_id) = census_with_repeated_visits(21);
+    let relaxing = input(
+        ActiveCatalogRelation::Incumbent,
+        CensusEvidence::from_census(&census, Some(basin_id)),
+        AggregateProgress::new(90, 100).unwrap(),
+    );
+    let mut stalled = relaxing;
+    stalled.local_stall_slices = 8;
+
+    let local = CatalogPolicy::decide(relaxing);
+    assert_eq!(local.action, PolicyAction::ContinueLocal);
+    assert_eq!(local.reason, PolicyReason::IsomerWalk);
+    assert_eq!(local.reason.code(), "isomer_walk");
+
+    let leave = CatalogPolicy::decide(stalled);
+    assert_eq!(leave.action, PolicyAction::Leave);
+    assert_eq!(leave.reason, PolicyReason::LocalStall);
+}
+
+#[test]
+fn a_better_catalog_min_is_taken_before_same_packing_leave() {
+    let (census, basin_id) = census_with_repeated_visits(8);
+    let mut state = input(
+        ActiveCatalogRelation::Unrelated {
+            lower_energy_anchor: true,
+        },
+        CensusEvidence::from_census(&census, Some(basin_id)),
+        AggregateProgress::new(20, 100).unwrap(),
+    );
+    state.local_stall_slices = 8;
 
     let decision = CatalogPolicy::decide(state);
-
-    assert_eq!(decision.action, PolicyAction::ContinueLocal);
-    assert_eq!(decision.reason, PolicyReason::IncumbentLocalSearch);
-    assert_eq!(decision.reason.code(), "incumbent_local_search");
+    assert_eq!(decision.action, PolicyAction::Exploit { win_only: false });
+    assert_eq!(decision.reason, PolicyReason::RemoteAnchorOpen);
 }
 
 #[test]
@@ -60,6 +109,65 @@ fn global_saturation_never_forces_an_unrelated_replica_to_leave() {
 
     assert_eq!(decision.action, PolicyAction::Explore);
     assert_eq!(decision.reason, PolicyReason::GlobalCensusSaturatedExplore);
+}
+
+#[test]
+fn a_family_extra_of_a_crowded_packing_leaves_it() {
+    let (census, basin_id) = census_with_repeated_visits(1);
+    let mut extra = input(
+        ActiveCatalogRelation::SameBasin,
+        CensusEvidence::from_census(&census, Some(basin_id)),
+        AggregateProgress::new(20, 100).unwrap(),
+    );
+    let unseated = CatalogPolicy::decide(extra);
+    assert_eq!(unseated.action, PolicyAction::Leave);
+    assert_eq!(unseated.reason, PolicyReason::OccupiedPackingLeave);
+    extra.interface_rank = 1;
+    extra.interface_threshold = 0.5;
+    let leave = CatalogPolicy::decide(extra);
+    assert_eq!(leave.action, PolicyAction::Leave);
+    assert_eq!(leave.reason, PolicyReason::OccupiedPackingLeave);
+    assert_eq!(leave.reason.code(), "occupied_packing_leave");
+    extra.mixing.pruned = true;
+    let pruned = CatalogPolicy::decide(extra);
+    assert_eq!(pruned.action, PolicyAction::Leave);
+    assert_eq!(pruned.reason, PolicyReason::HyperbandPruned);
+}
+
+#[test]
+fn a_packing_champion_walks_isomers_rather_than_leaving() {
+    let (census, basin_id) = census_with_repeated_visits(1);
+    let state = input(
+        ActiveCatalogRelation::Incumbent,
+        CensusEvidence::from_census(&census, Some(basin_id)),
+        AggregateProgress::new(20, 100).unwrap(),
+    );
+
+    let decision = CatalogPolicy::decide(state);
+    assert_eq!(decision.action, PolicyAction::ContinueLocal);
+    assert_eq!(decision.reason, PolicyReason::IsomerWalk);
+}
+
+#[test]
+fn a_seated_extra_leaves_once_it_crosses_its_own_interface() {
+    let (census, basin_id) = census_with_repeated_visits(1);
+    let mut extra = input(
+        ActiveCatalogRelation::SameBasin,
+        CensusEvidence::from_census(&census, Some(basin_id)),
+        AggregateProgress::new(20, 100).unwrap(),
+    );
+    extra.interface_rank = 1;
+    extra.interface_threshold = 0.5;
+
+    extra.leftover_lambda = 0.4;
+    let below = CatalogPolicy::decide(extra);
+    assert_eq!(below.action, PolicyAction::Leave);
+    assert_eq!(below.reason, PolicyReason::OccupiedPackingLeave);
+
+    extra.leftover_lambda = 0.5;
+    let crossed = CatalogPolicy::decide(extra);
+    assert_eq!(crossed.action, PolicyAction::Leave);
+    assert_eq!(crossed.reason, PolicyReason::InterfaceCrossed);
 }
 
 #[test]
@@ -128,6 +236,14 @@ fn aggregate_progress_tightens_catalog_exploitation() {
         CatalogPolicy::decide(late).action,
         PolicyAction::Exploit { win_only: true }
     );
+    assert_eq!(
+        CatalogPolicy::decide(early).reason,
+        PolicyReason::RemoteAnchorOpen
+    );
+    assert_eq!(
+        CatalogPolicy::decide(late).reason,
+        PolicyReason::RemoteAnchorClosed
+    );
 }
 
 #[test]
@@ -157,6 +273,139 @@ fn validation_failure_and_local_descent_preserve_local_search() {
         CatalogPolicy::decide(descending).action,
         PolicyAction::ContinueLocal
     );
+}
+
+#[test]
+fn explore_collapse_leaves_instead_of_adopting_a_lower_funnel() {
+    let (census, _) = census_with_repeated_visits(2);
+    let mut state = input(
+        ActiveCatalogRelation::Unrelated {
+            lower_energy_anchor: true,
+        },
+        CensusEvidence::from_census(&census, None),
+        AggregateProgress::new(20, 100).unwrap(),
+    );
+    state.mixing.explore_collapsed = true;
+
+    let decision = CatalogPolicy::decide(state);
+    assert_eq!(decision.action, PolicyAction::Leave);
+    assert_eq!(decision.reason, PolicyReason::ExploreCollapsed);
+}
+
+#[test]
+fn explore_collapse_does_not_yank_a_different_packing() {
+    let (census, _) = census_with_repeated_visits(2);
+    let mut state = input(
+        ActiveCatalogRelation::Unrelated {
+            lower_energy_anchor: false,
+        },
+        CensusEvidence::from_census(&census, None),
+        AggregateProgress::new(20, 100).unwrap(),
+    );
+    state.mixing.explore_collapsed = true;
+
+    let decision = CatalogPolicy::decide(state);
+    assert_eq!(decision.action, PolicyAction::Explore);
+    assert_eq!(decision.reason, PolicyReason::UnrelatedCatalogExplore);
+}
+
+#[test]
+fn a_mixed_uncertified_incumbent_keeps_the_isomer_walk() {
+    let (census, basin_id) = census_with_repeated_visits(2);
+    let mut state = input(
+        ActiveCatalogRelation::Incumbent,
+        CensusEvidence::from_census(&census, Some(basin_id)),
+        AggregateProgress::new(20, 100).unwrap(),
+    );
+    state.mixing.explore_collapsed = true;
+
+    let decision = CatalogPolicy::decide(state);
+    assert_eq!(decision.action, PolicyAction::ContinueLocal);
+    assert_eq!(decision.reason, PolicyReason::IsomerWalk);
+}
+
+#[test]
+fn hyperband_prune_reseeds_instead_of_adopting_a_lower_funnel() {
+    let (census, _) = census_with_repeated_visits(2);
+    let mut state = input(
+        ActiveCatalogRelation::Unrelated {
+            lower_energy_anchor: true,
+        },
+        CensusEvidence::from_census(&census, None),
+        AggregateProgress::new(20, 100).unwrap(),
+    );
+    state.mixing.pruned = true;
+
+    let decision = CatalogPolicy::decide(state);
+    assert_eq!(decision.action, PolicyAction::Leave);
+    assert_eq!(decision.reason, PolicyReason::HyperbandPruned);
+    assert_eq!(decision.reason.code(), "hyperband_pruned");
+}
+
+#[test]
+fn a_crowded_packing_reseeds_even_when_the_walk_deepened() {
+    let (census, _) = census_with_repeated_visits(2);
+    let mut state = input(
+        ActiveCatalogRelation::SameBasin,
+        CensusEvidence::from_census(&census, None),
+        AggregateProgress::new(20, 100).unwrap(),
+    );
+    state.local_deepened = true;
+    state.mixing.pruned = true;
+
+    let decision = CatalogPolicy::decide(state);
+    assert_eq!(decision.action, PolicyAction::Leave);
+    assert_eq!(decision.reason, PolicyReason::HyperbandPruned);
+}
+
+#[test]
+fn a_certified_attractor_is_not_pruned() {
+    let (census, basin_id) = census_with_repeated_visits(21);
+    let mut state = input(
+        ActiveCatalogRelation::Incumbent,
+        CensusEvidence::from_census(&census, Some(basin_id)),
+        AggregateProgress::new(90, 100).unwrap(),
+    );
+    state.mixing.pruned = true;
+    state.mixing.certified_attractor = true;
+
+    let decision = CatalogPolicy::decide(state);
+    assert_eq!(decision.action, PolicyAction::ContinueLocal);
+    assert_eq!(decision.reason, PolicyReason::CertifiedAttractor);
+}
+
+#[test]
+fn a_certified_attractor_is_not_left_on_stall() {
+    let (census, basin_id) = census_with_repeated_visits(21);
+    let mut state = input(
+        ActiveCatalogRelation::Incumbent,
+        CensusEvidence::from_census(&census, Some(basin_id)),
+        AggregateProgress::new(90, 100).unwrap(),
+    );
+    state.local_stall_slices = 8;
+    state.mixing.certified_attractor = true;
+
+    let decision = CatalogPolicy::decide(state);
+    assert_eq!(decision.action, PolicyAction::ContinueLocal);
+    assert_eq!(decision.reason, PolicyReason::CertifiedAttractor);
+    assert_eq!(decision.reason.code(), "certified_attractor");
+}
+
+#[test]
+fn a_certificate_does_not_yank_an_unrelated_replica() {
+    let (census, _) = census_with_repeated_visits(2);
+    let mut state = input(
+        ActiveCatalogRelation::Unrelated {
+            lower_energy_anchor: false,
+        },
+        CensusEvidence::from_census(&census, None),
+        AggregateProgress::new(20, 100).unwrap(),
+    );
+    state.mixing.certified_attractor = true;
+
+    let decision = CatalogPolicy::decide(state);
+    assert_eq!(decision.action, PolicyAction::Explore);
+    assert_eq!(decision.reason, PolicyReason::UnrelatedCatalogExplore);
 }
 
 #[test]
@@ -213,12 +462,27 @@ fn decision_table_covers_every_discrete_input_state() {
                                 progress,
                                 local_stall_slices,
                                 local_deepened,
+                                mixing: MixingEvidence::default(),
+                                leftover_lambda: 0.0,
+                                interface_rank: u32::MAX,
+                                interface_threshold: 0.0,
+                                occupied_family_count: 0,
+                                packing_saturated: false,
+                                leftover_dwell: false,
+                                ei_exhausted: false,
+                                min_families: 1,
+                                on_published_prize: false,
                             });
                             assert!(!decision.reason.code().is_empty());
                             if relation == ActiveCatalogRelation::Incumbent
                                 && validation == ValidationState::Validated
+                                && !local_deepened
                             {
-                                assert_eq!(decision.action, PolicyAction::ContinueLocal);
+                                if local_stall_slices >= 8 {
+                                    assert_eq!(decision.action, PolicyAction::Leave);
+                                } else {
+                                    assert_eq!(decision.action, PolicyAction::ContinueLocal);
+                                }
                             }
                         }
                     }

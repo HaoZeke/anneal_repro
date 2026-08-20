@@ -175,7 +175,6 @@ mod tests {
         WellTemperedBias::new(projector, mu, [-5.0, -5.0], [5.0, 5.0], 0.5, 1.0, 5.0, 32)
     }
 
-    #[test]
     /// The prune is exact, so it has to agree with an exhaustive scan on every
     /// query. A metric that reports no key is the exhaustive scan, which makes
     /// this a comparison of the two paths through the same code on the same
@@ -226,6 +225,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn potential_is_zero_before_deposit() {
         let b = identity_projector_2d();
         let s = array![0.0, 0.0];
@@ -373,10 +373,10 @@ impl<F: Fingerprint> BasinIndex<F> {
             // Exact, not a heuristic: the reverse triangle inequality says a
             // centre whose key differs by more than the radius is further away
             // than the radius, so skipping it cannot change the answer.
-            if let (Some(k), Some(ck)) = (dk, self.keys[i]) {
-                if (k - ck).abs() > self.merge_radius {
-                    continue;
-                }
+            if let (Some(k), Some(ck)) = (dk, self.keys[i])
+                && (k - ck).abs() > self.merge_radius
+            {
+                continue;
             }
             if self.metric.distance_bounded(c.view(), d, self.merge_radius) <= self.merge_radius {
                 return Some(i);

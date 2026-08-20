@@ -4,6 +4,8 @@
 //! owns the objective surface; this file only constructs the IS-A handle
 //! the search already knows how to take.
 
+#![allow(dead_code)]
+
 use eindir_core::ffi::{EindirObjectiveWrapper, eindir_objective_t};
 use libloading::{Library, Symbol};
 use rgpot_core::eindir::{rgpot_potential_free_eindir, rgpot_potential_new_eindir};
@@ -97,22 +99,22 @@ unsafe extern "C" fn xtb_callback(
     let mut energy = 0.0;
     let mut var = 0.0;
     kernel.evaluations += 1;
-    if let Some(path) = env_path("RGPOT_XTB_TRACE") {
-        if let Ok(mut trace) = File::create(path) {
-            let positions = unsafe { std::slice::from_raw_parts(pos, 3 * n) };
-            let atomic_numbers = unsafe { std::slice::from_raw_parts(z, n) };
-            let _ = writeln!(trace, "{n}");
-            let _ = writeln!(trace, "rgpot xtb evaluation {}", kernel.evaluations);
-            for i in 0..n {
-                let _ = writeln!(
-                    trace,
-                    "{} {:.17e} {:.17e} {:.17e}",
-                    atomic_numbers[i],
-                    positions[3 * i],
-                    positions[3 * i + 1],
-                    positions[3 * i + 2]
-                );
-            }
+    if let Some(path) = env_path("RGPOT_XTB_TRACE")
+        && let Ok(mut trace) = File::create(path)
+    {
+        let positions = unsafe { std::slice::from_raw_parts(pos, 3 * n) };
+        let atomic_numbers = unsafe { std::slice::from_raw_parts(z, n) };
+        let _ = writeln!(trace, "{n}");
+        let _ = writeln!(trace, "rgpot xtb evaluation {}", kernel.evaluations);
+        for i in 0..n {
+            let _ = writeln!(
+                trace,
+                "{} {:.17e} {:.17e} {:.17e}",
+                atomic_numbers[i],
+                positions[3 * i],
+                positions[3 * i + 1],
+                positions[3 * i + 2]
+            );
         }
     }
     let rc = unsafe {
@@ -156,16 +158,7 @@ unsafe extern "C" fn cuh2_callback(
     }
     let mut forces = vec![0.0; 3 * n];
     let mut energy = 0.0;
-    let rc = unsafe {
-        (kernel.force)(
-            n as i32,
-            pos,
-            z,
-            boxp,
-            forces.as_mut_ptr(),
-            &mut energy,
-        )
-    };
+    let rc = unsafe { (kernel.force)(n as i32, pos, z, boxp, forces.as_mut_ptr(), &mut energy) };
     if rc != 0 || !energy.is_finite() {
         return rgpot_status_t::RGPOT_INTERNAL_ERROR;
     }
@@ -228,10 +221,7 @@ impl RgpotObjective {
         let mut err = [0u8; 256];
         let pot = unsafe { create(&cfg, err.as_mut_ptr(), err.len()) };
         if pot.is_null() {
-            panic!(
-                "rgpot_xtb_create failed: {}",
-                String::from_utf8_lossy(&err)
-            );
+            panic!("rgpot_xtb_create failed: {}", String::from_utf8_lossy(&err));
         }
         let force =
             unsafe { std::mem::transmute::<Symbol<XtbForce>, Symbol<'static, XtbForce>>(force) };

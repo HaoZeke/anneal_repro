@@ -7,11 +7,21 @@
 //!
 //! Usage: `cargo run --release --example lj_cluster_search -- <n> <budget> <seeds>`
 
+// The driver keeps charged relax/gradient callbacks and complete catalog
+// evidence explicit at their call sites so campaign accounting stays visible.
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
+
 use anneal_core::bias::BasinBias;
 use anneal_core::catalog::euclidean_gradient_norm;
+#[cfg(feature = "bank-rpc")]
+use anneal_core::catalog::{
+    LeavePath, OccupancyLeaveTarget, occupancy_complete_at, occupancy_leave_target,
+    occupancy_retire_at, published_energy_score,
+};
 use anneal_core::methods::cluster_hopping::{
-    ClusterFingerprint, Config, Keying, Ledger, MoveLibrary, Outcome, QuenchStatus,
-    optimize_with_gradient, random_cluster, run_with_bias,
+    AcceptedTransition, ChainCheckpoint, CheckpointAction, ClusterFingerprint, Config, Keying,
+    Ledger, MoveLibrary, Outcome, QuenchStatus, random_cluster, run_with_bias,
+    run_with_bias_at_checkpoints,
 };
 use anneal_core::methods::csa_cluster::{self, BankConfig};
 use anneal_core::methods::warm_lbfgs::WarmLbfgs;
@@ -19,8 +29,38 @@ use anneal_core::terminate::Terminator;
 use ndarray::{Array1, ArrayView1};
 use std::io::{self, Write};
 
-#[cfg(feature = "ira")]
+#[cfg(all(feature = "ira", not(feature = "featomic")))]
 use anneal_core::shape::IraMetric;
+
+fn apply_boolean_options(cfg: &mut Config, opts: &[&str]) {
+    let height = opts.contains(&"height");
+    let noheight = opts.contains(&"noheight");
+    assert!(
+        !(height && noheight),
+        "height and noheight are contradictory"
+    );
+    cfg.adaptive_height = (cfg.adaptive_height || height) && !noheight;
+
+    let climb = opts.contains(&"climb");
+    let noclimb = opts.contains(&"noclimb");
+    assert!(!(climb && noclimb), "climb and noclimb are contradictory");
+    cfg.escape_on_stall = (cfg.escape_on_stall || climb) && !noclimb;
+
+    let sym = opts.contains(&"sym");
+    let nosym = opts.contains(&"nosym");
+    assert!(!(sym && nosym), "sym and nosym are contradictory");
+    cfg.symmetrise_on_stall = (cfg.symmetrise_on_stall || sym) && !nosym;
+}
+
+/// Occupancy catalog: leftover-SOAP packing key plus AS-KMC height
+/// on the occupied well. Not the paper-budget recommended hop.
+fn apply_occupancy_superbasin(cfg: &mut Config, n: usize) {
+    let sb = Config::packing_superbasin(n);
+    cfg.adaptive_height = sb.adaptive_height;
+    cfg.height_revisits = sb.height_revisits;
+    cfg.keying = sb.keying;
+    cfg.merge_radius = sb.merge_radius;
+}
 
 /// Lennard-Jones value and gradient in reduced units, no cutoff.
 fn lj(x: ArrayView1<f64>) -> (f64, Array1<f64>) {
@@ -47,6 +87,434 @@ fn lj(x: ArrayView1<f64>) -> (f64, Array1<f64>) {
         }
     }
     (e, g)
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_recommended_options_preserve_default_true_mechanisms() {
+        let mut cfg = Config::recommended(75);
+        apply_boolean_options(&mut cfg, &["rec", "catalog"]);
+        assert!(!cfg.adaptive_height);
+        assert!(!cfg.escape_on_stall);
+    }
+
+    #[test]
+    fn explicit_negative_options_disable_default_true_mechanisms() {
+        let mut cfg = Config::recommended(75);
+        apply_boolean_options(&mut cfg, &["rec", "noheight", "noclimb", "nosym"]);
+        assert!(!cfg.adaptive_height);
+        assert!(!cfg.escape_on_stall);
+        assert!(!cfg.symmetrise_on_stall);
+    }
+
+    #[test]
+    fn positive_options_add_mechanisms_to_plain_configuration() {
+        let mut cfg = Config::for_cluster(75);
+        apply_boolean_options(&mut cfg, &["height", "climb"]);
+        assert!(cfg.adaptive_height);
+        assert!(cfg.escape_on_stall);
+    }
+
+    #[test]
+    fn occupancy_catalog_builds_soap_packing_superbasins() {
+        let mut cfg = Config::recommended(75);
+        apply_boolean_options(&mut cfg, &["rec", "catalog"]);
+        apply_occupancy_superbasin(&mut cfg, 75);
+        assert!(cfg.adaptive_height);
+        assert_eq!(cfg.height_revisits, 20.0);
+        #[cfg(feature = "featomic")]
+        assert_eq!(cfg.keying, Keying::SoapPacking);
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn cooperative_policy_point_is_the_live_chain_endpoint() {
+        let current = Array1::from(vec![1.0, 2.0, 3.0]);
+        let (state, energy) = cooperative_policy_point(current.view(), -7.5);
+
+        assert_eq!(state, current);
+        assert_eq!(energy, -7.5);
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn cooperative_population_point_is_the_post_policy_live_endpoint() {
+        let transported = Array1::from(vec![4.0, 5.0, 6.0]);
+        let (state, energy) = cooperative_population_point(transported.view(), -9.25);
+
+        assert_eq!(state, transported);
+        assert_eq!(energy, -9.25);
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn fixed_probe_is_seeded_target_blind_and_translation_free() {
+        let current = Array1::from(vec![0.0; 12]);
+        let mut first_rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(71);
+        let mut second_rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(71);
+        let first = fixed_probe_trial(current.view(), 0.2, &mut first_rng).unwrap();
+        let second = fixed_probe_trial(current.view(), 0.2, &mut second_rng).unwrap();
+
+        assert_eq!(first, second);
+        assert_ne!(first, current);
+        for axis in 0..3 {
+            let mean = (0..4).map(|atom| first[3 * atom + axis]).sum::<f64>() / 4.0;
+            assert!(mean.abs() < 1e-12);
+        }
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn validated_adaptive_edge_builds_both_coordinator_endpoints() {
+        let cfg = Config::for_cluster(2);
+        let signature = anneal_core::catalog::lj::system_signature(2).unwrap();
+        let descriptor_space = anneal_core::catalog::lj::descriptor_space();
+        let separation = 2.0_f64.powf(1.0 / 6.0);
+        let source = Array1::from(vec![0.0, 0.0, 0.0, separation, 0.0, 0.0]);
+        let destination = Array1::from(vec![0.0, 0.0, 0.0, 0.0, separation, 0.0]);
+        let (source_energy, source_gradient) = lj(source.view());
+        let (destination_energy, destination_gradient) = lj(destination.view());
+        let transition = AcceptedTransition {
+            hop: 3,
+            action: "surface_relocate".into(),
+            from_energy: source_energy,
+            to_energy: destination_energy,
+            from_state: source.clone(),
+            from_gradient: Some(source_gradient),
+            to_state: destination.clone(),
+            to_gradient: Some(destination_gradient),
+            validated: true,
+            adopted: true,
+        };
+
+        let (from, to) = lj_transition_candidates(
+            &descriptor_space,
+            &signature.atomic_numbers,
+            0,
+            11,
+            12,
+            71,
+            400,
+            &transition,
+        )
+        .unwrap();
+
+        assert_eq!(from.coordinates, source.to_vec());
+        assert_eq!(to.coordinates, destination.to_vec());
+        assert_eq!(from.event_sequence, 11);
+        assert_eq!(to.event_sequence, 12);
+        assert!(from.gradient_norm < cfg.record_gradient);
+        assert!(to.gradient_norm < cfg.record_gradient);
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn contiguous_adaptive_path_registers_one_source_then_adopts_each_edge() {
+        let signature = anneal_core::catalog::lj::system_signature(2).unwrap();
+        let descriptor_space = anneal_core::catalog::lj::descriptor_space();
+        let separation = 2.0_f64.powf(1.0 / 6.0);
+        let first = Array1::from(vec![0.0, 0.0, 0.0, separation, 0.0, 0.0]);
+        let second = Array1::from(vec![0.0, 0.0, 0.0, 0.0, separation, 0.0]);
+        let third = Array1::from(vec![0.0, 0.0, 0.0, -separation, 0.0, 0.0]);
+        let (first_energy, first_gradient) = lj(first.view());
+        let (second_energy, second_gradient) = lj(second.view());
+        let (third_energy, third_gradient) = lj(third.view());
+        let transitions = vec![
+            AcceptedTransition {
+                hop: 3,
+                action: "surface_relocate".into(),
+                from_energy: first_energy,
+                to_energy: second_energy,
+                from_state: first,
+                from_gradient: Some(first_gradient),
+                to_state: second.clone(),
+                to_gradient: Some(second_gradient.clone()),
+                validated: true,
+                adopted: true,
+            },
+            AcceptedTransition {
+                hop: 4,
+                action: "shell_rotate".into(),
+                from_energy: second_energy,
+                to_energy: third_energy,
+                from_state: second,
+                from_gradient: Some(second_gradient),
+                to_state: third,
+                to_gradient: Some(third_gradient),
+                validated: true,
+                adopted: true,
+            },
+        ];
+        let mut sequence = 20;
+
+        let operations = adaptive_catalog_operations(
+            &descriptor_space,
+            &signature.atomic_numbers,
+            0,
+            &mut sequence,
+            71,
+            400,
+            &transitions,
+        );
+
+        assert_eq!(sequence, 23);
+        assert_eq!(operations.len(), 3);
+        assert!(matches!(
+            operations[0],
+            AdaptiveCatalogOperation::RegisterCurrent(_)
+        ));
+        assert!(matches!(
+            &operations[1],
+            AdaptiveCatalogOperation::Adopt { action, .. } if action == "surface_relocate"
+        ));
+        assert!(matches!(
+            &operations[2],
+            AdaptiveCatalogOperation::Adopt { action, .. } if action == "shell_rotate"
+        ));
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn shared_crossing_is_aligned_into_the_live_lj_frame() {
+        let crossing = anneal_core::catalog_rpc::BoundaryCrossingRecord {
+            action: "surface_relocate".into(),
+            from: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            to: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0],
+            source_basin: 3,
+            destination_basin: 7,
+        };
+        let current = Array1::from(vec![3.0, 4.0, 0.0, 3.0, 5.0, 0.0, 2.0, 4.0, 0.0]);
+        let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(71);
+
+        let proposal =
+            boundary_crossing_trial(current.view(), &crossing, 0.0, 10.0, &mut rng).unwrap();
+
+        let expected = [3.0, 4.0, 0.0, 3.0, 5.0, 0.0, 1.0, 4.0, 0.0];
+        for (actual, expected) in proposal.iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-8);
+        }
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn population_sibling_uses_seeded_boundary_transport() {
+        let crossing = anneal_core::catalog_rpc::BoundaryCrossingRecord {
+            action: "shell_rotate".into(),
+            from: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            to: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0],
+            source_basin: 3,
+            destination_basin: 7,
+        };
+        let parent = Array1::from(vec![3.0, 4.0, 0.0, 3.0, 5.0, 0.0, 2.0, 4.0, 0.0]);
+
+        let first = population_boundary_trial(parent.view(), &crossing, 0.05, 10.0, 71).unwrap();
+        let second = population_boundary_trial(parent.view(), &crossing, 0.05, 10.0, 71).unwrap();
+
+        assert_eq!(first, second);
+        assert_ne!(first, parent);
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn population_assignment_never_clones_a_parent_minimum() {
+        let live = Array1::from(vec![3.0, 4.0, 0.0, 3.0, 5.0, 0.0, 2.0, 4.0, 0.0]);
+        let parent = Array1::from(vec![8.0, 1.0, 0.0, 8.0, 2.0, 0.0, 7.0, 1.0, 0.0]);
+
+        let next = population_region_trial(live.view(), None, 0.05, 10.0, 71);
+
+        assert_eq!(next, live);
+        assert_ne!(next, parent);
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn pending_population_epoch_polls_after_another_local_slice() {
+        let mut progress = PopulationEpochProgress::default();
+
+        assert_eq!(progress.action(true, true), PopulationEpochAction::Submit);
+        progress.observe_pending();
+        assert_eq!(progress.action(true, true), PopulationEpochAction::Poll);
+        assert_eq!(progress.epoch(), 0);
+
+        progress.observe_ready();
+        assert_eq!(progress.epoch(), 1);
+        assert_eq!(
+            progress.action(false, false),
+            PopulationEpochAction::LocalWork
+        );
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn active_checkpoint_schedules_population_from_charged_work() {
+        let mut progress = PopulationEpochProgress::default();
+
+        assert_eq!(
+            active_population_action(&progress, 999, 2_001, 1_000, true),
+            PopulationEpochAction::LocalWork
+        );
+        assert_eq!(
+            active_population_action(&progress, 1_000, 2_000, 1_000, true),
+            PopulationEpochAction::Submit
+        );
+
+        progress.observe_pending();
+        assert_eq!(
+            active_population_action(&progress, 1_500, 1_500, 1_000, false),
+            PopulationEpochAction::Poll
+        );
+
+        progress.observe_ready();
+        assert_eq!(
+            active_population_action(&progress, 1_999, 1_001, 1_000, true),
+            PopulationEpochAction::LocalWork
+        );
+        assert_eq!(
+            active_population_action(&progress, 2_000, 1_000, 1_000, true),
+            PopulationEpochAction::Submit
+        );
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn a_barrier_without_a_representative_abstains_rather_than_working_locally() {
+        // The epoch requires every replica. A replica that reaches the
+        // barrier with nothing valid to submit and quietly does local work
+        // instead leaves the replicas that did submit polling until their
+        // budgets drain, which is the deadlock this reports.
+        let progress = PopulationEpochProgress::default();
+
+        assert_eq!(
+            active_population_action(&progress, 1_000, 2_000, 1_000, false),
+            PopulationEpochAction::Abstain
+        );
+        assert_eq!(
+            active_population_action(&progress, 1_000, 2_000, 1_000, true),
+            PopulationEpochAction::Submit
+        );
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn active_checkpoint_catches_up_missed_epochs_at_the_terminal_boundary() {
+        let mut progress = PopulationEpochProgress::default();
+        progress.observe_ready();
+
+        assert_eq!(
+            active_population_action(&progress, 3_000, 0, 1_000, true),
+            PopulationEpochAction::Submit
+        );
+
+        progress.observe_ready();
+        assert_eq!(
+            active_population_action(&progress, 3_000, 0, 1_000, true),
+            PopulationEpochAction::LocalWork
+        );
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn active_checkpoint_resolves_a_pending_population_barrier() {
+        use anneal_core::cooperative_search::PopulationSynchronizationOutcome;
+
+        let mut polls = 0;
+        let outcome = resolve_population_barrier(
+            PopulationSynchronizationOutcome::Pending {
+                submitted: 1,
+                required: 4,
+            },
+            || {
+                polls += 1;
+                if polls == 1 {
+                    PopulationSynchronizationOutcome::Pending {
+                        submitted: 3,
+                        required: 4,
+                    }
+                } else {
+                    PopulationSynchronizationOutcome::Rejected
+                }
+            },
+        );
+
+        assert_eq!(outcome, PopulationSynchronizationOutcome::Rejected);
+        assert_eq!(polls, 2);
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    fn open_epoch_retries(
+        outcome: &anneal_core::cooperative_search::PopulationSynchronizationOutcome,
+    ) -> bool {
+        matches!(
+            outcome,
+            anneal_core::cooperative_search::PopulationSynchronizationOutcome::Pending { .. }
+                | anneal_core::cooperative_search::PopulationSynchronizationOutcome::Rejected
+        )
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn rejected_join_stays_pending_and_retries_at_the_next_checkpoint() {
+        use anneal_core::cooperative_search::PopulationSynchronizationOutcome;
+
+        // Mid-run join rejection is not an exit. The replica stays on
+        // the open epoch and polls (retries join) after more local work,
+        // the same as a pending barrier. Abstaining would retire it.
+        let mut progress = PopulationEpochProgress::default();
+        assert!(open_epoch_retries(
+            &PopulationSynchronizationOutcome::Rejected
+        ));
+        assert!(open_epoch_retries(
+            &PopulationSynchronizationOutcome::Pending {
+                submitted: 1,
+                required: 4,
+            }
+        ));
+        assert!(!open_epoch_retries(
+            &PopulationSynchronizationOutcome::Unaddressed
+        ));
+        progress.observe_pending();
+
+        assert_eq!(progress.epoch(), 0);
+        assert_eq!(progress.action(true, true), PopulationEpochAction::Poll);
+        assert_eq!(
+            active_population_action(&progress, 1_000, 2_000, 1_000, true),
+            PopulationEpochAction::Poll
+        );
+        assert_ne!(
+            active_population_action(&progress, 1_000, 2_000, 1_000, true),
+            PopulationEpochAction::Abstain
+        );
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn quenched_transport_destination_keeps_its_action_label() {
+        let signature = anneal_core::catalog::lj::system_signature(2).unwrap();
+        let descriptor_space = anneal_core::catalog::lj::descriptor_space();
+        let separation = 2.0_f64.powf(1.0 / 6.0);
+        let state = Array1::from(vec![0.0, 0.0, 0.0, separation, 0.0, 0.0]);
+        let (energy, gradient) = lj(state.view());
+
+        let (action, candidate) = boundary_transition_destination(
+            &descriptor_space,
+            &signature.atomic_numbers,
+            0,
+            11,
+            71,
+            400,
+            energy,
+            state.view(),
+            gradient.view(),
+        )
+        .unwrap();
+
+        assert_eq!(action, "boundary_transport");
+        assert_eq!(candidate.coordinates, state.to_vec());
+        assert!(candidate.quench_converged);
+    }
 }
 
 /// Value and gradient, charged to the ledger, or `None` when it is spent.
@@ -130,7 +598,8 @@ fn lj_partial_grad(x: ndarray::ArrayView1<f64>, moved: &[usize]) -> Array1<f64> 
     g
 }
 
-/// Published global minima, for reporting only; nothing steers by these.
+/// Published global minima. A score for known hurdles; occupancy
+/// does not stop on these numbers.
 fn reference(n: usize) -> Option<f64> {
     Some(match n {
         13 => -44.326801,
@@ -509,9 +978,19 @@ fn main() {
     cfg.shape_keyed = opts.contains(&"shape");
     cfg.budget_window = opts.contains(&"bfwt");
     cfg.allocate_moves = cfg.allocate_moves || opts.contains(&"thompson");
-    cfg.adaptive_height = opts.contains(&"height");
+    apply_boolean_options(&mut cfg, &opts);
+    if std::env::var("CATALOG_RPC")
+        .ok()
+        .is_some_and(|value| !value.is_empty())
+    {
+        apply_occupancy_superbasin(&mut cfg, n);
+    }
     cfg.anneal_diversity = opts.contains(&"csa");
     cfg.path_on_stall = opts.contains(&"path");
+    // Stall exits through the recorded basin entry, named so it is
+    // measurable against the Lanczos climb rather than replacing it.
+    cfg.trail_on_stall = opts.contains(&"trail")
+        || std::env::var("CLUSTER_TRAIL_EXIT").is_ok_and(|value| value == "1");
     // Do not clobber Config::recommended: that hop already turns the
     // return screen on. The flag only adds it to for_cluster.
     if opts.contains(&"rscreen") {
@@ -525,10 +1004,10 @@ fn main() {
         cfg.soap_class_residual = false;
         println!("  SOAP residual: mean (2p-mu)");
     }
-    if cfg.soap_hop {
+    if cfg.soap_mode != anneal_core::methods::cluster_hopping::SoapProposalMode::Off {
         #[cfg(feature = "featomic")]
         println!(
-            "  SOAP hop: SOFI C5 residual while fivefold, else featomic packing-mean kick / leftover, l>=5, no 421/fcc"
+            "  SOAP hop: observed-cloud featomic leftover / packing-mean kick, l>=5, no named morphology or prototype"
         );
         #[cfg(feature = "ira")]
         println!(
@@ -544,7 +1023,6 @@ fn main() {
         println!("  SOAP hop: in-crate leftover (rebuild with --features featomic)");
     }
     cfg.minima_hopping = opts.contains(&"mh");
-    cfg.escape_on_stall = opts.contains(&"climb");
     // The radius read off the search's own step length rather than swept.
     cfg.calibrate_radius = opts.contains(&"calib");
     // The walker restarted, the landscape memory kept.
@@ -599,17 +1077,17 @@ fn main() {
     }
     // The screening pass is the quench, so its length is the one number that
     // decides whether the chain moves on the transformed landscape at all.
-    if let Ok(v) = std::env::var("SCREEN_STEPS") {
-        if let Ok(k) = v.parse::<usize>() {
-            cfg.screen_steps = k;
-            println!("  screen steps {k}");
-        }
+    if let Ok(v) = std::env::var("SCREEN_STEPS")
+        && let Ok(k) = v.parse::<usize>()
+    {
+        cfg.screen_steps = k;
+        println!("  screen steps {k}");
     }
-    if let Ok(v) = std::env::var("FLAT_QUANTILE") {
-        if let Ok(q) = v.parse::<f64>() {
-            cfg.flat_quantile = q;
-            println!("  flat below the {q} quantile of each sweep");
-        }
+    if let Ok(v) = std::env::var("FLAT_QUANTILE")
+        && let Ok(q) = v.parse::<f64>()
+    {
+        cfg.flat_quantile = q;
+        println!("  flat below the {q} quantile of each sweep");
     }
     // The move chosen from the structure the chain is standing on.
     cfg.contextual_moves = opts.contains(&"ctx");
@@ -649,17 +1127,17 @@ fn main() {
     // icosahedral funnel never fills: a run can spend ninety-eight thousand
     // hops inside it without a single improvement. A radius that merges the
     // variants of a funnel into one basin puts the same deposits in one place.
-    if let Ok(v) = std::env::var("MERGE_RADIUS") {
-        if let Ok(r) = v.parse::<f64>() {
-            cfg.merge_radius = r;
-            println!("  merge radius {r}");
-        }
+    if let Ok(v) = std::env::var("MERGE_RADIUS")
+        && let Ok(r) = v.parse::<f64>()
+    {
+        cfg.merge_radius = r;
+        println!("  merge radius {r}");
     }
-    if let Ok(h) = std::env::var("BIAS_HEIGHT") {
-        if let Ok(v) = h.parse::<f64>() {
-            cfg.bias_height = v;
-            println!("  bias height {v}");
-        }
+    if let Ok(h) = std::env::var("BIAS_HEIGHT")
+        && let Ok(v) = h.parse::<f64>()
+    {
+        cfg.bias_height = v;
+        println!("  bias height {v}");
     }
     if !opts.is_empty() {
         println!("  mechanisms: {}", opts.join(", "));
@@ -673,6 +1151,14 @@ fn main() {
             "  keying on IRA shape distance, merge radius {} (a length)",
             cfg.merge_radius
         );
+    }
+    if let Ok(path) = std::env::var("ANNEAL_RESOLVED_CONFIG") {
+        std::fs::write(
+            &path,
+            cfg.resolved_json()
+                .expect("serialize resolved configuration"),
+        )
+        .unwrap_or_else(|error| panic!("write resolved configuration {path}: {error}"));
     }
 
     // The bank arm. Runs the same chains under the same total budget, with
@@ -804,14 +1290,69 @@ fn main() {
             };
             let mut boundary_energy = f;
             let mut validated_gradient = None;
+            let mut xr = xr;
             if led.charge() {
-                let (fresh_energy, g) = lj(xr.view());
+                let (fresh_energy, mut g) = lj(xr.view());
                 boundary_energy = fresh_energy;
-                if euclidean_gradient_norm(g.as_slice().expect("LJ gradient is contiguous")) < 1e-5
-                {
+                let mut gnorm =
+                    euclidean_gradient_norm(g.as_slice().expect("LJ gradient is contiguous"));
+                // The share tolerance is a Euclidean bound over every
+                // component, which sits severalfold above the max-abs a
+                // converged relaxation reports on larger systems, so a fixed
+                // step count that satisfies one size stalls just short on
+                // another. A relaxation that lands near the bound therefore
+                // continues in bounded chunks until it crosses it or proves
+                // it will not, exactly as the census calibration converged
+                // its own quenches. Only near-minima enter this loop, so the
+                // cost lands on the rare states worth validating.
+                let mut chunks = 0;
+                while (1e-5..1e-3).contains(&gnorm) && chunks < 10 && led.remaining() > 0 {
+                    // A stalled line search poisons the curvature memory; a
+                    // restarted optimizer descends where a warm one stands
+                    // still, which is the difference between the plateau a
+                    // whisker above the bound and crossing it.
+                    opt.forget();
+                    let (fc, xc, _) = opt.minimize(xr.view(), 500, |v| charged(led, v));
+                    boundary_energy = fc;
+                    xr = xc;
+                    if !led.charge() {
+                        break;
+                    }
+                    let (fe, ge) = lj(xr.view());
+                    boundary_energy = fe;
+                    gnorm =
+                        euclidean_gradient_norm(ge.as_slice().expect("LJ gradient is contiguous"));
+                    g = ge;
+                    chunks += 1;
+                    // The last few percent yield to plain steepest descent
+                    // with a fixed small step when the quasi-Newton stalls:
+                    // near a minimum the gradient direction is exact enough
+                    // and each step is one charged evaluation.
+                    let mut descents = 0;
+                    while (1e-5..3e-5).contains(&gnorm) && descents < 200 && led.charge() {
+                        // Fixed step alpha = 0.01 sits well under the
+                        // stability bound 2 over the stiffest LJ curvature,
+                        // so every mode contracts and the few percent above
+                        // the bound take tens of one-evaluation steps.
+                        for (value, gradient) in xr.iter_mut().zip(g.iter()) {
+                            *value -= 0.01 * gradient;
+                        }
+                        let (fe, ge) = lj(xr.view());
+                        boundary_energy = fe;
+                        gnorm = euclidean_gradient_norm(
+                            ge.as_slice().expect("LJ gradient is contiguous"),
+                        );
+                        g = ge;
+                        descents += 1;
+                    }
+                }
+                if gnorm < 1e-5 {
                     converged += 1;
                     validated_gradient = Some(g);
                 } else {
+                    if std::env::var("ANNEAL_POLISH_TRACE").is_ok() && chunks > 0 {
+                        eprintln!("POLISH_PLATEAU gnorm {gnorm:.3e} after {chunks} chunks");
+                    }
                     capped += 1;
                 }
             } else {
@@ -1033,8 +1574,8 @@ fn main() {
                     "seed {seed} returned {} coordinates for {n} points",
                     x.len()
                 );
-                let (mut e, g) = lj(x.view());
-                let mut gmax = g.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+                let (e, g) = lj(x.view());
+                let gmax = g.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
                 // A hop quench can stop short of a minimum and still be
                 // recorded when the driver did not pass a gradient to the
                 // recordable guard. Finish the relaxation off the ledger
@@ -1145,6 +1686,7 @@ fn main() {
                 .unwrap_or_else(|| "NO STATE".into()),
             if hit { "  SOLVED" } else { "" }
         );
+        let _ = io::stdout().flush();
     }
     // Both counts, since a force budget and a hop budget are different
     // contests and the literature reports hops.
@@ -1255,7 +1797,7 @@ fn leave_known_packing<R: rand::Rng + ?Sized>(
             None,
             rng,
         );
-        return y;
+        y
     }
     #[cfg(not(feature = "featomic"))]
     {
@@ -1265,6 +1807,125 @@ fn leave_known_packing<R: rand::Rng + ?Sized>(
 }
 
 #[cfg(feature = "bank-rpc")]
+fn remember_packing_well(
+    x: ArrayView1<f64>,
+    rcut: f64,
+    species: Option<&[u32]>,
+    wells: &mut Vec<Array1<f64>>,
+) {
+    #[cfg(feature = "featomic")]
+    {
+        let well = anneal_core::featomic_hop::soap_cloud_mean(x, rcut, species, None);
+        let known = wells.iter().any(|stored| {
+            stored.len() == well.len()
+                && stored
+                    .iter()
+                    .zip(well.iter())
+                    .map(|(a, b)| (a - b) * (a - b))
+                    .sum::<f64>()
+                    .sqrt()
+                    < anneal_core::featomic_hop::SOAP_PACK_MERGE
+        });
+        if !known && !well.is_empty() {
+            wells.push(well);
+            if wells.len() > 30 {
+                wells.remove(0);
+            }
+            anneal_core::featomic_hop::set_packing_archive(wells.clone());
+        }
+    }
+    #[cfg(not(feature = "featomic"))]
+    {
+        let _ = (x, rcut, species, wells);
+    }
+}
+
+fn leave_packing_state<R: rand::Rng + ?Sized>(
+    x: ArrayView1<f64>,
+    rmsd: f64,
+    wells: &[Array1<f64>],
+    rcut: f64,
+    species: Option<&[u32]>,
+    rng: &mut R,
+) -> Array1<f64> {
+    #[cfg(feature = "featomic")]
+    {
+        if !wells.is_empty() {
+            return anneal_core::featomic_hop::step_into_hole(
+                x,
+                wells,
+                anneal_core::featomic_hop::SOAP_PACK_MERGE,
+                rcut,
+                species,
+                None,
+                rng,
+            );
+        }
+        let _ = (rcut, species);
+    }
+    #[cfg(not(feature = "featomic"))]
+    {
+        let _ = (wells, rcut, species, rng);
+    }
+    anneal_core::soap::step_away_fivefold_measured(x, rmsd)
+}
+
+/// Walk coordinates so leftover-SOAP / ACE follows the coordinator hole
+/// in the shared occupied cloud. That hole is the ensemble superbasin
+/// list, not this replica's private well trail.
+#[cfg(feature = "bank-rpc")]
+fn step_toward_catalog_hole(
+    x: ArrayView1<f64>,
+    target: &[f64],
+    space: &anneal_core::descriptor_space::DescriptorSpace,
+    species: Option<&[u32]>,
+    length_scale: f64,
+) -> Option<Array1<f64>> {
+    use anneal_core::catalog_policy::proposal::pullback_increment;
+    use anneal_core::descriptor_space::pullback::{PullbackConfig, PullbackConstraints};
+    if target.is_empty() || !length_scale.is_finite() || length_scale <= 0.0 {
+        return None;
+    }
+    let mut cur = x.to_owned();
+    let constraints = PullbackConstraints {
+        frozen_coordinates: vec![false; cur.len()],
+        rigid_group_labels: Vec::new(),
+        remove_translation: true,
+    };
+    let config = PullbackConfig {
+        damping: 1e-3,
+        trust_radius: 2.0,
+        length_scale,
+    };
+    let weights = Array1::ones(target.len());
+    let target = Array1::from(target.to_vec());
+    let mut moved = false;
+    for _ in 0..8 {
+        let desc = space.describe(cur.view(), species).ok()?;
+        if desc.values().len() != target.len() {
+            return None;
+        }
+        let increment = &target - &Array1::from(desc.values().to_vec());
+        let inc_norm = increment.iter().map(|z| z * z).sum::<f64>().sqrt();
+        if inc_norm < 1e-8 {
+            break;
+        }
+        let jacobian = space.jacobian_analytic(cur.view(), species).ok()?;
+        let pulled = pullback_increment(
+            jacobian.view(),
+            increment.view(),
+            weights.view(),
+            Some(cur.view()),
+            &constraints,
+            config,
+        )
+        .ok()?;
+        cur = &cur + pulled.step();
+        moved = true;
+    }
+    moved.then_some(cur)
+}
+
 fn packing_of(x: ArrayView1<f64>, cfg: &Config) -> Array1<f64> {
     #[cfg(feature = "featomic")]
     {
@@ -1282,6 +1943,310 @@ fn packing_of(x: ArrayView1<f64>, cfg: &Config) -> Array1<f64> {
     }
 }
 
+#[cfg(test)]
+#[cfg(feature = "bank-rpc")]
+fn cooperative_policy_point(current: ArrayView1<f64>, current_energy: f64) -> (Array1<f64>, f64) {
+    (current.to_owned(), current_energy)
+}
+
+#[cfg(test)]
+#[cfg(feature = "bank-rpc")]
+fn cooperative_population_point(
+    current: ArrayView1<f64>,
+    current_energy: f64,
+) -> (Array1<f64>, f64) {
+    (current.to_owned(), current_energy)
+}
+
+#[cfg(feature = "bank-rpc")]
+/// Per-center class histogram of a state against a mutable codebook of
+/// environment leaders, leader-clustered at a fixed radius. The
+/// codebook grows as new local motifs appear, so histograms from
+/// different times share class identities.
+fn class_histogram(
+    state: ArrayView1<f64>,
+    leaders: &mut Vec<Array1<f64>>,
+    radius: f64,
+) -> std::collections::BTreeMap<usize, usize> {
+    use anneal_core::soap::{SoapSpec, local_nu3_z};
+    let rows = local_nu3_z(state, SoapSpec::default(), None);
+    let mut histogram = std::collections::BTreeMap::new();
+    for row_index in 0..rows.nrows() {
+        let row = rows.row(row_index);
+        let mut assigned = None;
+        for (class, leader) in leaders.iter().enumerate() {
+            let distance = row
+                .iter()
+                .zip(leader.iter())
+                .map(|(p, q)| (p - q) * (p - q))
+                .sum::<f64>()
+                .sqrt();
+            if distance <= radius {
+                assigned = Some(class);
+                break;
+            }
+        }
+        let class = assigned.unwrap_or_else(|| {
+            leaders.push(row.to_owned());
+            leaders.len() - 1
+        });
+        *histogram.entry(class).or_insert(0usize) += 1;
+    }
+    histogram
+}
+
+/// Normalized L1 distance between two class histograms.
+fn histogram_l1(
+    a: &std::collections::BTreeMap<usize, usize>,
+    b: &std::collections::BTreeMap<usize, usize>,
+) -> f64 {
+    let total_a = a.values().sum::<usize>().max(1) as f64;
+    let total_b = b.values().sum::<usize>().max(1) as f64;
+    let classes: std::collections::BTreeSet<usize> = a.keys().chain(b.keys()).copied().collect();
+    classes
+        .iter()
+        .map(|class| {
+            let p = *a.get(class).unwrap_or(&0) as f64 / total_a;
+            let q = *b.get(class).unwrap_or(&0) as f64 / total_b;
+            (p - q).abs()
+        })
+        .sum()
+}
+
+fn fixed_probe_trial<R: rand::Rng + ?Sized>(
+    current: ArrayView1<f64>,
+    scale: f64,
+    rng: &mut R,
+) -> Option<Array1<f64>> {
+    if current.is_empty() || !current.len().is_multiple_of(3) || !scale.is_finite() || scale <= 0.0
+    {
+        return None;
+    }
+    let atoms = current.len() / 3;
+    let mut displacement = Array1::zeros(current.len());
+    for coordinate in &mut displacement {
+        let u1 = rng.random::<f64>().max(1e-12);
+        let u2 = rng.random::<f64>();
+        *coordinate = scale * (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos();
+    }
+    for axis in 0..3 {
+        let mean = (0..atoms)
+            .map(|atom| displacement[3 * atom + axis])
+            .sum::<f64>()
+            / atoms as f64;
+        for atom in 0..atoms {
+            displacement[3 * atom + axis] -= mean;
+        }
+    }
+    Some(current.to_owned() + displacement)
+}
+
+#[cfg(feature = "bank-rpc")]
+/// The bridge region owning a descriptor: the nearest string image, or
+/// `None` when the descriptor sits farther than the tube radius from
+/// every image.
+fn bridge_region_of(images: &[f64], dim: usize, descriptor: &[f64], tube: f64) -> Option<usize> {
+    if dim == 0 || !images.len().is_multiple_of(dim) || images.is_empty() {
+        return None;
+    }
+    let mut best = 0usize;
+    let mut best_distance = f64::INFINITY;
+    for (index, image) in images.chunks_exact(dim).enumerate() {
+        let distance = image
+            .iter()
+            .zip(descriptor)
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+            .sqrt();
+        if distance < best_distance {
+            best_distance = distance;
+            best = index;
+        }
+    }
+    (best_distance <= tube).then_some(best)
+}
+
+#[cfg(feature = "bank-rpc")]
+fn boundary_crossing_trial<R: rand::Rng + ?Sized>(
+    current: ArrayView1<f64>,
+    crossing: &anneal_core::catalog_rpc::BoundaryCrossingRecord,
+    noise_scale: f64,
+    trust_radius: f64,
+    rng: &mut R,
+) -> Option<Array1<f64>> {
+    let crossing = anneal_core::boundary_transport::ObservedCrossing::new(
+        Array1::from_vec(crossing.from.clone()),
+        Array1::from_vec(crossing.to.clone()),
+    )
+    .ok()?;
+    let mut noise = Array1::zeros(current.len());
+    for coordinate in &mut noise {
+        let u1 = rng.random::<f64>().max(1e-12);
+        let u2 = rng.random::<f64>();
+        *coordinate = (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos();
+    }
+    anneal_core::boundary_transport::boundary_transport(
+        current,
+        &crossing,
+        noise.view(),
+        &anneal_core::boundary_transport::BoundaryTransportConfig {
+            noise_scale,
+            trust_radius,
+            frozen_coordinates: Vec::new(),
+            rigid_groups: Vec::new(),
+        },
+    )
+    .ok()
+}
+
+#[cfg(feature = "bank-rpc")]
+fn population_boundary_trial(
+    current: ArrayView1<f64>,
+    crossing: &anneal_core::catalog_rpc::BoundaryCrossingRecord,
+    noise_scale: f64,
+    trust_radius: f64,
+    draw: u64,
+) -> Option<Array1<f64>> {
+    let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(draw);
+    boundary_crossing_trial(current, crossing, noise_scale, trust_radius, &mut rng)
+}
+
+#[cfg(feature = "bank-rpc")]
+fn population_region_trial(
+    current: ArrayView1<f64>,
+    crossing: Option<&anneal_core::catalog_rpc::BoundaryCrossingRecord>,
+    noise_scale: f64,
+    trust_radius: f64,
+    draw: u64,
+) -> Array1<f64> {
+    crossing
+        .and_then(|crossing| {
+            population_boundary_trial(current, crossing, noise_scale, trust_radius, draw)
+        })
+        .unwrap_or_else(|| current.to_owned())
+}
+
+#[cfg(feature = "bank-rpc")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PopulationEpochAction {
+    /// The barrier is here but this replica has nothing valid to submit.
+    Abstain,
+    LocalWork,
+    Submit,
+    Poll,
+}
+
+#[cfg(feature = "bank-rpc")]
+#[derive(Debug, Default)]
+struct PopulationEpochProgress {
+    epoch: u64,
+    pending: bool,
+}
+
+#[cfg(feature = "bank-rpc")]
+impl PopulationEpochProgress {
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    fn action(
+        &self,
+        threshold_reached: bool,
+        representative_available: bool,
+    ) -> PopulationEpochAction {
+        if self.pending {
+            PopulationEpochAction::Poll
+        } else if threshold_reached && representative_available {
+            PopulationEpochAction::Submit
+        } else if threshold_reached {
+            // The barrier is here and this replica cannot produce a
+            // validated representative for it. Doing local work instead
+            // leaves every replica that has already submitted polling
+            // until its budget drains, because the epoch requires this
+            // one and it is not coming.
+            PopulationEpochAction::Abstain
+        } else {
+            PopulationEpochAction::LocalWork
+        }
+    }
+
+    fn observe_pending(&mut self) {
+        self.pending = true;
+    }
+
+    fn observe_ready(&mut self) {
+        self.pending = false;
+        self.epoch = self
+            .epoch
+            .checked_add(1)
+            .expect("population epoch must fit u64");
+    }
+}
+
+#[cfg(feature = "bank-rpc")]
+fn population_call(
+    result: Result<
+        anneal_core::cooperative_search::PopulationSynchronizationOutcome,
+        anneal_core::cooperative_search::CooperativeRunError,
+    >,
+) -> anneal_core::cooperative_search::PopulationSynchronizationOutcome {
+    match result {
+        Ok(outcome) => outcome,
+        Err(anneal_core::cooperative_search::CooperativeRunError::InvalidPopulationPlan {
+            ..
+        }) => anneal_core::cooperative_search::PopulationSynchronizationOutcome::Unaddressed,
+        Err(error) => {
+            panic!("population call must preserve cooperative invariants: {error}")
+        }
+    }
+}
+
+#[cfg(feature = "bank-rpc")]
+fn active_population_action(
+    progress: &PopulationEpochProgress,
+    charged: usize,
+    remaining: usize,
+    interval: usize,
+    representative_available: bool,
+) -> PopulationEpochAction {
+    assert!(interval > 0, "population interval must be positive");
+    let threshold = usize::try_from(
+        progress
+            .epoch()
+            .checked_add(1)
+            .and_then(|epoch| {
+                epoch.checked_mul(u64::try_from(interval).expect("population interval fits u64"))
+            })
+            .expect("population charged-work threshold must fit u64"),
+    )
+    .expect("population charged-work threshold must fit usize");
+    let budget = charged
+        .checked_add(remaining)
+        .expect("charged and remaining work must fit usize");
+    progress.action(
+        charged >= threshold && threshold < budget,
+        representative_available,
+    )
+}
+
+#[cfg(test)]
+#[cfg(feature = "bank-rpc")]
+fn resolve_population_barrier<F>(
+    mut outcome: anneal_core::cooperative_search::PopulationSynchronizationOutcome,
+    mut poll: F,
+) -> anneal_core::cooperative_search::PopulationSynchronizationOutcome
+where
+    F: FnMut() -> anneal_core::cooperative_search::PopulationSynchronizationOutcome,
+{
+    while matches!(
+        outcome,
+        anneal_core::cooperative_search::PopulationSynchronizationOutcome::Pending { .. }
+    ) {
+        outcome = poll();
+    }
+    outcome
+}
+
 /// One independently budgeted LJ replica against an isolated descriptor catalog.
 #[cfg(feature = "bank-rpc")]
 fn run_capnp_catalog(
@@ -1293,19 +2258,23 @@ fn run_capnp_catalog(
     endpoint: Option<&str>,
 ) -> Outcome {
     use anneal_core::catalog::lj::{descriptor_space, system_signature};
-    use anneal_core::catalog_policy::PolicyAction;
-    use anneal_core::catalog_rpc::CatalogIdentity;
+    use anneal_core::catalog_policy::{ActiveCatalogRelation, PolicyAction, PolicyReason};
     use anneal_core::catalog_rpc::client::{CatalogClient, ClientConfig};
+    use anneal_core::catalog_rpc::{BridgeAssignmentRecord, BridgeCrossingRecord};
+    use anneal_core::catalog_rpc::{
+        CatalogIdentity, INCUMBENT_SAMPLE_DRAW, SPARSE_SAMPLE_DRAW, TransitionDestination,
+    };
     use anneal_core::cooperative_search::ledger::ChargeKind;
     use anneal_core::cooperative_search::{
-        CatalogHoleOutcome, CatalogSampleOutcome, CooperativeRun, PolicyEvidenceOutcome,
-        PolicyRole, PopulationSynchronizationOutcome, ProposalFamily, RunManifest, SliceAdoption,
-        SliceQuench, SliceTrace, SliceValidation,
+        CatalogBoundaryOutcome, CatalogBridgeOutcome, CatalogHoleOutcome, CatalogSampleOutcome,
+        CooperativeRun, PolicyEvidenceOutcome, PolicyRole, PopulationSynchronizationOutcome,
+        ProposalFamily, RunManifest, SliceAdoption, SliceQuench, SliceTrace, SliceValidation,
+        TransitionRecordOutcome,
     };
     use anneal_core::methods::feynman_kac::{
         population_family_position, population_rejuvenation_draw,
     };
-    use rand::Rng;
+    use rand::{Rng, SeedableRng};
 
     let campaign = required_catalog_env("CATALOG_CAMPAIGN");
     let ensemble = required_catalog_env("CATALOG_ENSEMBLE");
@@ -1339,82 +2308,402 @@ fn run_capnp_catalog(
         }
     }
 
+    // Server brains: each replica process runs a raft node over the
+    // decree bus; the elected leader reads the coordinator's seam
+    // through the observer protocol on its own cadence, far slower
+    // than minimization, and proposes exploration decrees the group
+    // replicates. Chains apply the newest committed decree at their
+    // next checkpoint and never wait for one. Enabled by the brain
+    // environment; absent variables spawn nothing.
+    #[cfg(feature = "bank-rpc")]
+    let decree_slot: std::sync::Arc<
+        std::sync::Mutex<Option<anneal_core::raft::wire::ExplorationDecree>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(None));
+    #[cfg(feature = "bank-rpc")]
+    let brain_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(feature = "bank-rpc")]
+    let brain_handle = if let (Ok(listen), Ok(peers_raw)) = (
+        std::env::var("CATALOG_BRAIN_LISTEN"),
+        std::env::var("CATALOG_BRAIN_PEERS"),
+    ) {
+        use anneal_core::raft::wire::{
+            ExplorationDecree, ReplicaAssignment as DecreeAssignment, decode_decree, encode_decree,
+        };
+        use anneal_core::raft::{RaftNode, Role};
+        let mut peer_ids = Vec::new();
+        let mut peers = Vec::new();
+        for part in peers_raw.split(',').filter(|p| !p.is_empty()) {
+            let (peer_id, url) = part
+                .split_once('=')
+                .expect("CATALOG_BRAIN_PEERS holds id=url pairs");
+            let peer_id = peer_id
+                .parse::<u32>()
+                .expect("brain peer id must be an unsigned integer");
+            peer_ids.push(peer_id);
+            peers.push((peer_id, url.to_owned()));
+        }
+        let slot = std::sync::Arc::clone(&decree_slot);
+        let stop = std::sync::Arc::clone(&brain_stop);
+        let brain_endpoint = endpoint.map(str::to_owned);
+        let brain_campaign = campaign.clone();
+        let brain_ensemble = ensemble.clone();
+        let replica_count = peer_ids.len() + 1;
+        let brain_publish = std::env::var("CATALOG_BRAIN_PUBLISH").ok();
+        Some(std::thread::spawn(move || {
+            let bus = anneal_core::decree_bus::DecreeBus::new(replica, &listen, &peers)
+                .expect("brain bus must bind its own address");
+            // Observation is opt-in: without an address the brain
+            // opens no publisher and nothing watches it.
+            let bus = match brain_publish.as_deref() {
+                Some(url) => bus
+                    .publishing(url)
+                    .expect("brain publish address must bind"),
+                None => bus,
+            };
+            let mut node = RaftNode::new(replica, peer_ids, 200, 37);
+            let mut observer = None;
+            let mut now = 0u64;
+            let mut last_lead_work = 0u64;
+            let mut decree_sequence = 0u64;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                now += 1;
+                for (to, message) in node.tick(now) {
+                    let _ = bus.send(to, &message);
+                }
+                for (from, message) in bus.poll() {
+                    for (to, out) in node.receive(from, message, now) {
+                        let _ = bus.send(to, &out);
+                    }
+                }
+                for decree in node.take_committed() {
+                    if let Ok(decoded) = decode_decree(&decree.payload)
+                        && let Ok(mut held) = slot.lock()
+                    {
+                        *held = Some(decoded);
+                    }
+                }
+                // Leader duty every ~2 s of brain time: read the seam,
+                // decree the split.
+                if node.role() == Role::Leader
+                    && now.saturating_sub(last_lead_work) >= 200
+                    && let Some(endpoint) = brain_endpoint.as_deref()
+                {
+                    last_lead_work = now;
+                    if observer.is_none() {
+                        let identity = anneal_core::catalog_rpc::CatalogIdentity {
+                            campaign: brain_campaign.clone(),
+                            ensemble: brain_ensemble.clone(),
+                            replica: u32::MAX,
+                            signature_digest: [0; 32],
+                        };
+                        observer = endpoint.parse().ok().and_then(|address| {
+                            anneal_core::catalog_rpc::client::CatalogClient::connect(
+                                address,
+                                identity,
+                                anneal_core::catalog_rpc::client::ClientConfig::default(),
+                            )
+                            .ok()
+                            .map(|client| (client, 1u64))
+                        });
+                    }
+                    if let Some((client, sequence)) = observer.as_mut() {
+                        match client.observer_status(*sequence) {
+                            Ok(status) => {
+                                *sequence += 1;
+                                if let Some(seam) = status.seam {
+                                    decree_sequence += 1;
+                                    let assignments = (0..replica_count as u32)
+                                        .map(|member| DecreeAssignment {
+                                            replica: member,
+                                            right_side: false,
+                                            histogram_classes: Vec::new(),
+                                            histogram_masses: Vec::new(),
+                                            anchor_basin: seam.left_basin,
+                                            bridge_duty: false,
+                                            decree_index: decree_sequence,
+                                        })
+                                        .collect();
+                                    let decree = ExplorationDecree {
+                                        algebraic_connectivity: seam.algebraic_connectivity,
+                                        seam_conductance: seam.conductance,
+                                        left_basin: seam.left_basin,
+                                        right_basin: seam.right_basin,
+                                        assignments,
+                                    };
+                                    let _ = node.propose(encode_decree(&decree));
+                                }
+                            }
+                            Err(_) => {
+                                observer = None;
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+    } else {
+        None
+    };
+
     let mut run_cfg = cfg.clone();
     run_cfg.budget_window = true;
-    let slice = std::env::var("CATALOG_SLICE")
+    // An ensemble at one temperature is one search repeated. Spreading
+    // replicas across a geometric ladder is the reference answer to the
+    // funnel problem, so it is available here, opt-in: the recommended
+    // protocol leaves the temperature alone and the published runs used
+    // it that way, so this only applies when a ladder top is named.
+    if let Some(top) = std::env::var("CATALOG_TEMP_LADDER")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+    {
+        let rungs = std::env::var("CATALOG_BRAIN_PEERS")
+            .ok()
+            .map(|peers| peers.split(',').filter(|p| !p.is_empty()).count() + 1)
+            .unwrap_or(1);
+        let walked = anneal_core::replica_exchange::replica_temperature(
+            replica,
+            rungs,
+            run_cfg.temperature,
+            top,
+        );
+        println!(
+            "  temperature ladder rung {replica}/{rungs}: {walked:.4} (base {:.4} top {top:.4})",
+            run_cfg.temperature
+        );
+        run_cfg.temperature = walked;
+    }
+    if let Ok(hops) = std::env::var("CATALOG_MAX_HOPS") {
+        let hops: usize = hops
+            .parse()
+            .expect("CATALOG_MAX_HOPS must be a positive hop count");
+        assert!(hops >= 1, "CATALOG_MAX_HOPS must be a positive hop count");
+        run_cfg.max_hops = Some(hops);
+        println!("  hop cap {hops}");
+        println!("  leftover-SOAP TIS seats");
+        println!("  occupancy min families spectral");
+        println!("  occupancy leave archive hole");
+        println!(
+            "  gt stop packing  n>={}  p0<{}  families>=spectral  (coordinator occupancy_gt)",
+            anneal_core::catalog::PRODUCTION_MINIMUM_VISITS,
+            anneal_core::catalog::PRODUCTION_MAX_UNSEEN_MASS,
+        );
+    }
+    // Cooperative wells: the SOAP archive the hole step walks away
+    // from, fed with every minimum the coordinator hands this replica.
+    // Off only when CATALOG_COOP_WELLS=0.
+    let coop_wells_enabled = std::env::var("CATALOG_COOP_WELLS")
+        .ok()
+        .is_none_or(|value| value != "0");
+    // Shared bias: remote minima are handed back to the run loop for
+    // deposit into this chain's own well-tempered bias, so acceptance
+    // feels what the ensemble has visited continuously rather than only
+    // at steering decisions. Gated until the paired smoke measures it.
+    let shared_bias_enabled = std::env::var("CATALOG_SHARED_BIAS").is_ok_and(|v| v == "1");
+    // Bridge segments: when the coordinator has commissioned a bridge
+    // across the referee's seam, this replica takes a region assignment,
+    // jumps to a stored entry state when one exists, and reports every
+    // region change as a crossing. Confinement is soft: crossings are
+    // recorded rather than moves rejected, so the weights and the
+    // committor surrogate accumulate without touching the acceptance
+    // rule. Gated until the paired smoke measures it.
+    let bridge_enabled = std::env::var("CATALOG_BRIDGE").is_ok_and(|v| v == "1");
+    // Histogram screen: on stall, candidate escape perturbations are
+    // ranked by the novelty of their per-center class histogram against
+    // the chain's own visited histograms, and the most novel one is
+    // proposed. The measured basis: the sealed best is class-identical
+    // to the icosahedral reference while Marks separates by class
+    // counts alone, so distance in histogram space is exactly the
+    // direction a funnel exchange must move, named without naming any
+    // structure. Gated until the paired smoke measures it.
+    let histo_screen = std::env::var("CATALOG_HISTO_SCREEN").is_ok_and(|v| v == "1");
+    // Difficulty retargeting, the proof-of-work governor transplanted:
+    // a blockchain holds its block rate constant by adjusting the
+    // difficulty against measured production; here the measured
+    // quantity is ensemble basin discovery per force evaluation, from
+    // the exact census counters every policy reply already carries.
+    // When discovery dries up against the run's own history the
+    // exploration gain rises, scaling escape perturbations; recovery
+    // decays it back toward one. Self-relative, no structural prior,
+    // no protocol change. Gated until the paired smoke measures it.
+    let difficulty_enabled = std::env::var("CATALOG_DIFFICULTY").is_ok_and(|v| v == "1");
+    let mut difficulty_gain = 1.0_f64;
+    let mut governor_last: Option<(u64, u64)> = None;
+    let mut governor_ema: Option<f64> = None;
+    let histo_radius = std::env::var("CATALOG_HISTO_RADIUS")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(1.4);
+    let mut histo_leaders: Vec<Array1<f64>> = Vec::new();
+    let mut histo_history: std::collections::VecDeque<std::collections::BTreeMap<usize, usize>> =
+        std::collections::VecDeque::new();
+    // External MD segments: a burst of thermostatted dynamics from the
+    // live state, quenched through the ordinary proposal path, with the
+    // engine's force calls settled into the same ledger every other
+    // evaluation draws from. Diversity from physics rather than from
+    // the proposal family's geometry. Gated until measured.
+    let md_engine = std::env::var("CATALOG_MD_ENGINE").ok().and_then(|name| {
+        // LAMMPS runs in process through liblammps and needs no binary;
+        // GROMACS has no embeddable C API and needs its gmx path.
+        let binary = std::env::var("CATALOG_MD_BIN").unwrap_or_else(|_| {
+            assert_ne!(
+                name, "gromacs",
+                "CATALOG_MD_ENGINE=gromacs requires CATALOG_MD_BIN naming gmx"
+            );
+            String::new()
+        });
+        let workdir =
+            std::env::temp_dir().join(format!("anneal-md-{}-{}-{}", campaign, ensemble, replica));
+        let engine =
+            anneal_core::md_engine::engine_by_name(&name, std::path::Path::new(&binary), &workdir);
+        if engine.is_none() {
+            panic!("CATALOG_MD_ENGINE must be lammps or gromacs, got {name}");
+        }
+        engine
+    });
+    let md_steps = std::env::var("CATALOG_MD_STEPS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(500)
+        .max(1);
+    let md_temperature = std::env::var("CATALOG_MD_TEMP")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(1.2);
+    let mut active_bridge: Option<BridgeAssignmentRecord> = None;
+    let mut pending_deposits: Vec<Array1<f64>> = Vec::new();
+    let mut shared_wells: Vec<Array1<f64>> = Vec::new();
+    let coop_rcut = 3.5 * run_cfg.length_scale;
+    let coop_species = run_cfg.species.clone();
+    // A cooperative run must produce states at the share tolerance or the
+    // coordinator has nothing valid to hold; solo runs leave this off and
+    // keep the screened economy untouched.
+    // Extra local geometry optimization is a few hundred steps per
+    // record or visit, as Config::polish_records documents. Ten full
+    // quenches per improvement spend a short replica on one record.
+    run_cfg.polish_records = run_cfg.relax_steps;
+    let checkpoint_interval = std::env::var("CATALOG_SLICE")
         .or_else(|_| std::env::var("BANK_SLICE"))
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(500)
         .max(1);
-    let hole_samples = std::env::var("CATALOG_HOLE_SAMPLES")
+    let probe_interval = std::env::var("CATALOG_PROBE_INTERVAL")
         .ok()
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(256)
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(8)
         .max(1);
-    let minimum_population_interval = slice
+    let probe_scale = std::env::var("CATALOG_PROBE_SCALE")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(0.2 * run_cfg.length_scale);
+    let transport_noise = std::env::var("CATALOG_TRANSPORT_NOISE")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .unwrap_or(0.05 * run_cfg.length_scale);
+    let transport_radius = std::env::var("CATALOG_TRANSPORT_RADIUS")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(run_cfg.length_scale * (run_cfg.n_points as f64).sqrt());
+    let minimum_population_interval = checkpoint_interval
         .checked_mul(2)
         .and_then(|value| value.checked_add(2))
-        .expect("catalog slice must admit a charged-work population interval");
+        .expect("catalog checkpoint must admit a charged-work population interval");
     let population_interval = std::env::var("CATALOG_POPULATION_INTERVAL")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(50_000)
         .max(minimum_population_interval);
-    let last_population_threshold = ledger.budget().saturating_sub(4);
-    let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(seed);
+    let md_interval = std::env::var("CATALOG_MD_INTERVAL")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(32)
+        .max(1);
+    let bridge_interval = std::env::var("CATALOG_BRIDGE_INTERVAL")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(64)
+        .max(1);
+    let mut local_rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let mut probe_rng = rand::rngs::StdRng::seed_from_u64(seed ^ 0x90be_4a11_7a2e_0001);
+    let mut transport_rng = rand::rngs::StdRng::seed_from_u64(seed ^ 0xc04f_5a7a_109e_57a1);
+    let mut bridge_rng = rand::rngs::StdRng::seed_from_u64(seed ^ 0xb41d_6e55_0b41_d6e5);
+    let mut md_rng = rand::rngs::StdRng::seed_from_u64(seed ^ 0x3d5e_9a1c_44d0_77ff);
+    let mut histo_rng = rand::rngs::StdRng::seed_from_u64(seed ^ 0x715a_0c1a_5571_5a0c);
     let mut bias = BasinBias::new(
         ClusterFingerprint::of_config(&run_cfg, &Array1::zeros(0)),
         run_cfg.merge_radius,
         run_cfg.bias_height,
         run_cfg.bias_gamma,
     );
-    let mut current = random_cluster(run_cfg.n_points, 0.7, run_cfg.min_separation, &mut rng);
-    let mut best = f64::INFINITY;
-    let mut best_state = None;
-    let mut hops = 0usize;
-    let mut basins = 0usize;
-    let mut screened_out = 0usize;
-    let mut returned = 0usize;
-    let mut slices = 0u64;
+    // A seeded start places one replica in a chosen basin, which is how
+    // a bridge scenario is constructed on demand: one replica in a
+    // second funnel splits the referee's landscape graph and the
+    // commissioning condition becomes reachable inside a smoke. The
+    // file holds an xyz body: a count line, a comment line, then one
+    // element and three coordinates per line.
+    let seeded_start = std::env::var("CATALOG_START_FILE").ok().filter(|_| {
+        std::env::var("CATALOG_START_REPLICA")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(0)
+            == replica
+    });
+    let start = match seeded_start {
+        Some(path) => {
+            let text = std::fs::read_to_string(&path)
+                .expect("CATALOG_START_FILE must name a readable file");
+            let values: Vec<f64> = text
+                .lines()
+                .skip(2)
+                .flat_map(|line| {
+                    line.split_whitespace()
+                        .skip(1)
+                        .filter_map(|token| token.parse::<f64>().ok())
+                })
+                .collect();
+            assert_eq!(
+                values.len(),
+                3 * run_cfg.n_points,
+                "CATALOG_START_FILE must hold three coordinates per atom"
+            );
+            Array1::from(values)
+        }
+        None => random_cluster(
+            run_cfg.n_points,
+            0.7,
+            run_cfg.min_separation,
+            &mut local_rng,
+        ),
+    };
     let mut candidate_sequence = 0u64;
-    let mut population_epoch = 0u64;
-    let mut population_representative = None;
+    let mut checkpoint_sequence = 0u64;
+    let mut slice_sequence = 0u64;
+    let mut last_charged = 0usize;
+    let mut best_at_checkpoint = f64::INFINITY;
+    let mut announced_score = false;
+    let mut announced_personal = None;
+    let mut announced_done = false;
+    let mut population_progress = PopulationEpochProgress::default();
     let mut stall = 0u32;
-
-    while ledger.remaining() > 0 {
-        if ledger.remaining() <= 4 {
-            while ledger.charge() {
-                let _ = lj(current.view());
-                cooperative
-                    .record_work(replica, ChargeKind::AuxiliaryEvaluation, 1)
-                    .expect("terminal potential calls must enter the cooperative ledger");
-            }
-            break;
-        }
-        let slice_start = ledger.spent();
-        let slice_budget = slice.min((ledger.remaining() - 2) / 2).max(1);
-        let mut slice_ledger = Ledger::new(slice_budget);
-        let output = run_with_bias(
-            &run_cfg,
-            current.view(),
-            &mut slice_ledger,
-            relax,
-            Some(grad),
-            &mut bias,
-            &mut rng,
-        );
-        let slice_charged = slice_ledger.spent();
-        ledger.charge_many(slice_charged);
-        if let Some(state) = slice_ledger.best_state.as_ref() {
-            ledger.record(slice_ledger.best, state.view());
-        }
-        let boundaries = slice_ledger.quench_boundaries().to_vec();
-        let boundary_charged = boundaries
+    #[cfg(feature = "bank-rpc")]
+    let mut leave_path = LeavePath::default();
+    let mut checkpoint = |snapshot: ChainCheckpoint<'_>| {
+        checkpoint_sequence = checkpoint_sequence
+            .checked_add(1)
+            .expect("checkpoint sequence must fit u64");
+        let boundary_charged = snapshot
+            .quench_boundaries()
             .iter()
             .map(|boundary| boundary.charged_calls())
             .sum::<usize>();
-        for boundary in &boundaries {
+        for boundary in snapshot.quench_boundaries() {
             cooperative
                 .record_work(
                     replica,
@@ -1424,11 +2713,12 @@ fn run_capnp_catalog(
                     },
                     u64::try_from(boundary.charged_calls()).expect("quench charge must fit u64"),
                 )
-                .expect("each quench must enter the cooperative ledger exactly once");
+                .expect("checkpoint quench work must enter the cooperative ledger");
         }
-        let auxiliary_charged = slice_charged
+        let checkpoint_charged = snapshot.charged().saturating_sub(last_charged);
+        let auxiliary_charged = checkpoint_charged
             .checked_sub(boundary_charged)
-            .expect("quench boundaries cannot exceed slice work");
+            .expect("quench boundaries cannot exceed checkpoint work");
         if auxiliary_charged > 0 {
             cooperative
                 .record_work(
@@ -1436,410 +2726,1136 @@ fn run_capnp_catalog(
                     ChargeKind::AuxiliaryEvaluation,
                     u64::try_from(auxiliary_charged).expect("auxiliary charge must fit u64"),
                 )
-                .expect("proposal evaluations must enter the cooperative ledger");
-        } else if slice_charged == 0 {
+                .expect("checkpoint auxiliary work must enter the cooperative ledger");
+        } else if checkpoint_charged == 0 {
             cooperative
                 .record_work(replica, ChargeKind::LocalProposal, 0)
-                .expect("uncharged local work must enter the cooperative ledger");
+                .expect("uncharged checkpoint must enter the cooperative ledger");
         }
-        hops += output.hops;
-        basins += output.basins;
-        screened_out += output.screened_out;
-        returned += output.returned;
-        slices += 1;
+        last_charged = snapshot.charged();
 
-        let mut slice_trace = SliceTrace {
-            slice: slices,
-            current_basin: None,
-            active_relation: None,
-            policy_role: PolicyRole::Unavailable,
-            policy_reason: "policy_unavailable",
-            proposal_family: ProposalFamily::Local,
-            sampled_basin: None,
-            descriptor_step_norm: None,
-            cartesian_step_norm: None,
-            validation: if boundaries
-                .iter()
-                .any(|boundary| boundary.status() == QuenchStatus::Validated)
-            {
-                SliceValidation::Accepted
-            } else if boundaries.is_empty() {
-                SliceValidation::NotAttempted
-            } else {
-                SliceValidation::Rejected
-            },
-            quench: if boundaries
-                .iter()
-                .any(|boundary| boundary.status() == QuenchStatus::Validated)
-            {
-                SliceQuench::Converged
-            } else if boundaries.is_empty() {
-                SliceQuench::NotAttempted
-            } else {
-                SliceQuench::Rejected
-            },
-            adoption: SliceAdoption::NotAttempted,
-            novelty: None,
-            energy: None,
-            charged_work: 0,
-        };
-
-        let local_deepened = output.best < best;
-        if local_deepened {
-            best = output.best;
-            best_state = output.best_state.clone();
-            stall = 0;
-        } else {
-            stall = stall.saturating_add(1);
+        for transition in snapshot.accepted_transitions() {
+            cooperative
+                .record_executed_transition(
+                    replica,
+                    u64::try_from(transition.hop).expect("transition hop must fit u64"),
+                    transition.action.clone(),
+                    transition.from_energy,
+                    transition.to_energy,
+                    transition.adopted,
+                )
+                .expect("validated local transition execution must remain traceable");
         }
-        current = output
-            .final_state
-            .or_else(|| output.best_state.clone())
-            .unwrap_or(current);
-        let policy_state = best_state.as_ref().unwrap_or(&current).clone();
 
-        for boundary in boundaries
+        let operations = adaptive_catalog_operations(
+            &descriptor_space,
+            &signature.atomic_numbers,
+            replica,
+            &mut candidate_sequence,
+            seed,
+            snapshot.charged(),
+            snapshot.accepted_transitions(),
+        );
+        let mut path_active = false;
+        for operation in operations {
+            match operation {
+                AdaptiveCatalogOperation::RegisterCurrent(candidate) => {
+                    cooperative
+                        .record_work(replica, ChargeKind::DescriptorEvaluation, 0)
+                        .expect("source descriptor work must enter the cooperative ledger");
+                    path_active = cooperative
+                        .post_record_current(replica, candidate)
+                        .map(|outcome| outcome != TransitionRecordOutcome::Rejected)
+                        .unwrap_or(false);
+                }
+                AdaptiveCatalogOperation::Adopt {
+                    action,
+                    destination,
+                    adopted,
+                } if path_active => {
+                    cooperative
+                        .record_work(replica, ChargeKind::DescriptorEvaluation, 0)
+                        .expect("destination descriptor work must enter the cooperative ledger");
+                    path_active = cooperative
+                        .post_record_transition(
+                            replica,
+                            action,
+                            TransitionDestination::Resolved(destination),
+                            adopted,
+                        )
+                        .map(|outcome| outcome != TransitionRecordOutcome::Rejected)
+                        .unwrap_or(false);
+                }
+                AdaptiveCatalogOperation::Adopt { .. } => {}
+            }
+        }
+
+        let mut freshest_boundary = None;
+        for boundary in snapshot
+            .quench_boundaries()
             .iter()
             .filter(|boundary| boundary.status() == QuenchStatus::Validated)
         {
+            let Some(gradient) = boundary.gradient() else {
+                continue;
+            };
             candidate_sequence = candidate_sequence
                 .checked_add(1)
                 .expect("candidate sequence must fit u64");
             cooperative
                 .record_work(replica, ChargeKind::DescriptorEvaluation, 0)
-                .expect("descriptor work must enter the cooperative ledger");
-            let candidate = lj_catalog_candidate(
-                &descriptor_space,
-                &signature.atomic_numbers,
-                replica,
-                candidate_sequence,
-                seed,
-                ledger.spent(),
-                boundary.energy(),
-                boundary.state(),
-                boundary
-                    .gradient()
-                    .expect("validated quench must retain its fresh gradient"),
-            )
-            .expect("validated LJ quench must produce a catalog candidate");
-            if population_representative.as_ref().is_none_or(
-                |incumbent: &anneal_core::catalog_rpc::CatalogCandidate| {
-                    candidate.energy < incumbent.energy
-                },
-            ) {
-                population_representative = Some(candidate.clone());
-            }
-            assert!(
-                ledger.charge(),
-                "slice reservation must cover every receiving validation"
-            );
-            cooperative
-                .record_work(replica, ChargeKind::FreshValidation, 1)
-                .expect("receiving validation must enter the cooperative ledger");
-            let _ = cooperative.offer_candidate(replica, candidate);
-        }
-
-        let Ok(descriptor) =
-            descriptor_space.describe(policy_state.view(), Some(&signature.atomic_numbers))
-        else {
-            slice_trace.policy_reason = "descriptor_rejected";
-            slice_trace.energy = best.is_finite().then_some(best);
-            slice_trace.charged_work =
-                u64::try_from(ledger.spent() - slice_start).expect("slice charge must fit u64");
-            cooperative
-                .record_slice(replica, slice_trace)
-                .expect("descriptor failure must retain a complete slice diagnostic");
-            continue;
-        };
-        cooperative
-            .record_work(replica, ChargeKind::DescriptorEvaluation, 0)
-            .expect("policy descriptor work must enter the cooperative ledger");
-        let policy_energy = if best.is_finite() {
-            best
-        } else {
-            slice_trace.policy_reason = "no_valid_energy";
-            slice_trace.charged_work =
-                u64::try_from(ledger.spent() - slice_start).expect("slice charge must fit u64");
-            cooperative
-                .record_slice(replica, slice_trace)
-                .expect("invalid-energy slice must retain a complete diagnostic");
-            continue;
-        };
-        let policy_outcome = cooperative
-            .policy_input(
-                replica,
-                descriptor.values().to_vec(),
-                policy_energy,
-                stall,
-                local_deepened,
-            )
-            .expect("coordinator policy evidence must preserve local invariants");
-        let input = match policy_outcome {
-            PolicyEvidenceOutcome::Remote(input) => input,
-            PolicyEvidenceOutcome::Rejected => {
-                slice_trace.policy_reason = "policy_rejected";
-                slice_trace.energy = Some(policy_energy);
-                slice_trace.charged_work =
-                    u64::try_from(ledger.spent() - slice_start).expect("slice charge must fit u64");
-                cooperative
-                    .record_slice(replica, slice_trace)
-                    .expect("rejected policy evidence must retain a complete diagnostic");
-                continue;
-            }
-            PolicyEvidenceOutcome::LocalFallback => {
-                slice_trace.policy_reason = "rpc_fallback";
-                slice_trace.energy = Some(policy_energy);
-                slice_trace.charged_work =
-                    u64::try_from(ledger.spent() - slice_start).expect("slice charge must fit u64");
-                cooperative
-                    .record_slice(replica, slice_trace)
-                    .expect("RPC fallback must retain a complete slice diagnostic");
-                continue;
-            }
-            PolicyEvidenceOutcome::SharingDisabled => {
-                slice_trace.policy_reason = "sharing_disabled";
-                slice_trace.energy = Some(policy_energy);
-                slice_trace.charged_work =
-                    u64::try_from(ledger.spent() - slice_start).expect("slice charge must fit u64");
-                cooperative
-                    .record_slice(replica, slice_trace)
-                    .expect("control-arm execution must retain a complete slice diagnostic");
-                continue;
-            }
-        };
-        let policy_trace = cooperative
-            .events()
-            .last()
-            .and_then(|event| event.policy)
-            .expect("remote policy evidence must be attached to its snapshot event");
-        slice_trace.current_basin = policy_trace.local_basin;
-        slice_trace.active_relation = Some(policy_trace.relation);
-        slice_trace.novelty = Some(policy_trace.novelty);
-        slice_trace.energy = Some(policy_energy);
-        let decision = cooperative
-            .decide(replica, input)
-            .expect("pure policy decision must name the configured replica");
-        slice_trace.policy_role = match decision.action {
-            PolicyAction::ContinueLocal => PolicyRole::Local,
-            PolicyAction::Exploit { .. } => PolicyRole::Exploit,
-            PolicyAction::Explore => PolicyRole::Explore,
-            PolicyAction::Leave => PolicyRole::Leave,
-        };
-        slice_trace.policy_reason = decision.reason.code();
-        match decision.action {
-            PolicyAction::ContinueLocal => {}
-            PolicyAction::Exploit { win_only } => {
-                slice_trace.proposal_family = ProposalFamily::CatalogSample;
-                if let CatalogSampleOutcome::Candidate(candidate) = cooperative
-                    .sample_candidate(replica, rng.random())
-                    .expect("catalog sampling must preserve local execution")
-                    && ledger.remaining() > 0
-                    && ledger.charge()
-                {
-                    slice_trace.sampled_basin = candidate.census_basin;
-                    slice_trace.descriptor_step_norm =
-                        Some(vector_distance(descriptor.values(), &candidate.descriptor));
-                    slice_trace.cartesian_step_norm = Some(vector_distance(
-                        policy_state.as_slice().expect("LJ state is contiguous"),
-                        &candidate.coordinates,
-                    ));
-                    cooperative
-                        .record_work(replica, ChargeKind::FreshValidation, 1)
-                        .expect("sample validation must enter the cooperative ledger");
-                    if let Some((energy, coordinates)) = validate_sampled_lj(
-                        &candidate,
-                        &descriptor_space,
-                        &signature.atomic_numbers,
-                    ) {
-                        slice_trace.validation = SliceValidation::Accepted;
-                        if !win_only || energy < best {
-                            slice_trace.adoption = SliceAdoption::Adopted;
-                            current = coordinates.clone();
-                            if energy < best {
-                                best = energy;
-                                best_state = Some(coordinates);
-                                stall = 0;
-                            }
-                        } else {
-                            slice_trace.adoption = SliceAdoption::NotImproved;
-                        }
-                    } else {
-                        slice_trace.validation = SliceValidation::Rejected;
-                        slice_trace.adoption = SliceAdoption::Rejected;
-                    }
-                } else {
-                    slice_trace.adoption = SliceAdoption::Rejected;
-                }
-            }
-            PolicyAction::Explore | PolicyAction::Leave => {
-                slice_trace.proposal_family = ProposalFamily::DescriptorHole;
-                if let CatalogHoleOutcome::Proposal(hole) = cooperative
-                    .descriptor_hole(
-                        replica,
-                        descriptor.values().to_vec(),
-                        hole_samples,
-                        rng.random(),
-                    )
-                    .expect("descriptor-hole access must preserve local execution")
-                {
-                    slice_trace.descriptor_step_norm = Some(vector_norm(&hole.increment));
-                    cooperative
-                        .record_work(replica, ChargeKind::RemoteProposal, 0)
-                        .expect("remote proposal work must enter the cooperative ledger");
-                    if let Some(proposed) = pullback_lj_hole(
-                        &descriptor_space,
-                        &signature.atomic_numbers,
-                        policy_state.view(),
-                        &hole.increment,
-                        matches!(decision.action, PolicyAction::Leave),
-                    ) {
-                        slice_trace.cartesian_step_norm = Some(vector_distance(
-                            policy_state.as_slice().expect("LJ state is contiguous"),
-                            proposed.as_slice().expect("LJ proposal is contiguous"),
-                        ));
-                        slice_trace.adoption = SliceAdoption::Adopted;
-                        current = proposed;
-                    } else {
-                        slice_trace.adoption = SliceAdoption::Rejected;
-                    }
-                } else {
-                    slice_trace.adoption = SliceAdoption::Rejected;
-                }
-            }
-        }
-
-        let population_threshold = usize::try_from(
-            population_epoch
-                .checked_add(1)
-                .and_then(|epoch| {
-                    epoch.checked_mul(
-                        u64::try_from(population_interval)
-                            .expect("population interval must fit u64"),
-                    )
-                })
-                .expect("population charged-work threshold must fit u64"),
-        )
-        .expect("population charged-work threshold must fit usize");
-        if population_threshold <= last_population_threshold
-            && ledger.spent() >= population_threshold
-            && population_representative.is_none()
-            && ledger.remaining() >= 3
-            && ledger.charge()
-        {
-            let (incumbent_energy, incumbent_gradient) = lj(policy_state.view());
-            cooperative
-                .record_work(replica, ChargeKind::FreshValidation, 1)
-                .expect("incumbent validation must enter the cooperative ledger");
-            candidate_sequence = candidate_sequence
-                .checked_add(1)
-                .expect("candidate sequence must fit u64");
-            cooperative
-                .record_work(replica, ChargeKind::DescriptorEvaluation, 0)
-                .expect("incumbent descriptor work must enter the cooperative ledger");
+                .expect("quench descriptor work must enter the cooperative ledger");
             if let Some(candidate) = lj_catalog_candidate(
                 &descriptor_space,
                 &signature.atomic_numbers,
                 replica,
                 candidate_sequence,
                 seed,
-                ledger.spent(),
-                incumbent_energy,
-                policy_state.view(),
-                incumbent_gradient.view(),
+                snapshot.charged(),
+                boundary.energy(),
+                boundary.state(),
+                gradient,
             ) {
-                assert!(
-                    ledger.charge(),
-                    "population threshold must reserve incumbent receiving validation"
-                );
-                cooperative
-                    .record_work(replica, ChargeKind::FreshValidation, 1)
-                    .expect("incumbent receiving validation must enter the cooperative ledger");
-                let _ = cooperative.offer_candidate(replica, candidate.clone());
-                population_representative = Some(candidate);
+                let _ = cooperative.post_offer_candidate(replica, candidate.clone());
+                freshest_boundary = Some(candidate);
             }
         }
-        if population_threshold <= last_population_threshold
-            && ledger.spent() >= population_threshold
-            && let Some(representative) = population_representative.clone()
-        {
-            assert!(
-                ledger.charge(),
-                "slice reservation must cover population receiving validation"
-            );
-            cooperative
-                .record_work(replica, ChargeKind::FreshValidation, 1)
-                .expect("population validation must enter the cooperative ledger");
-            let mut population = cooperative
-                .submit_population(replica, population_epoch, representative)
-                .expect("population submission must preserve cooperative invariants");
-            while matches!(population, PopulationSynchronizationOutcome::Pending { .. }) {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                population = cooperative
-                    .poll_population(replica, population_epoch)
-                    .expect("population polling must preserve cooperative invariants");
+
+        let local_deepened = snapshot.best_energy() < best_at_checkpoint - 1e-10;
+        if local_deepened {
+            best_at_checkpoint = snapshot.best_energy();
+            stall = 0;
+            let jump =
+                announced_personal.is_none_or(|previous| snapshot.best_energy() < previous - 1e-3);
+            if jump {
+                println!(
+                    "  personal best {:.6}  hops {}",
+                    snapshot.best_energy(),
+                    snapshot.hops()
+                );
+                let _ = std::io::stdout().flush();
+                announced_personal = Some(snapshot.best_energy());
             }
-            match population {
-                PopulationSynchronizationOutcome::Ready { parent, plan } => {
-                    let family =
-                        population_family_position(&plan.destinations, &plan.parents, replica)
-                            .expect("validated population plan must address this replica");
-                    let parent_coordinates = Array1::from_vec(parent.coordinates.clone());
-                    current = if family.family_size() > 1 {
-                        let draw = population_rejuvenation_draw(
-                            seed,
-                            population_epoch,
-                            replica,
-                            family.ordinal(),
-                        );
-                        match cooperative
-                            .descriptor_hole(replica, parent.descriptor.clone(), hole_samples, draw)
-                            .expect("population rejuvenation must preserve local execution")
-                        {
-                            CatalogHoleOutcome::Proposal(hole) => {
-                                cooperative
-                                    .record_work(replica, ChargeKind::RemoteProposal, 0)
-                                    .expect("rejuvenation proposal must enter the ledger");
-                                pullback_lj_hole(
-                                    &descriptor_space,
-                                    &signature.atomic_numbers,
-                                    parent_coordinates.view(),
-                                    &hole.increment,
-                                    true,
-                                )
-                                .unwrap_or(parent_coordinates)
-                            }
-                            _ => parent_coordinates,
-                        }
-                    } else {
-                        parent_coordinates
-                    };
-                    population_epoch = population_epoch
-                        .checked_add(1)
-                        .expect("population epoch must fit u64");
+        } else {
+            stall = stall.saturating_add(1);
+        }
+        if !announced_score
+            && published_energy_score(snapshot.best_energy(), reference(cfg.n_points))
+        {
+            println!(
+                "  score {:.6}  hops {}",
+                snapshot.best_energy(),
+                snapshot.hops()
+            );
+            let _ = std::io::stdout().flush();
+            announced_score = true;
+        }
+        // The population barrier is serviced before any local gate. A
+        // checkpoint often finds the chain mid-hop with nothing that passes
+        // candidate validation; that must not silence its participation and
+        // must never block the chain. Membership is joined by reference to
+        // the best candidate the coordinator has already validated for this
+        // replica; a replica with nothing on file abstains so the epoch
+        // completes without it; a pending or rejected join is answered by
+        // returning to local work until the next checkpoint rather than by
+        // polling in place or retiring, which is what left one replica
+        // asleep for its whole budget.
+        let mut population_assignment = None;
+        loop {
+            let outcome = match active_population_action(
+                &population_progress,
+                snapshot.charged(),
+                snapshot.remaining(),
+                population_interval,
+                true,
+            ) {
+                PopulationEpochAction::Submit => population_call(
+                    cooperative.join_population(replica, population_progress.epoch()),
+                ),
+                PopulationEpochAction::Poll => population_call(
+                    cooperative.poll_population(replica, population_progress.epoch()),
+                ),
+                PopulationEpochAction::Abstain => population_call(
+                    cooperative.abstain_population(replica, population_progress.epoch()),
+                ),
+                PopulationEpochAction::LocalWork => break,
+            };
+            match outcome {
+                PopulationSynchronizationOutcome::Pending { .. }
+                | PopulationSynchronizationOutcome::Rejected => {
+                    population_progress.observe_pending();
+                    break;
                 }
-                PopulationSynchronizationOutcome::Rejected => {
-                    panic!("coordinator rejected a catalog-validated population representative")
+                PopulationSynchronizationOutcome::Ready { parent, plan } => {
+                    let completed_epoch = population_progress.epoch();
+                    population_progress.observe_ready();
+                    population_assignment = Some((completed_epoch, parent, plan));
+                }
+                PopulationSynchronizationOutcome::Unaddressed => {
+                    population_progress.observe_ready();
                 }
                 PopulationSynchronizationOutcome::LocalFallback
-                | PopulationSynchronizationOutcome::SharingDisabled => {}
-                PopulationSynchronizationOutcome::Pending { .. } => unreachable!(
-                    "population polling loop exits only after the barrier leaves pending state"
-                ),
+                | PopulationSynchronizationOutcome::SharingDisabled => break,
             }
         }
-        slice_trace.energy = best.is_finite().then_some(best);
-        slice_trace.charged_work =
-            u64::try_from(ledger.spent() - slice_start).expect("slice charge must fit u64");
+        if let Some((completed_epoch, parent, plan)) = population_assignment
+            && snapshot.remaining() > 0
+        {
+            let family = population_family_position(&plan.destinations, &plan.parents, replica)
+                .expect("validated population plan must address this replica");
+            let draw =
+                population_rejuvenation_draw(seed, completed_epoch, replica, family.ordinal());
+            if shared_bias_enabled {
+                pending_deposits.push(Array1::from(parent.coordinates.clone()));
+            }
+            if coop_wells_enabled {
+                #[cfg(feature = "featomic")]
+                {
+                    let well = anneal_core::featomic_hop::soap_cloud_mean(
+                        ndarray::ArrayView1::from(parent.coordinates.as_slice()),
+                        coop_rcut,
+                        coop_species.as_deref(),
+                        None,
+                    );
+                    let known = shared_wells.iter().any(|w| {
+                        w.iter()
+                            .zip(well.iter())
+                            .map(|(a, b)| (a - b) * (a - b))
+                            .sum::<f64>()
+                            .sqrt()
+                            < anneal_core::featomic_hop::SOAP_PACK_MERGE
+                    });
+                    if !known {
+                        shared_wells.push(well);
+                        if shared_wells.len() > 30 {
+                            shared_wells.remove(0);
+                        }
+                        anneal_core::featomic_hop::set_packing_archive(shared_wells.clone());
+                    }
+                }
+            }
+            // Occupancy: champion stays; kept extra may take a better
+            // isomer of the same packing; leftover extras reseed.
+            // A deeper different funnel is never copied.
+            let live_state = snapshot.current_state();
+            let live = live_state.as_slice().expect("LJ state is contiguous");
+            let extra_of_occupied_packing = plan.parent_candidates.iter().any(|candidate| {
+                candidate.producer_replica != replica
+                    && candidate.energy < snapshot.current_energy() - 1e-10
+                    && same_packing_coordinates(live, &candidate.coordinates)
+            });
+            if parent.producer_replica == replica && extra_of_occupied_packing {
+                let left = {
+                    #[cfg(feature = "featomic")]
+                    {
+                        anneal_core::featomic_hop::surplus_reseed(
+                            live_state,
+                            &shared_wells,
+                            coop_rcut,
+                            coop_species.as_deref(),
+                            None,
+                            &mut transport_rng,
+                        )
+                    }
+                    #[cfg(not(feature = "featomic"))]
+                    {
+                        None
+                    }
+                };
+                let Some(left) = left else {
+                    return CheckpointAction::Continue;
+                };
+                slice_sequence = slice_sequence
+                    .checked_add(1)
+                    .expect("slice sequence must fit u64");
+                let reconfiguration = SliceTrace {
+                    slice: slice_sequence,
+                    current_basin: None,
+                    active_relation: None,
+                    policy_role: PolicyRole::Explore,
+                    policy_reason: "population_reseed",
+                    proposal_family: ProposalFamily::HyperbandReseed,
+                    sampled_basin: parent.census_basin,
+                    descriptor_step_norm: None,
+                    cartesian_step_norm: Some(vector_distance(
+                        live,
+                        left.as_slice().expect("LJ proposal is contiguous"),
+                    )),
+                    validation: SliceValidation::Accepted,
+                    quench: SliceQuench::Converged,
+                    adoption: SliceAdoption::Adopted,
+                    novelty: None,
+                    energy: Some(snapshot.current_energy()),
+                    charged_work: u64::try_from(checkpoint_charged)
+                        .expect("checkpoint charge must fit u64"),
+                };
+                cooperative
+                    .record_slice(replica, reconfiguration)
+                    .expect("population checkpoint trace must remain complete");
+                return CheckpointAction::BoundaryProposal {
+                    state: left,
+                    action: "population_reseed".to_owned(),
+                };
+            }
+            let foreign_parent = parent.producer_replica != replica;
+            if foreign_parent && parent.coordinates.len() == live_state.len() {
+                let live = live_state.as_slice().expect("LJ state is contiguous");
+                let better_isomer = same_packing_coordinates(live, &parent.coordinates)
+                    && parent.energy < snapshot.current_energy() - 1e-10;
+                if better_isomer {
+                    let mut state = Array1::from(parent.coordinates.clone());
+                    let atoms = state.len() / 3;
+                    if atoms > 0 {
+                        let mut jitter = rand::rngs::StdRng::seed_from_u64(draw);
+                        for coordinate in state.iter_mut() {
+                            *coordinate += transport_noise * (jitter.random::<f64>() - 0.5);
+                        }
+                        for axis in 0..3 {
+                            let mean = (0..atoms).map(|atom| state[3 * atom + axis]).sum::<f64>()
+                                / atoms as f64;
+                            for atom in 0..atoms {
+                                state[3 * atom + axis] -= mean;
+                            }
+                        }
+                    }
+                    if state
+                        .iter()
+                        .zip(snapshot.current_state().iter())
+                        .any(|(a, b)| (a - b).abs() > 1e-12)
+                    {
+                        slice_sequence = slice_sequence
+                            .checked_add(1)
+                            .expect("slice sequence must fit u64");
+                        let reconfiguration = SliceTrace {
+                            slice: slice_sequence,
+                            current_basin: None,
+                            active_relation: None,
+                            policy_role: PolicyRole::Exploit,
+                            policy_reason: "population_assignment",
+                            proposal_family: ProposalFamily::PopulationReconfiguration,
+                            sampled_basin: parent.census_basin,
+                            descriptor_step_norm: None,
+                            cartesian_step_norm: Some(vector_distance(
+                                snapshot
+                                    .current_state()
+                                    .as_slice()
+                                    .expect("LJ state is contiguous"),
+                                state.as_slice().expect("LJ proposal is contiguous"),
+                            )),
+                            validation: SliceValidation::Accepted,
+                            quench: SliceQuench::Converged,
+                            adoption: SliceAdoption::Adopted,
+                            novelty: None,
+                            energy: Some(parent.energy),
+                            charged_work: u64::try_from(checkpoint_charged)
+                                .expect("checkpoint charge must fit u64"),
+                        };
+                        cooperative
+                            .record_slice(replica, reconfiguration)
+                            .expect("population checkpoint trace must remain complete");
+                        return CheckpointAction::BoundaryProposal {
+                            state,
+                            action: "population_parent".to_owned(),
+                        };
+                    }
+                }
+            }
+            let crossing = match cooperative
+                .try_boundary_crossing(replica, parent.descriptor, draw)
+                .expect("population frontier access must preserve local execution")
+            {
+                CatalogBoundaryOutcome::Crossing(crossing) => {
+                    cooperative
+                        .record_work(replica, ChargeKind::RemoteProposal, 0)
+                        .expect("population frontier proposal must enter the ledger");
+                    Some(crossing)
+                }
+                _ => None,
+            };
+            if let Some(crossing) = crossing {
+                let state = population_region_trial(
+                    snapshot.current_state(),
+                    Some(&crossing),
+                    transport_noise,
+                    transport_radius,
+                    draw,
+                );
+                if state != snapshot.current_state() {
+                    slice_sequence = slice_sequence
+                        .checked_add(1)
+                        .expect("slice sequence must fit u64");
+                    let reconfiguration = SliceTrace {
+                        slice: slice_sequence,
+                        current_basin: None,
+                        active_relation: None,
+                        policy_role: PolicyRole::Explore,
+                        policy_reason: "population_assignment",
+                        proposal_family: ProposalFamily::PopulationReconfiguration,
+                        sampled_basin: Some(crossing.destination_basin),
+                        descriptor_step_norm: None,
+                        cartesian_step_norm: Some(vector_distance(
+                            snapshot
+                                .current_state()
+                                .as_slice()
+                                .expect("LJ state is contiguous"),
+                            state.as_slice().expect("LJ proposal is contiguous"),
+                        )),
+                        validation: SliceValidation::Accepted,
+                        quench: SliceQuench::Converged,
+                        adoption: SliceAdoption::Adopted,
+                        novelty: None,
+                        energy: Some(snapshot.current_energy()),
+                        charged_work: u64::try_from(checkpoint_charged)
+                            .expect("checkpoint charge must fit u64"),
+                    };
+                    cooperative
+                        .record_slice(replica, reconfiguration)
+                        .expect("population checkpoint trace must remain complete");
+                    return CheckpointAction::BoundaryProposal {
+                        state,
+                        action: "population_boundary".to_owned(),
+                    };
+                }
+            }
+            if foreign_parent {
+                let live = snapshot.current_state();
+                let left = {
+                    #[cfg(feature = "featomic")]
+                    {
+                        anneal_core::featomic_hop::surplus_reseed(
+                            live,
+                            &shared_wells,
+                            coop_rcut,
+                            coop_species.as_deref(),
+                            None,
+                            &mut transport_rng,
+                        )
+                        .unwrap_or_else(|| {
+                            leave_packing_state(
+                                live,
+                                0.35,
+                                &shared_wells,
+                                coop_rcut,
+                                coop_species.as_deref(),
+                                &mut transport_rng,
+                            )
+                        })
+                    }
+                    #[cfg(not(feature = "featomic"))]
+                    {
+                        leave_packing_state(
+                            live,
+                            0.35,
+                            &shared_wells,
+                            coop_rcut,
+                            coop_species.as_deref(),
+                            &mut transport_rng,
+                        )
+                    }
+                };
+                if left
+                    .iter()
+                    .zip(live.iter())
+                    .all(|(a, b)| (a - b).abs() <= 1e-12)
+                {
+                    return CheckpointAction::Continue;
+                }
+                slice_sequence = slice_sequence
+                    .checked_add(1)
+                    .expect("slice sequence must fit u64");
+                let reconfiguration = SliceTrace {
+                    slice: slice_sequence,
+                    current_basin: None,
+                    active_relation: None,
+                    policy_role: PolicyRole::Explore,
+                    policy_reason: "population_reseed",
+                    proposal_family: ProposalFamily::HyperbandReseed,
+                    sampled_basin: parent.census_basin,
+                    descriptor_step_norm: None,
+                    cartesian_step_norm: Some(vector_distance(
+                        snapshot
+                            .current_state()
+                            .as_slice()
+                            .expect("LJ state is contiguous"),
+                        left.as_slice().expect("LJ proposal is contiguous"),
+                    )),
+                    validation: SliceValidation::Accepted,
+                    quench: SliceQuench::Converged,
+                    adoption: SliceAdoption::Adopted,
+                    novelty: None,
+                    energy: Some(snapshot.current_energy()),
+                    charged_work: u64::try_from(checkpoint_charged)
+                        .expect("checkpoint charge must fit u64"),
+                };
+                cooperative
+                    .record_slice(replica, reconfiguration)
+                    .expect("population checkpoint trace must remain complete");
+                return CheckpointAction::BoundaryProposal {
+                    state: left,
+                    action: "population_reseed".to_owned(),
+                };
+            }
+        }
+        // Conversation is not identity. A position report every checkpoint
+        // is how the chains talk: the descriptor of wherever the chain
+        // stands, mid-hop or not, asked against the census the validated
+        // registrations have built, with no purity gate, because reporting
+        // a position claims nothing about minimality. The identity tier,
+        // the census and catalog entries themselves, stays fed exclusively
+        // by share-grade validated states through the offer loop above.
+        let _ = freshest_boundary;
+        candidate_sequence = candidate_sequence
+            .checked_add(1)
+            .expect("candidate sequence must fit u64");
         cooperative
-            .record_slice(replica, slice_trace)
-            .expect("every local slice must retain one complete diagnostic");
-        println!(
-            "      catalog slice {slices} spent {} best {best:.6} stall {stall}",
-            ledger.spent()
+            .record_work(replica, ChargeKind::DescriptorEvaluation, 0)
+            .expect("current descriptor work must enter the cooperative ledger");
+        let Ok(position) =
+            descriptor_space.describe(snapshot.current_state(), Some(&signature.atomic_numbers))
+        else {
+            return CheckpointAction::Continue;
+        };
+        let descriptor = position.values().to_vec();
+        #[cfg(feature = "bank-rpc")]
+        let decree_assignment = decree_slot
+            .try_lock()
+            .ok()
+            .and_then(|held| held.clone())
+            .and_then(|decree| {
+                decree
+                    .assignments
+                    .into_iter()
+                    .find(|assignment| assignment.replica == replica)
+            });
+        // The decree steers without touching any chain-local law: a
+        // replica under decree screens escapes more aggressively (the
+        // leader has seen a seam this chain cannot see locally), and
+        // bridge duty turns bridge polling on for exactly the replicas
+        // the leader named.
+        #[cfg(feature = "bank-rpc")]
+        let (decree_stall_floor, decree_bridge_duty) = decree_assignment
+            .as_ref()
+            .map_or((4u32, false), |assignment| (2u32, assignment.bridge_duty));
+        #[cfg(not(feature = "bank-rpc"))]
+        let (decree_stall_floor, decree_bridge_duty) = (4u32, false);
+        if (bridge_enabled || decree_bridge_duty)
+            && let Some(assignment) = &active_bridge
+        {
+            match bridge_region_of(
+                &assignment.images,
+                descriptor.len(),
+                &descriptor,
+                assignment.tube_radius,
+            ) {
+                Some(region) if region != assignment.region as usize => {
+                    cooperative
+                        .bridge_crossing(
+                            replica,
+                            BridgeCrossingRecord {
+                                bridge: assignment.bridge,
+                                from_region: assignment.region,
+                                to_region: u32::try_from(region)
+                                    .expect("bridge region is bounded by image count"),
+                                descriptor: descriptor.clone(),
+                                state: snapshot.current_state().to_vec(),
+                                energy: snapshot.current_energy(),
+                            },
+                        )
+                        .expect("bridge crossing report must preserve local execution");
+                    active_bridge = None;
+                }
+                Some(_) => {}
+                None => {
+                    // Off the bridge tube entirely: the segment is over.
+                    active_bridge = None;
+                }
+            }
+        }
+        cooperative.set_on_published_prize(published_energy_score(
+            snapshot.best_energy(),
+            reference(cfg.n_points),
+        ));
+        let policy = match cooperative
+            .try_policy_input_with_lambda(
+                replica,
+                descriptor.clone(),
+                snapshot.current_energy(),
+                leave_path.max_lambda(),
+                stall,
+                local_deepened,
+            )
+            .expect("coordinator policy evidence must preserve local invariants")
+        {
+            PolicyEvidenceOutcome::Remote(input) => input,
+            PolicyEvidenceOutcome::Rejected
+            | PolicyEvidenceOutcome::LocalFallback
+            | PolicyEvidenceOutcome::SharingDisabled => return CheckpointAction::Continue,
+        };
+        leave_path.push(
+            snapshot.current_state().to_vec(),
+            descriptor.clone(),
+            policy.leftover_lambda,
         );
-        let _ = io::stdout().flush();
+        let n_occupied_families = policy.occupied_family_count;
+        if let Some(certificate) = occupancy_complete_at(
+            policy.mixing.certified_attractor,
+            policy.packing_saturated,
+            n_occupied_families,
+            policy.min_families,
+        ) {
+            let saturated = policy.packing_saturated;
+            if occupancy_retire_at(
+                certificate,
+                saturated,
+                policy.leftover_dwell,
+                policy.ei_exhausted,
+                n_occupied_families,
+                policy.min_families,
+            ) {
+                if !announced_done {
+                    println!(
+                        "  done {}  hops {}  best {:.6}",
+                        certificate.as_str(),
+                        snapshot.hops(),
+                        snapshot.best_energy()
+                    );
+                    let _ = std::io::stdout().flush();
+                    announced_done = true;
+                }
+                return CheckpointAction::Retire {
+                    reason: certificate.as_str().to_owned(),
+                };
+            }
+            if !announced_done {
+                println!(
+                    "  putative {}  hops {}  best {:.6}",
+                    certificate.as_str(),
+                    snapshot.hops(),
+                    snapshot.best_energy()
+                );
+                let _ = std::io::stdout().flush();
+                announced_done = true;
+            }
+        }
+        let policy_trace = cooperative
+            .events()
+            .last()
+            .and_then(|event| event.policy)
+            .expect("registered policy evidence must remain attached to its snapshot");
+        if difficulty_enabled && checkpoint_sequence.is_multiple_of(32) {
+            let charged = policy.progress.charged();
+            let singles = policy.census.singleton_basins();
+            if let Some((last_charged, last_singles)) = governor_last
+                && charged > last_charged
+            {
+                let rate =
+                    singles.saturating_sub(last_singles) as f64 / (charged - last_charged) as f64;
+                let ema = governor_ema.get_or_insert(rate);
+                if rate < 0.25 * *ema {
+                    difficulty_gain = (difficulty_gain * 1.5).min(4.0);
+                } else {
+                    difficulty_gain = 1.0 + (difficulty_gain - 1.0) * 0.5;
+                }
+                *ema = 0.9 * *ema + 0.1 * rate;
+            }
+            governor_last = Some((charged, singles));
+        }
+        let decision = cooperative
+            .decide(replica, policy)
+            .expect("policy decision must name the configured replica");
+        slice_sequence = slice_sequence
+            .checked_add(1)
+            .expect("slice sequence must fit u64");
+        let mut trace = SliceTrace {
+            slice: slice_sequence,
+            current_basin: policy_trace.local_basin,
+            active_relation: Some(policy_trace.relation),
+            policy_role: PolicyRole::Local,
+            policy_reason: decision.reason.code(),
+            proposal_family: ProposalFamily::Local,
+            sampled_basin: None,
+            descriptor_step_norm: None,
+            cartesian_step_norm: None,
+            validation: SliceValidation::Accepted,
+            quench: SliceQuench::Converged,
+            adoption: SliceAdoption::NotAttempted,
+            novelty: Some(policy_trace.novelty),
+            energy: Some(snapshot.current_energy()),
+            charged_work: u64::try_from(checkpoint_charged)
+                .expect("checkpoint charge must fit u64"),
+        };
+        if snapshot.remaining() == 0 {
+            cooperative
+                .record_slice(replica, trace)
+                .expect("terminal checkpoint trace must remain complete");
+            return CheckpointAction::Continue;
+        }
+        if histo_screen {
+            cooperative
+                .record_work(replica, ChargeKind::DescriptorEvaluation, 0)
+                .expect("histogram descriptor work must enter the cooperative ledger");
+            let own = class_histogram(snapshot.current_state(), &mut histo_leaders, histo_radius);
+            let novel_here = histo_history
+                .iter()
+                .map(|past| histogram_l1(&own, past))
+                .fold(f64::INFINITY, f64::min);
+            histo_history.push_back(own);
+            if histo_history.len() > 256 {
+                histo_history.pop_front();
+            }
+            // Screen when stalled. Familiarity was a third gate here
+            // and measured out: thermal fluctuation alone moves a
+            // 75-atom histogram by a few flips per checkpoint, so the
+            // familiar-neighborhood test almost never passed and the
+            // mechanism fired once or twice per forty thousand
+            // evaluations. The stall counter is the gate.
+            let _ = novel_here;
+            if stall >= decree_stall_floor
+                && checkpoint_sequence.is_multiple_of(8)
+                && snapshot.remaining() > run_cfg.relax_steps.saturating_add(2)
+            {
+                let mut best: Option<(f64, Array1<f64>)> = None;
+                for _ in 0..6 {
+                    let Some(candidate) = fixed_probe_trial(
+                        snapshot.current_state(),
+                        2.0 * probe_scale * difficulty_gain,
+                        &mut histo_rng,
+                    ) else {
+                        continue;
+                    };
+                    cooperative
+                        .record_work(replica, ChargeKind::DescriptorEvaluation, 0)
+                        .expect("histogram screen work must enter the cooperative ledger");
+                    let histogram =
+                        class_histogram(candidate.view(), &mut histo_leaders, histo_radius);
+                    let novelty = histo_history
+                        .iter()
+                        .map(|past| histogram_l1(&histogram, past))
+                        .fold(f64::INFINITY, f64::min);
+                    if best.as_ref().is_none_or(|(kept, _)| novelty > *kept) {
+                        best = Some((novelty, candidate));
+                    }
+                }
+                if let Some((novelty, candidate)) = best
+                    && novelty > 0.0
+                {
+                    cooperative
+                        .record_slice(replica, trace)
+                        .expect("histogram checkpoint trace must remain complete");
+                    // Adoption, not a diagnostic probe: a screen that
+                    // cannot move the live chain contributes records
+                    // and no exploration, which the paired smokes
+                    // measured as bit-identical endpoints at every
+                    // gate setting.
+                    return CheckpointAction::BoundaryProposal {
+                        state: candidate,
+                        action: "histo".to_owned(),
+                    };
+                }
+            }
+        }
+        if let Some(engine) = md_engine.as_ref()
+            && checkpoint_sequence.is_multiple_of(md_interval)
+            && snapshot.remaining()
+                > md_steps
+                    .saturating_add(run_cfg.relax_steps)
+                    .saturating_add(2)
+        {
+            match engine.propagate(
+                snapshot.current_state(),
+                md_steps,
+                md_temperature,
+                md_rng.random(),
+            ) {
+                Ok(state) if state.len() == snapshot.current_state().len() => {
+                    cooperative
+                        .record_work(
+                            replica,
+                            ChargeKind::AuxiliaryEvaluation,
+                            u64::try_from(md_steps).expect("md steps fit u64"),
+                        )
+                        .expect("md segment work must enter the cooperative ledger");
+                    cooperative
+                        .record_slice(replica, trace)
+                        .expect("md checkpoint trace must remain complete");
+                    return CheckpointAction::ExternalProposal {
+                        state,
+                        action: format!("md_{}", engine.name()),
+                        external_calls: md_steps,
+                    };
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("md segment failed, local search continues: {error}");
+                }
+            }
+        }
+        if (bridge_enabled || decree_bridge_duty)
+            && active_bridge.is_none()
+            && checkpoint_sequence.is_multiple_of(bridge_interval)
+            && snapshot.remaining() > run_cfg.relax_steps.saturating_add(2)
+            && let CatalogBridgeOutcome::Assignment(assignment) = cooperative
+                .bridge_assignment(replica, bridge_rng.random())
+                .expect("bridge assignment poll must preserve local execution")
+        {
+            let entry = assignment
+                .entry
+                .clone()
+                .filter(|state| state.len() == snapshot.current_state().len());
+            active_bridge = Some(assignment);
+            if let Some(state) = entry {
+                cooperative
+                    .record_slice(replica, trace)
+                    .expect("bridge checkpoint trace must remain complete");
+                return CheckpointAction::ProbeProposal {
+                    state: Array1::from(state),
+                    action: "bridge".to_owned(),
+                };
+            }
+        }
+        if checkpoint_sequence.is_multiple_of(probe_interval)
+            && snapshot.remaining() > run_cfg.relax_steps.saturating_add(2)
+            && let Some(state) = fixed_probe_trial(
+                snapshot.current_state(),
+                probe_scale * difficulty_gain,
+                &mut probe_rng,
+            )
+        {
+            cooperative
+                .record_slice(replica, trace)
+                .expect("probe checkpoint trace must remain complete");
+            return CheckpointAction::ProbeProposal {
+                state,
+                action: "probe".to_owned(),
+            };
+        }
+        match decision.action {
+            PolicyAction::ContinueLocal => {}
+            PolicyAction::Exploit { win_only } => {
+                trace.policy_role = PolicyRole::Exploit;
+                trace.proposal_family = ProposalFamily::CatalogSample;
+                if let CatalogSampleOutcome::Candidate(candidate) = cooperative
+                    .try_sample_candidate(replica, INCUMBENT_SAMPLE_DRAW)
+                    .expect("incumbent sample must preserve local execution")
+                {
+                    let improves = candidate.energy < snapshot.current_energy() - 1e-10;
+                    if candidate.coordinates.len() == snapshot.current_state().len()
+                        && (!win_only || improves)
+                    {
+                        trace.sampled_basin = candidate.census_basin;
+                        trace.energy = Some(candidate.energy);
+                        trace.adoption = SliceAdoption::Adopted;
+                        cooperative
+                            .record_slice(replica, trace)
+                            .expect("checkpoint trace must remain complete");
+                        return CheckpointAction::BoundaryProposal {
+                            state: Array1::from(candidate.coordinates),
+                            action: "catalog_incumbent".to_owned(),
+                        };
+                    }
+                    trace.adoption = if win_only && !improves {
+                        SliceAdoption::NotImproved
+                    } else {
+                        SliceAdoption::Rejected
+                    };
+                } else {
+                    trace.adoption = SliceAdoption::Rejected;
+                }
+            }
+            PolicyAction::Leave => {
+                trace.policy_role = PolicyRole::Leave;
+                // Energy landscape paving, with occupancy for the
+                // histogram. Standing on a packing another replica owns
+                // deposits under the replica's own feet, so the funnel
+                // it keeps quenching back into becomes expensive to it
+                // and the pile stops re-forming after each Leave.
+                // Nothing else makes an occupied funnel unattractive to
+                // the replica already in it, only to the coordinator
+                // watching. One deposit per checkpoint spent here is
+                // the count: the repetition is the histogram.
+                if shared_bias_enabled && policy.relation == ActiveCatalogRelation::SameBasin {
+                    pending_deposits.push(snapshot.current_state().to_owned());
+                }
+                if decision.reason == PolicyReason::HyperbandPruned {
+                    if coop_wells_enabled {
+                        remember_packing_well(
+                            snapshot.current_state(),
+                            coop_rcut,
+                            coop_species.as_deref(),
+                            &mut shared_wells,
+                        );
+                    }
+                    let left = {
+                        #[cfg(feature = "featomic")]
+                        {
+                            anneal_core::featomic_hop::surplus_reseed(
+                                snapshot.current_state(),
+                                &shared_wells,
+                                coop_rcut,
+                                coop_species.as_deref(),
+                                None,
+                                &mut transport_rng,
+                            )
+                        }
+                        #[cfg(not(feature = "featomic"))]
+                        {
+                            None
+                        }
+                    };
+                    if let Some(state) = left {
+                        trace.proposal_family = ProposalFamily::HyperbandReseed;
+                        trace.adoption = SliceAdoption::Adopted;
+                        leave_path.clear();
+                        cooperative
+                            .record_slice(replica, trace)
+                            .expect("checkpoint trace must remain complete");
+                        return CheckpointAction::BoundaryProposal {
+                            state,
+                            action: "hyperband_reseed".to_owned(),
+                        };
+                    }
+                }
+                // Funnel exchange first: a representative of the
+                // packing the fewest replicas stand on. That is how
+                // Leave includes Oh once Oh is on file. Otherwise a
+                // hole of the shared occupied-packing archive, or the
+                // fivefold residual if the archive is empty. Occupancy
+                // extras do not draw a random cluster.
+                let other_family = {
+                    if let CatalogSampleOutcome::Candidate(sparse) = cooperative
+                        .try_sample_candidate(replica, SPARSE_SAMPLE_DRAW)
+                        .expect("catalog sample access must preserve local execution")
+                        && sparse.coordinates.len() == snapshot.current_state().len()
+                    {
+                        let elsewhere = {
+                            #[cfg(feature = "featomic")]
+                            {
+                                snapshot.current_state().as_slice().is_none_or(|here| {
+                                    anneal_core::catalog::different_decaf_family(
+                                        here,
+                                        &sparse.coordinates,
+                                    )
+                                })
+                            }
+                            #[cfg(not(feature = "featomic"))]
+                            {
+                                true
+                            }
+                        };
+                        elsewhere.then_some(sparse)
+                    } else {
+                        None
+                    }
+                };
+                match occupancy_leave_target(other_family.is_some(), policy.packing_saturated) {
+                    OccupancyLeaveTarget::OtherFamily => {
+                        let sparse = other_family.expect("other family is on file");
+                        trace.proposal_family = ProposalFamily::CatalogSample;
+                        trace.adoption = SliceAdoption::Adopted;
+                        leave_path.clear();
+                        cooperative
+                            .record_slice(replica, trace)
+                            .expect("checkpoint trace must remain complete");
+                        return CheckpointAction::BoundaryProposal {
+                            state: Array1::from(sparse.coordinates.clone()),
+                            action: "catalog_leave".to_owned(),
+                        };
+                    }
+                    OccupancyLeaveTarget::ArchiveHole => {
+                        trace.proposal_family = ProposalFamily::DescriptorHole;
+                        if coop_wells_enabled {
+                            remember_packing_well(
+                                snapshot.current_state(),
+                                coop_rcut,
+                                coop_species.as_deref(),
+                                &mut shared_wells,
+                            );
+                        }
+                        let live = snapshot.current_state();
+                        let live_slice = live.as_slice().unwrap_or(&[]);
+                        let shoot_coords = leave_path.shoot_coordinates().unwrap_or(live_slice);
+                        let shoot_leftover =
+                            leave_path.shoot_leftover().unwrap_or(descriptor.as_slice());
+                        let hole = cooperative
+                            .try_descriptor_hole(
+                                replica,
+                                shoot_leftover.to_vec(),
+                                128,
+                                transport_rng.random(),
+                            )
+                            .expect("catalog hole access must preserve local execution");
+                        let local = leave_packing_state(
+                            ArrayView1::from(shoot_coords),
+                            0.35,
+                            &shared_wells,
+                            coop_rcut,
+                            coop_species.as_deref(),
+                            &mut transport_rng,
+                        );
+                        let left = match hole {
+                            CatalogHoleOutcome::Proposal(proposal) => step_toward_catalog_hole(
+                                ArrayView1::from(shoot_coords),
+                                &proposal.target,
+                                &descriptor_space,
+                                coop_species.as_deref(),
+                                run_cfg.length_scale,
+                            )
+                            .unwrap_or(local),
+                            _ => local,
+                        };
+                        if left
+                            .iter()
+                            .zip(snapshot.current_state().iter())
+                            .any(|(a, b)| (a - b).abs() > 1e-12)
+                        {
+                            trace.adoption = SliceAdoption::Adopted;
+                            leave_path.clear();
+                            cooperative
+                                .record_slice(replica, trace)
+                                .expect("checkpoint trace must remain complete");
+                            return CheckpointAction::BoundaryProposal {
+                                state: left,
+                                action: "catalog_leave".to_owned(),
+                            };
+                        }
+                        trace.adoption = SliceAdoption::Rejected;
+                    }
+                }
+            }
+            PolicyAction::Explore => {
+                trace.policy_role = PolicyRole::Explore;
+                trace.proposal_family = ProposalFamily::BoundaryTransport;
+                if let CatalogBoundaryOutcome::Crossing(crossing) = cooperative
+                    .try_boundary_crossing(replica, descriptor.clone(), transport_rng.random())
+                    .expect("boundary-crossing access must preserve local execution")
+                {
+                    if shared_bias_enabled {
+                        pending_deposits.push(Array1::from(crossing.to.clone()));
+                    }
+                    if coop_wells_enabled {
+                        #[cfg(feature = "featomic")]
+                        {
+                            let well = anneal_core::featomic_hop::soap_cloud_mean(
+                                ndarray::ArrayView1::from(crossing.to.as_slice()),
+                                coop_rcut,
+                                coop_species.as_deref(),
+                                None,
+                            );
+                            let known = shared_wells.iter().any(|w| {
+                                w.iter()
+                                    .zip(well.iter())
+                                    .map(|(a, b)| (a - b) * (a - b))
+                                    .sum::<f64>()
+                                    .sqrt()
+                                    < anneal_core::featomic_hop::SOAP_PACK_MERGE
+                            });
+                            if !known {
+                                shared_wells.push(well);
+                                if shared_wells.len() > 30 {
+                                    shared_wells.remove(0);
+                                }
+                                anneal_core::featomic_hop::set_packing_archive(
+                                    shared_wells.clone(),
+                                );
+                            }
+                        }
+                    }
+                    trace.sampled_basin = Some(crossing.destination_basin);
+                    cooperative
+                        .record_work(replica, ChargeKind::RemoteProposal, 0)
+                        .expect("remote proposal work must enter the cooperative ledger");
+                    if let Some(state) = boundary_crossing_trial(
+                        snapshot.current_state(),
+                        &crossing,
+                        transport_noise,
+                        transport_radius,
+                        &mut transport_rng,
+                    ) {
+                        trace.cartesian_step_norm = Some(vector_distance(
+                            snapshot
+                                .current_state()
+                                .as_slice()
+                                .expect("LJ state is contiguous"),
+                            state.as_slice().expect("LJ proposal is contiguous"),
+                        ));
+                        trace.adoption = SliceAdoption::Adopted;
+                        cooperative
+                            .record_slice(replica, trace)
+                            .expect("checkpoint trace must remain complete");
+                        return CheckpointAction::BoundaryProposal {
+                            state,
+                            action: "boundary_transport".to_owned(),
+                        };
+                    }
+                } else if let CatalogHoleOutcome::Proposal(_) = cooperative
+                    .descriptor_hole(replica, descriptor.clone(), 128, transport_rng.random())
+                    .expect("descriptor-hole access must preserve local execution")
+                {
+                    let left = anneal_core::soap::step_away_cloud(
+                        snapshot.current_state(),
+                        anneal_core::soap::SoapSpec {
+                            n_max: 3,
+                            l_max: 6,
+                            rcut_nn: coop_rcut,
+                        },
+                        0.35,
+                        coop_species.as_deref(),
+                        None,
+                        None,
+                        &mut transport_rng,
+                    );
+                    if left
+                        .iter()
+                        .zip(snapshot.current_state().iter())
+                        .any(|(a, b)| (a - b).abs() > 1e-12)
+                    {
+                        trace.proposal_family = ProposalFamily::DescriptorHole;
+                        trace.adoption = SliceAdoption::Adopted;
+                        cooperative
+                            .record_slice(replica, trace)
+                            .expect("checkpoint trace must remain complete");
+                        return CheckpointAction::BoundaryProposal {
+                            state: left,
+                            action: "catalog_explore".to_owned(),
+                        };
+                    }
+                }
+                trace.adoption = SliceAdoption::Rejected;
+            }
+        }
+        cooperative
+            .record_slice(replica, trace)
+            .expect("checkpoint trace must remain complete");
+        if shared_bias_enabled && !pending_deposits.is_empty() {
+            return CheckpointAction::DepositRemote {
+                states: std::mem::take(&mut pending_deposits),
+            };
+        }
+        CheckpointAction::Continue
+    };
+    let outcome = run_with_bias_at_checkpoints(
+        &run_cfg,
+        start.view(),
+        ledger,
+        relax,
+        Some(grad),
+        &mut bias,
+        &mut local_rng,
+        checkpoint_interval,
+        &mut checkpoint,
+    );
+    let open_epoch = population_progress.epoch();
+    let _ = population_call(cooperative.abstain_population(replica, open_epoch));
+    if open_epoch != 0 {
+        let _ = population_call(cooperative.abstain_population(replica, 0));
     }
-
+    #[cfg(feature = "bank-rpc")]
+    {
+        brain_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(handle) = brain_handle {
+            let _ = handle.join();
+        }
+    }
     let trace = cooperative.json_lines(&RunManifest {
         campaign,
         ensemble,
@@ -1857,22 +3873,25 @@ fn run_capnp_catalog(
     } else {
         eprint!("{trace}");
     }
-    Outcome {
-        best,
-        best_state,
-        final_state: Some(current),
-        hops,
-        basins,
-        charged: ledger.spent(),
-        screened_out,
-        returned,
-        ..Outcome::default()
-    }
+    outcome
 }
 
+/// Whether two Cartesian states belong to one packing family.
+///
+/// Histograms share one [`anneal_core::catalog::PackingBook`] so class
+/// labels line up; independent [`anneal_core::catalog::packing_vector`]
+/// calls mint separate codebooks.
 #[cfg(feature = "bank-rpc")]
-fn vector_norm(values: &[f64]) -> f64 {
-    values.iter().map(|value| value * value).sum::<f64>().sqrt()
+fn same_packing_coordinates(live: &[f64], parent: &[f64]) -> bool {
+    use anneal_core::catalog::{PackingBook, same_packing};
+    let mut book = PackingBook::default();
+    if book.observe(live).is_none() || book.observe(parent).is_none() {
+        return false;
+    }
+    match (book.histogram(live), book.histogram(parent)) {
+        (Some(live_hist), Some(parent_hist)) => same_packing(&live_hist, &parent_hist),
+        _ => false,
+    }
 }
 
 #[cfg(feature = "bank-rpc")]
@@ -1931,106 +3950,171 @@ fn lj_catalog_candidate(
     })
 }
 
+#[cfg(test)]
 #[cfg(feature = "bank-rpc")]
-fn validate_sampled_lj(
-    candidate: &anneal_core::catalog_rpc::CatalogCandidate,
+#[allow(clippy::too_many_arguments)]
+fn lj_transition_candidates(
     descriptor_space: &anneal_core::descriptor_space::DescriptorSpace,
     species: &[u32],
-) -> Option<(f64, Array1<f64>)> {
-    if candidate.coordinates.len() != 3 * species.len()
-        || candidate.cell.is_some()
-        || !candidate.quench_converged
-        || minimum_pair_distance(&candidate.coordinates) < 0.5
-    {
+    replica: u32,
+    source_sequence: u64,
+    destination_sequence: u64,
+    seed: u64,
+    charged_work: usize,
+    transition: &AcceptedTransition,
+) -> Option<(
+    anneal_core::catalog_rpc::CatalogCandidate,
+    anneal_core::catalog_rpc::CatalogCandidate,
+)> {
+    if !transition.validated {
         return None;
     }
-    let coordinates = Array1::from_vec(candidate.coordinates.clone());
-    let descriptor = descriptor_space
-        .describe(coordinates.view(), Some(species))
-        .ok()?
-        .values()
-        .to_vec();
-    if descriptor.len() != candidate.descriptor.len()
-        || descriptor
-            .iter()
-            .zip(&candidate.descriptor)
-            .any(|(left, right)| (left - right).abs() > 1e-10)
-    {
-        return None;
-    }
-    let (energy, gradient) = lj(coordinates.view());
-    let gradient_norm = euclidean_gradient_norm(
-        gradient
-            .as_slice()
-            .expect("fresh LJ gradient is contiguous"),
-    );
-    let energy_tolerance = 1e-9 + 1e-10 * energy.abs().max(candidate.energy.abs());
-    if (energy - candidate.energy).abs() > energy_tolerance
-        || gradient_norm > 1e-5
-        || candidate.forces.len() != gradient.len()
-        || candidate
-            .forces
-            .iter()
-            .zip(gradient.iter())
-            .any(|(force, gradient)| (force + gradient).abs() > 1e-9)
-    {
-        return None;
-    }
-    Some((energy, coordinates))
+    let source = lj_catalog_candidate(
+        descriptor_space,
+        species,
+        replica,
+        source_sequence,
+        seed,
+        charged_work,
+        transition.from_energy,
+        transition.from_state.view(),
+        transition.from_gradient.as_ref()?.view(),
+    )?;
+    let destination = lj_catalog_candidate(
+        descriptor_space,
+        species,
+        replica,
+        destination_sequence,
+        seed,
+        charged_work,
+        transition.to_energy,
+        transition.to_state.view(),
+        transition.to_gradient.as_ref()?.view(),
+    )?;
+    Some((source, destination))
 }
 
+#[cfg(test)]
 #[cfg(feature = "bank-rpc")]
-fn pullback_lj_hole(
+#[allow(clippy::too_many_arguments)]
+fn boundary_transition_destination(
     descriptor_space: &anneal_core::descriptor_space::DescriptorSpace,
     species: &[u32],
+    replica: u32,
+    event_sequence: u64,
+    seed: u64,
+    charged_work: usize,
+    energy: f64,
     coordinates: ArrayView1<f64>,
-    increment: &[f64],
-    leave: bool,
-) -> Option<Array1<f64>> {
-    use anneal_core::catalog_policy::proposal::pullback_increment;
-    use anneal_core::descriptor_space::pullback::{PullbackConfig, PullbackConstraints};
-
-    let jacobian = descriptor_space
-        .jacobian_analytic(coordinates, Some(species))
-        .ok()?;
-    let desired = Array1::from_vec(increment.to_vec());
-    let constraints = PullbackConstraints {
-        frozen_coordinates: vec![false; coordinates.len()],
-        rigid_group_labels: Vec::new(),
-        remove_translation: true,
-    };
-    let result = pullback_increment(
-        jacobian.view(),
-        desired.view(),
-        Array1::ones(desired.len()).view(),
-        None,
-        &constraints,
-        PullbackConfig {
-            damping: 1e-3,
-            trust_radius: if leave { 0.60 } else { 0.35 },
-            length_scale: 1.0,
-        },
+    gradient: ArrayView1<f64>,
+) -> Option<(&'static str, anneal_core::catalog_rpc::CatalogCandidate)> {
+    lj_catalog_candidate(
+        descriptor_space,
+        species,
+        replica,
+        event_sequence,
+        seed,
+        charged_work,
+        energy,
+        coordinates,
+        gradient,
     )
-    .ok()?;
-    let proposed = coordinates.to_owned() + result.step();
-    (minimum_pair_distance(proposed.as_slice()?) >= 0.5).then_some(proposed)
+    .map(|candidate| ("boundary_transport", candidate))
 }
 
 #[cfg(feature = "bank-rpc")]
-fn minimum_pair_distance(coordinates: &[f64]) -> f64 {
-    let mut minimum = f64::INFINITY;
-    for first in 0..coordinates.len() / 3 {
-        for second in first + 1..coordinates.len() / 3 {
-            let squared = (0..3)
-                .map(|axis| {
-                    let difference = coordinates[3 * first + axis] - coordinates[3 * second + axis];
-                    difference * difference
-                })
-                .sum::<f64>();
-            minimum = minimum.min(squared.sqrt());
+enum AdaptiveCatalogOperation {
+    RegisterCurrent(anneal_core::catalog_rpc::CatalogCandidate),
+    Adopt {
+        action: String,
+        destination: anneal_core::catalog_rpc::CatalogCandidate,
+        adopted: bool,
+    },
+}
+
+#[cfg(feature = "bank-rpc")]
+#[allow(clippy::too_many_arguments)]
+fn adaptive_catalog_operations(
+    descriptor_space: &anneal_core::descriptor_space::DescriptorSpace,
+    species: &[u32],
+    replica: u32,
+    candidate_sequence: &mut u64,
+    seed: u64,
+    charged_work: usize,
+    transitions: &[AcceptedTransition],
+) -> Vec<AdaptiveCatalogOperation> {
+    let mut operations = Vec::new();
+    let mut registered_state: Option<Array1<f64>> = None;
+    for transition in transitions {
+        if !transition.validated
+            || transition.from_gradient.is_none()
+            || transition.to_gradient.is_none()
+        {
+            registered_state = None;
+            continue;
         }
+        let continues_registered_path = registered_state
+            .as_ref()
+            .is_some_and(|state| *state == transition.from_state);
+        if !continues_registered_path {
+            let source_sequence = candidate_sequence
+                .checked_add(1)
+                .expect("candidate sequence must fit u64");
+            let Some(source) = lj_catalog_candidate(
+                descriptor_space,
+                species,
+                replica,
+                source_sequence,
+                seed,
+                charged_work,
+                transition.from_energy,
+                transition.from_state.view(),
+                transition
+                    .from_gradient
+                    .as_ref()
+                    .expect("validated transition source gradient checked")
+                    .view(),
+            ) else {
+                registered_state = None;
+                continue;
+            };
+            *candidate_sequence = source_sequence;
+            operations.push(AdaptiveCatalogOperation::RegisterCurrent(source));
+        }
+        let destination_sequence = candidate_sequence
+            .checked_add(1)
+            .expect("candidate sequence must fit u64");
+        let Some(destination) = lj_catalog_candidate(
+            descriptor_space,
+            species,
+            replica,
+            destination_sequence,
+            seed,
+            charged_work,
+            transition.to_energy,
+            transition.to_state.view(),
+            transition
+                .to_gradient
+                .as_ref()
+                .expect("validated transition destination gradient checked")
+                .view(),
+        ) else {
+            registered_state = None;
+            continue;
+        };
+        *candidate_sequence = destination_sequence;
+        operations.push(AdaptiveCatalogOperation::Adopt {
+            action: transition.action.clone(),
+            destination,
+            adopted: transition.adopted,
+        });
+        registered_state = Some(if transition.adopted {
+            transition.to_state.clone()
+        } else {
+            transition.from_state.clone()
+        });
     }
-    minimum
+    operations
 }
 
 /// One HQ chain against the Cap'n Proto bank: slice, offer, deposit, repeat.
@@ -2094,45 +4178,43 @@ fn run_capnp_bank(
         if pull && client.is_none() {
             client = BankClient::connect(sock).ok();
         }
-        if pull {
-            if let Some(c) = client.as_mut() {
-                match c.snapshot() {
-                    Ok(s) => {
-                        for (soap, h) in &s.wells {
-                            bias.import_well(soap.clone(), *h);
-                        }
-                        #[cfg(feature = "featomic")]
-                        anneal_core::featomic_hop::set_packing_archive(
-                            s.wells.iter().map(|(soap, _)| soap.clone()).collect(),
-                        );
-                        well_pairs = s.wells.clone();
-                        catalog_size = s.size as usize;
-                        if !s.energies.is_empty() {
-                            catalog_best = s.energies.iter().copied().fold(f64::INFINITY, f64::min);
-                        }
-                        if s.size >= 2 {
-                            let sched = schedule.get_or_insert_with(|| {
-                                let floor = {
-                                    #[cfg(feature = "featomic")]
-                                    {
-                                        anneal_core::featomic_hop::SOAP_PACK_MERGE
-                                    }
-                                    #[cfg(not(feature = "featomic"))]
-                                    {
-                                        0.10
-                                    }
-                                };
-                                DiversityAnnealer::from_initial(s.dcut.max(floor))
-                                    .with_final_fraction(0.4)
-                            });
-                            let progress = 1.0 - ledger.remaining() as f64 / total.max(1) as f64;
-                            if c.set_dcut(sched.threshold(progress)).is_err() {
-                                client = None;
-                            }
+        if pull && let Some(c) = client.as_mut() {
+            match c.snapshot() {
+                Ok(s) => {
+                    for (soap, h) in &s.wells {
+                        bias.import_well(soap.clone(), *h);
+                    }
+                    #[cfg(feature = "featomic")]
+                    anneal_core::featomic_hop::set_packing_archive(
+                        s.wells.iter().map(|(soap, _)| soap.clone()).collect(),
+                    );
+                    well_pairs = s.wells.clone();
+                    catalog_size = s.size as usize;
+                    if !s.energies.is_empty() {
+                        catalog_best = s.energies.iter().copied().fold(f64::INFINITY, f64::min);
+                    }
+                    if s.size >= 2 {
+                        let sched = schedule.get_or_insert_with(|| {
+                            let floor = {
+                                #[cfg(feature = "featomic")]
+                                {
+                                    anneal_core::featomic_hop::SOAP_PACK_MERGE
+                                }
+                                #[cfg(not(feature = "featomic"))]
+                                {
+                                    0.10
+                                }
+                            };
+                            DiversityAnnealer::from_initial(s.dcut.max(floor))
+                                .with_final_fraction(0.4)
+                        });
+                        let progress = 1.0 - ledger.remaining() as f64 / total.max(1) as f64;
+                        if c.set_dcut(sched.threshold(progress)).is_err() {
+                            client = None;
                         }
                     }
-                    Err(_) => client = None,
                 }
+                Err(_) => client = None,
             }
         }
         let wells: Vec<Array1<f64>> = well_pairs.iter().map(|(w, _)| w.clone()).collect();
@@ -2164,36 +4246,37 @@ fn run_capnp_bank(
             on_known && sat,
             stall,
         );
-        if pull && swarm.pull {
-            if let Some(c) = client.as_mut() {
-                match c.sample(rng.random()) {
-                    Ok(Some((e, x))) if x.len() == 3 * cfg.n_points => {
-                        let theirs = packing_of(x.view(), cfg);
-                        let dist = if mine.is_empty() || mine.len() != theirs.len() {
-                            f64::INFINITY
-                        } else {
-                            mine.iter()
-                                .zip(theirs.iter())
-                                .map(|(a, b)| (a - b) * (a - b))
-                                .sum::<f64>()
-                                .sqrt()
-                        };
-                        let take = if swarm.win_only {
-                            e < best - 0.05
-                        } else {
-                            e < best - 0.05 || (dist > gap && e < best + 1.0)
-                        };
-                        if take {
-                            if e < best {
-                                best = e;
-                                best_state = Some(x.clone());
-                            }
-                            start = x;
+        if pull
+            && swarm.pull
+            && let Some(c) = client.as_mut()
+        {
+            match c.sample(rng.random()) {
+                Ok(Some((e, x))) if x.len() == 3 * cfg.n_points => {
+                    let theirs = packing_of(x.view(), cfg);
+                    let dist = if mine.is_empty() || mine.len() != theirs.len() {
+                        f64::INFINITY
+                    } else {
+                        mine.iter()
+                            .zip(theirs.iter())
+                            .map(|(a, b)| (a - b) * (a - b))
+                            .sum::<f64>()
+                            .sqrt()
+                    };
+                    let take = if swarm.win_only {
+                        e < best - 0.05
+                    } else {
+                        e < best - 0.05 || (dist > gap && e < best + 1.0)
+                    };
+                    if take {
+                        if e < best {
+                            best = e;
+                            best_state = Some(x.clone());
                         }
+                        start = x;
                     }
-                    Ok(_) => {}
-                    Err(_) => client = None,
                 }
+                Ok(_) => {}
+                Err(_) => client = None,
             }
         }
         if swarm.leave {
@@ -2229,16 +4312,15 @@ fn run_capnp_bank(
         }
         // Publish a win only. Depositing every slice is 48 chains
         // IRA-matching on the login node.
-        if improved {
-            if let Some(st) = out.best_state.as_ref() {
-                if let Some(c) = client.as_mut() {
-                    let soap = packing_of(st.view(), cfg);
-                    if c.offer(out.best, st.view(), soap.view()).is_err()
-                        || c.deposit(soap.view(), cfg.bias_height).is_err()
-                    {
-                        client = None;
-                    }
-                }
+        if improved
+            && let Some(st) = out.best_state.as_ref()
+            && let Some(c) = client.as_mut()
+        {
+            let soap = packing_of(st.view(), cfg);
+            if c.offer(out.best, st.view(), soap.view()).is_err()
+                || c.deposit(soap.view(), cfg.bias_height).is_err()
+            {
+                client = None;
             }
         }
         println!(

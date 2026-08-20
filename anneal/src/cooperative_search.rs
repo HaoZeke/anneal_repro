@@ -5,16 +5,20 @@ pub mod ledger;
 #[cfg(feature = "bank-rpc")]
 mod run {
     use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
 
+    use crate::catalog::MixingEvidence;
     use crate::catalog_policy::{
         ActiveCatalogRelation, AggregateProgress, CatalogPolicy, CatalogPolicyInput,
         CensusEvidence, PolicyAction, PolicyDecision, PolicyInputError, ValidationState,
     };
-    use crate::catalog_rpc::client::{CatalogClient, CatalogClientError};
+    use crate::catalog_rpc::client::{CatalogClient, CatalogClientError, PolicyStateReceipt};
+    use crate::catalog_rpc::mailbox::CatalogMailbox;
     use crate::catalog_rpc::{
-        CatalogCandidate, CatalogMutation, CatalogRelation, CatalogSnapshot,
-        DescriptorHoleProposal, PolicyState, PopulationEpochState, PopulationPlan,
-        ProtocolRejection,
+        BoundaryCrossingRecord, BridgeAssignmentRecord, BridgeCrossingRecord, CatalogCandidate,
+        CatalogMutation, CatalogRelation, CatalogSnapshot, DescriptorHoleProposal, PolicyState,
+        PopulationEpochState, PopulationPlan, PopulationSelection, ProtocolRejection,
+        TransitionDestination,
     };
     use crate::methods::feynman_kac::population_family_position;
 
@@ -49,6 +53,10 @@ mod run {
         SharingDisabled,
         /// One complete local-slice and transition diagnostic.
         Slice,
+        /// One explicit action-conditioned perturb--quench observation.
+        Transition,
+        /// One validated perturb--quench execution before coordinator registration.
+        TransitionExecution,
     }
 
     impl TraceKind {
@@ -67,6 +75,8 @@ mod run {
                 Self::RpcFallback => "rpc_fallback",
                 Self::SharingDisabled => "sharing_disabled",
                 Self::Slice => "slice",
+                Self::Transition => "transition",
+                Self::TransitionExecution => "transition_execution",
             }
         }
     }
@@ -94,6 +104,25 @@ mod run {
         pub slice: Option<SliceTrace>,
         /// Exact active-catalog mutation attached to an offer event.
         pub catalog: Option<CatalogMutation>,
+        /// Action and outcome attached to a transition event.
+        pub transition: Option<TransitionTrace>,
+    }
+
+    /// Replayable action-conditioned transition diagnostic.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct TransitionTrace {
+        /// Stable target-blind proposal action.
+        pub action: String,
+        /// Live-chain hop at which the execution completed, when locally observed.
+        pub hop: Option<u64>,
+        /// Source energy of a locally observed execution.
+        pub from_energy: Option<f64>,
+        /// Destination energy of a locally observed execution.
+        pub to_energy: Option<f64>,
+        /// Whether the perturb--quench produced a classified destination.
+        pub resolved: bool,
+        /// Whether the destination became the replica's live state.
+        pub adopted: bool,
     }
 
     /// Catalog, policy, and latent-field evidence for one policy query.
@@ -145,8 +174,12 @@ mod run {
         CatalogSample,
         /// Farthest-hole descriptor proposal and Cartesian pullback.
         DescriptorHole,
+        /// Aligned displacement from an observed attraction-region crossing.
+        BoundaryTransport,
         /// Synchronous fixed-population reconfiguration.
         PopulationReconfiguration,
+        /// New random start after successive-halving prune.
+        HyperbandReseed,
     }
 
     /// Receiving validation result for a slice transition.
@@ -232,6 +265,8 @@ mod run {
         pub family_size: u32,
         /// Kish effective sample size of source selection weights.
         pub effective_sample_size: f64,
+        /// Branch that produced this barrier's parent map.
+        pub selection: PopulationSelection,
     }
 
     /// Required manifest identity emitted before run events.
@@ -253,6 +288,19 @@ mod run {
         /// Coordinator rejected validation or left active size unchanged.
         Rejected,
         /// Communication failed and the local trajectory remains authoritative.
+        LocalFallback,
+        /// Sharing is disabled for the independent control arm.
+        SharingDisabled,
+    }
+
+    /// Result of registering current state or one transition observation.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TransitionRecordOutcome {
+        /// The coordinator accepted the replay-safe record.
+        Recorded,
+        /// Scientific validation or transition ordering rejected the record.
+        Rejected,
+        /// Communication failed and local execution remains authoritative.
         LocalFallback,
         /// Sharing is disabled for the independent control arm.
         SharingDisabled,
@@ -310,6 +358,36 @@ mod run {
         SharingDisabled,
     }
 
+    /// Result of requesting an observed attraction-region boundary crossing.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum CatalogBoundaryOutcome {
+        /// A validated adopted inter-basin crossing was returned.
+        Crossing(BoundaryCrossingRecord),
+        /// No crossing leaves the query's inferred attraction region.
+        Empty,
+        /// The coordinator rejected the request.
+        Rejected,
+        /// Communication failed and local search remains authoritative.
+        LocalFallback,
+        /// No coordinator exists for this run arm.
+        SharingDisabled,
+    }
+
+    /// Result of one bridge assignment poll.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum CatalogBridgeOutcome {
+        /// A commissioned bridge segment for this replica.
+        Assignment(BridgeAssignmentRecord),
+        /// No bridge is commissioned.
+        Empty,
+        /// The coordinator rejected the request.
+        Rejected,
+        /// Communication failed and local search remains authoritative.
+        LocalFallback,
+        /// No coordinator exists for this run arm.
+        SharingDisabled,
+    }
+
     /// Result of one synchronous population submission or poll.
     #[derive(Debug, Clone, PartialEq)]
     pub enum PopulationSynchronizationOutcome {
@@ -327,6 +405,10 @@ mod run {
             /// Immutable full-population plan and genealogy diagnostics.
             plan: PopulationPlan,
         },
+        /// The epoch closed without this replica: it abstained, so the plan
+        /// addresses only the replicas that joined, and there is nothing for
+        /// this one to adopt. Not an error; the replica rejoins next epoch.
+        Unaddressed,
         /// The coordinator rejected the representative or epoch request.
         Rejected,
         /// Communication failed and the local trajectory remains authoritative.
@@ -379,9 +461,22 @@ mod run {
         ledger_sequence: u64,
         rpc_sequence: u64,
         cumulative_charged: u64,
-        client: Option<CatalogClient>,
+        client: Option<CatalogMailbox>,
         snapshot: Option<CatalogSnapshot>,
         last_slice: u64,
+        last_policy: Option<PolicyState>,
+        policy_slot: Arc<Mutex<Option<Result<PolicyStateReceipt, CatalogClientError>>>>,
+        policy_pending: bool,
+        last_hole: Option<DescriptorHoleProposal>,
+        hole_slot: Arc<Mutex<Option<Result<DescriptorHoleProposal, CatalogClientError>>>>,
+        hole_pending: bool,
+        last_sample: Option<CatalogCandidate>,
+        sample_slot: Arc<Mutex<Option<Result<Option<CatalogCandidate>, CatalogClientError>>>>,
+        sample_pending: bool,
+        last_crossing: Option<BoundaryCrossingRecord>,
+        crossing_slot:
+            Arc<Mutex<Option<Result<Option<BoundaryCrossingRecord>, CatalogClientError>>>>,
+        crossing_pending: bool,
     }
 
     /// Four-replica-compatible driver for accounting, policy, RPC, and event output.
@@ -389,6 +484,7 @@ mod run {
         ledger: CooperativeLedger,
         replicas: BTreeMap<u32, ReplicaState>,
         events: Vec<TraceEvent>,
+        on_published_prize: bool,
     }
 
     impl CooperativeRun {
@@ -412,6 +508,18 @@ mod run {
                             client: None,
                             snapshot: None,
                             last_slice: 0,
+                            last_policy: None,
+                            policy_slot: Arc::new(Mutex::new(None)),
+                            policy_pending: false,
+                            last_hole: None,
+                            hole_slot: Arc::new(Mutex::new(None)),
+                            hole_pending: false,
+                            last_sample: None,
+                            sample_slot: Arc::new(Mutex::new(None)),
+                            sample_pending: false,
+                            last_crossing: None,
+                            crossing_slot: Arc::new(Mutex::new(None)),
+                            crossing_pending: false,
                         },
                     )
                 })
@@ -420,7 +528,17 @@ mod run {
                 ledger,
                 replicas,
                 events: Vec::new(),
+                on_published_prize: false,
             })
+        }
+
+        /// Whether the run has reached a published reference energy.
+        ///
+        /// The coordinator holds no published reference and the policy
+        /// state carries no best energy, so this is the caller's to
+        /// report; every policy input built afterwards carries it.
+        pub fn set_on_published_prize(&mut self, reached: bool) {
+            self.on_published_prize = reached;
         }
 
         /// Attach or replace the coordinator connection for one replica.
@@ -429,7 +547,19 @@ mod run {
             replica: u32,
             client: CatalogClient,
         ) -> Result<(), CooperativeRunError> {
-            self.replica_mut(replica)?.client = Some(client);
+            let state = self.replica_mut(replica)?;
+            state.client = Some(CatalogMailbox::spawn(client));
+            state.policy_pending = false;
+            *state.policy_slot.lock().expect("policy slot") = None;
+            state.hole_pending = false;
+            *state.hole_slot.lock().expect("hole slot") = None;
+            state.last_hole = None;
+            state.sample_pending = false;
+            *state.sample_slot.lock().expect("sample slot") = None;
+            state.last_sample = None;
+            state.crossing_pending = false;
+            *state.crossing_slot.lock().expect("crossing slot") = None;
+            state.last_crossing = None;
             Ok(())
         }
 
@@ -462,40 +592,40 @@ mod run {
             let rpc_sequence = self.next_rpc_sequence(replica)?;
             let result = {
                 let state = self.replica_mut(replica)?;
-                match state.client.as_mut() {
-                    Some(client) => Some(client.record_ledger_event(
-                        rpc_sequence,
-                        kind,
-                        charged_calls,
-                        cumulative_charged,
-                    )),
-                    None => None,
-                }
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.post(move |client| {
+                        let _ = client.record_ledger_event(
+                            rpc_sequence,
+                            kind,
+                            charged_calls,
+                            cumulative_charged,
+                        );
+                    });
+                })
             };
             match result {
                 None => self.push_event(replica, TraceKind::LocalWork, None, None)?,
-                Some(Ok(receipt)) => {
-                    self.replica_mut(replica)?.snapshot = Some(receipt.snapshot);
-                    self.push_event(
-                        replica,
-                        TraceKind::LocalWork,
-                        Some(receipt.snapshot.version),
-                        None,
-                    )?;
+                Some(()) => {
+                    let version = self
+                        .replicas
+                        .get(&replica)
+                        .and_then(|state| state.snapshot)
+                        .map(|snapshot| snapshot.version);
+                    self.push_event(replica, TraceKind::LocalWork, version, None)?;
                 }
-                Some(Err(CatalogClientError::Rejected(reason))) => {
-                    self.push_event(
-                        replica,
-                        TraceKind::Rejection,
-                        None,
-                        Some(rejection_code(reason)),
-                    )?;
-                    return Err(CooperativeRunError::CoordinatorLedgerRejected(reason));
-                }
-                Some(Err(_)) => {
-                    self.push_event(replica, TraceKind::LocalWork, None, None)?;
-                    self.push_event(replica, TraceKind::RpcFallback, None, None)?;
-                }
+            }
+            Ok(())
+        }
+
+        /// Wait for this replica's posted work to reach the coordinator.
+        ///
+        /// [`CooperativeRun::record_work`] posts and returns, which is
+        /// what keeps the hop loop off the socket. A caller that then
+        /// reads an ensemble aggregate is reading a counter the
+        /// coordinator may not have been told about yet.
+        pub fn flush(&mut self, replica: u32) -> Result<(), CooperativeRunError> {
+            if let Some(mailbox) = self.replica_mut(replica)?.client.as_ref() {
+                mailbox.drain();
             }
             Ok(())
         }
@@ -509,10 +639,9 @@ mod run {
             let rpc_sequence = self.next_rpc_sequence(replica)?;
             let result = {
                 let state = self.replica_mut(replica)?;
-                match state.client.as_mut() {
-                    Some(client) => Some(client.offer_candidate(rpc_sequence, candidate)),
-                    None => None,
-                }
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| client.offer_candidate(rpc_sequence, candidate))
+                })
             };
             match result {
                 None => {
@@ -568,6 +697,115 @@ mod run {
             }
         }
 
+        /// Register the validated basin occupied by a replica without adding an edge.
+        pub fn record_current(
+            &mut self,
+            replica: u32,
+            candidate: CatalogCandidate,
+        ) -> Result<TransitionRecordOutcome, CooperativeRunError> {
+            let rpc_sequence = self.next_rpc_sequence(replica)?;
+            let result = {
+                let state = self.replica_mut(replica)?;
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| client.record_visit(rpc_sequence, candidate))
+                })
+            };
+            self.handle_transition_record(
+                replica,
+                "register_current".to_owned(),
+                true,
+                true,
+                result,
+            )
+        }
+
+        /// Record one action-conditioned perturb--quench result.
+        pub fn record_transition(
+            &mut self,
+            replica: u32,
+            action: impl Into<String>,
+            destination: TransitionDestination,
+            adopted: bool,
+        ) -> Result<TransitionRecordOutcome, CooperativeRunError> {
+            let rpc_sequence = self.next_rpc_sequence(replica)?;
+            let action = action.into();
+            let action_rpc = action.clone();
+            let resolved = matches!(destination, TransitionDestination::Resolved(_));
+            let result = {
+                let state = self.replica_mut(replica)?;
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| {
+                        client.record_transition(rpc_sequence, action_rpc, destination, adopted)
+                    })
+                })
+            };
+            self.handle_transition_record(replica, action, resolved, adopted, result)
+        }
+
+        /// Queue a current-state visit. The hop does not wait.
+        pub fn post_record_current(
+            &mut self,
+            replica: u32,
+            candidate: CatalogCandidate,
+        ) -> Result<TransitionRecordOutcome, CooperativeRunError> {
+            if self.replica_mut(replica)?.client.is_none() {
+                return Ok(TransitionRecordOutcome::SharingDisabled);
+            }
+            let rpc_sequence = self.next_rpc_sequence(replica)?;
+            if let Some(mailbox) = self.replica_mut(replica)?.client.as_ref() {
+                mailbox.post(move |client| {
+                    let _ = client.record_visit(rpc_sequence, candidate);
+                });
+            }
+            Ok(TransitionRecordOutcome::LocalFallback)
+        }
+
+        /// Queue a transition record. The hop does not wait.
+        pub fn post_record_transition(
+            &mut self,
+            replica: u32,
+            action: impl Into<String>,
+            destination: TransitionDestination,
+            adopted: bool,
+        ) -> Result<TransitionRecordOutcome, CooperativeRunError> {
+            if self.replica_mut(replica)?.client.is_none() {
+                return Ok(TransitionRecordOutcome::SharingDisabled);
+            }
+            let rpc_sequence = self.next_rpc_sequence(replica)?;
+            let action = action.into();
+            if let Some(mailbox) = self.replica_mut(replica)?.client.as_ref() {
+                mailbox.post(move |client| {
+                    let _ = client.record_transition(rpc_sequence, action, destination, adopted);
+                });
+            }
+            Ok(TransitionRecordOutcome::LocalFallback)
+        }
+
+        /// Record one validated local perturb--quench independently of RPC registration.
+        pub fn record_executed_transition(
+            &mut self,
+            replica: u32,
+            hop: u64,
+            action: impl Into<String>,
+            from_energy: f64,
+            to_energy: f64,
+            adopted: bool,
+        ) -> Result<(), CooperativeRunError> {
+            self.push_event(replica, TraceKind::TransitionExecution, None, None)?;
+            self.events
+                .last_mut()
+                .expect("transition-execution push appends one trace event")
+                .transition = Some(TransitionTrace {
+                action: action.into(),
+                hop: Some(hop),
+                from_energy: Some(from_energy),
+                to_energy: Some(to_energy),
+                resolved: true,
+                adopted,
+            });
+            Ok(())
+        }
+
         /// Poll the coordinator or retain independent local execution.
         pub fn synchronize(
             &mut self,
@@ -576,10 +814,10 @@ mod run {
             let rpc_sequence = self.next_rpc_sequence(replica)?;
             let result = {
                 let state = self.replica_mut(replica)?;
-                match state.client.as_mut() {
-                    Some(client) => Some(client.snapshot(rpc_sequence)),
-                    None => None,
-                }
+                state
+                    .client
+                    .as_ref()
+                    .map(|mailbox| mailbox.exec(move |client| client.snapshot(rpc_sequence)))
             };
             match result {
                 None => {
@@ -612,15 +850,39 @@ mod run {
             local_stall_slices: u32,
             local_deepened: bool,
         ) -> Result<PolicyEvidenceOutcome, CooperativeRunError> {
+            self.policy_input_with_lambda(
+                replica,
+                descriptor,
+                energy,
+                0.0,
+                local_stall_slices,
+                local_deepened,
+            )
+        }
+
+        /// Policy evidence with the replica's leftover-SOAP \(\lambda\).
+        pub fn policy_input_with_lambda(
+            &mut self,
+            replica: u32,
+            descriptor: Vec<f64>,
+            energy: f64,
+            leftover_lambda: f64,
+            local_stall_slices: u32,
+            local_deepened: bool,
+        ) -> Result<PolicyEvidenceOutcome, CooperativeRunError> {
             let rpc_sequence = self.next_rpc_sequence(replica)?;
             let result = {
                 let state = self.replica_mut(replica)?;
-                match state.client.as_mut() {
-                    Some(client) => {
-                        Some(client.policy_state_with_snapshot(rpc_sequence, descriptor, energy))
-                    }
-                    None => None,
-                }
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| {
+                        client.policy_state_with_lambda(
+                            rpc_sequence,
+                            descriptor,
+                            energy,
+                            leftover_lambda,
+                        )
+                    })
+                })
             };
             match result {
                 None => {
@@ -628,8 +890,13 @@ mod run {
                     Ok(PolicyEvidenceOutcome::SharingDisabled)
                 }
                 Some(Ok(receipt)) => {
-                    let input =
-                        policy_input_from_state(receipt.state, local_stall_slices, local_deepened)?;
+                    let input = policy_input_from_state(
+                        receipt.state,
+                        local_stall_slices,
+                        local_deepened,
+                        self.on_published_prize,
+                        leftover_lambda,
+                    )?;
                     self.replica_mut(replica)?.snapshot = Some(receipt.snapshot);
                     self.push_event(
                         replica,
@@ -659,6 +926,182 @@ mod run {
             }
         }
 
+        /// Post policy to the mailbox and apply the last answer.
+        /// The hop thread never waits on the socket. A late policy
+        /// from the coordinator, a leader, or another chain redirects
+        /// the next slice; until then this replica is the single chain.
+        pub fn try_policy_input(
+            &mut self,
+            replica: u32,
+            descriptor: Vec<f64>,
+            energy: f64,
+            local_stall_slices: u32,
+            local_deepened: bool,
+        ) -> Result<PolicyEvidenceOutcome, CooperativeRunError> {
+            self.try_policy_input_with_lambda(
+                replica,
+                descriptor,
+                energy,
+                0.0,
+                local_stall_slices,
+                local_deepened,
+            )
+        }
+
+        /// Mailbox policy with the replica's leftover-SOAP \(\lambda\).
+        pub fn try_policy_input_with_lambda(
+            &mut self,
+            replica: u32,
+            descriptor: Vec<f64>,
+            energy: f64,
+            leftover_lambda: f64,
+            local_stall_slices: u32,
+            local_deepened: bool,
+        ) -> Result<PolicyEvidenceOutcome, CooperativeRunError> {
+            if self.replica_mut(replica)?.client.is_none() {
+                self.push_event(replica, TraceKind::SharingDisabled, None, None)?;
+                return Ok(PolicyEvidenceOutcome::SharingDisabled);
+            }
+            let finished = {
+                let state = self.replica_mut(replica)?;
+                if state.policy_pending {
+                    state.policy_slot.lock().expect("policy slot").take()
+                } else {
+                    None
+                }
+            };
+            if let Some(result) = finished {
+                self.replica_mut(replica)?.policy_pending = false;
+                match result {
+                    Ok(receipt) => {
+                        self.replica_mut(replica)?.last_policy = Some(receipt.state);
+                        let input = policy_input_from_state(
+                            receipt.state,
+                            local_stall_slices,
+                            local_deepened,
+                            self.on_published_prize,
+                            leftover_lambda,
+                        )?;
+                        self.replica_mut(replica)?.snapshot = Some(receipt.snapshot);
+                        self.push_event(
+                            replica,
+                            TraceKind::SnapshotRefresh,
+                            Some(receipt.snapshot.version),
+                            None,
+                        )?;
+                        self.events
+                            .last_mut()
+                            .expect("snapshot-refresh push appends one trace event")
+                            .policy = Some(policy_trace(receipt.state, energy));
+                        return Ok(PolicyEvidenceOutcome::Remote(input));
+                    }
+                    Err(CatalogClientError::Rejected(reason)) => {
+                        self.push_event(
+                            replica,
+                            TraceKind::Rejection,
+                            None,
+                            Some(rejection_code(reason)),
+                        )?;
+                        return Ok(PolicyEvidenceOutcome::Rejected);
+                    }
+                    Err(_) => {
+                        self.push_event(replica, TraceKind::RpcFallback, None, None)?;
+                        return Ok(PolicyEvidenceOutcome::LocalFallback);
+                    }
+                }
+            }
+            let should_post = !self.replica_mut(replica)?.policy_pending;
+            if should_post {
+                let rpc_sequence = self.next_rpc_sequence(replica)?;
+                let state = self.replica_mut(replica)?;
+                let slot = Arc::clone(&state.policy_slot);
+                if let Some(mailbox) = state.client.as_ref() {
+                    mailbox.post(move |client| {
+                        let answer = client.policy_state_with_lambda(
+                            rpc_sequence,
+                            descriptor,
+                            energy,
+                            leftover_lambda,
+                        );
+                        *slot.lock().expect("policy slot") = Some(answer);
+                    });
+                    state.policy_pending = true;
+                }
+            }
+            if let Some(policy) = self
+                .replicas
+                .get(&replica)
+                .and_then(|state| state.last_policy)
+            {
+                let input = policy_input_from_state(
+                    policy,
+                    local_stall_slices,
+                    local_deepened,
+                    self.on_published_prize,
+                    leftover_lambda,
+                )?;
+                let version = self
+                    .replicas
+                    .get(&replica)
+                    .and_then(|state| state.snapshot)
+                    .map(|snapshot| snapshot.version);
+                self.push_event(replica, TraceKind::SnapshotRefresh, version, None)?;
+                self.events
+                    .last_mut()
+                    .expect("snapshot-refresh push appends one trace event")
+                    .policy = Some(policy_trace(policy, energy));
+                return Ok(PolicyEvidenceOutcome::Remote(input));
+            }
+            self.push_event(replica, TraceKind::RpcFallback, None, None)?;
+            Ok(PolicyEvidenceOutcome::LocalFallback)
+        }
+
+        /// Queue an offer. The hop continues without the admission result.
+        pub fn post_offer_candidate(
+            &mut self,
+            replica: u32,
+            candidate: CatalogCandidate,
+        ) -> Result<CatalogOfferOutcome, CooperativeRunError> {
+            if self.replica_mut(replica)?.client.is_none() {
+                self.push_event(replica, TraceKind::SharingDisabled, None, None)?;
+                return Ok(CatalogOfferOutcome::SharingDisabled);
+            }
+            let rpc_sequence = self.next_rpc_sequence(replica)?;
+            if let Some(mailbox) = self.replica_mut(replica)?.client.as_ref() {
+                mailbox.post(move |client| {
+                    let _ = client.offer_candidate(rpc_sequence, candidate);
+                });
+            }
+            Ok(CatalogOfferOutcome::LocalFallback)
+        }
+
+        /// Register one validated live-chain state and query policy evidence
+        /// for that exact coordinator-assigned census observation.
+        pub fn registered_policy_input(
+            &mut self,
+            replica: u32,
+            candidate: CatalogCandidate,
+            local_stall_slices: u32,
+            local_deepened: bool,
+        ) -> Result<PolicyEvidenceOutcome, CooperativeRunError> {
+            let descriptor = candidate.descriptor.clone();
+            let energy = candidate.energy;
+            match self.record_current(replica, candidate)? {
+                TransitionRecordOutcome::Recorded => self.policy_input(
+                    replica,
+                    descriptor,
+                    energy,
+                    local_stall_slices,
+                    local_deepened,
+                ),
+                TransitionRecordOutcome::Rejected => Ok(PolicyEvidenceOutcome::Rejected),
+                TransitionRecordOutcome::LocalFallback => Ok(PolicyEvidenceOutcome::LocalFallback),
+                TransitionRecordOutcome::SharingDisabled => {
+                    Ok(PolicyEvidenceOutcome::SharingDisabled)
+                }
+            }
+        }
+
         /// Sample one validated active-catalog candidate.
         pub fn sample_candidate(
             &mut self,
@@ -668,10 +1111,9 @@ mod run {
             let rpc_sequence = self.next_rpc_sequence(replica)?;
             let result = {
                 let state = self.replica_mut(replica)?;
-                match state.client.as_mut() {
-                    Some(client) => Some(client.sample_candidate(rpc_sequence, draw)),
-                    None => None,
-                }
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| client.sample_candidate(rpc_sequence, draw))
+                })
             };
             match result {
                 None => {
@@ -696,6 +1138,59 @@ mod run {
             }
         }
 
+        /// Post a sample request and return the last candidate. Hop never waits.
+        pub fn try_sample_candidate(
+            &mut self,
+            replica: u32,
+            draw: u64,
+        ) -> Result<CatalogSampleOutcome, CooperativeRunError> {
+            if self.replica_mut(replica)?.client.is_none() {
+                return Ok(CatalogSampleOutcome::SharingDisabled);
+            }
+            let finished = {
+                let state = self.replica_mut(replica)?;
+                if state.sample_pending {
+                    state.sample_slot.lock().expect("sample slot").take()
+                } else {
+                    None
+                }
+            };
+            if let Some(result) = finished {
+                self.replica_mut(replica)?.sample_pending = false;
+                match result {
+                    Ok(Some(candidate)) => {
+                        self.replica_mut(replica)?.last_sample = Some(candidate.clone());
+                        return Ok(CatalogSampleOutcome::Candidate(candidate));
+                    }
+                    Ok(None) => return Ok(CatalogSampleOutcome::Empty),
+                    Err(CatalogClientError::Rejected(_)) => {
+                        return Ok(CatalogSampleOutcome::Rejected);
+                    }
+                    Err(_) => return Ok(CatalogSampleOutcome::LocalFallback),
+                }
+            }
+            if !self.replica_mut(replica)?.sample_pending {
+                let rpc_sequence = self.next_rpc_sequence(replica)?;
+                let state = self.replica_mut(replica)?;
+                let slot = Arc::clone(&state.sample_slot);
+                if let Some(mailbox) = state.client.as_ref() {
+                    mailbox.post(move |client| {
+                        let answer = client.sample_candidate(rpc_sequence, draw);
+                        *slot.lock().expect("sample slot") = Some(answer);
+                    });
+                    state.sample_pending = true;
+                }
+            }
+            if let Some(candidate) = self
+                .replicas
+                .get(&replica)
+                .and_then(|state| state.last_sample.clone())
+            {
+                return Ok(CatalogSampleOutcome::Candidate(candidate));
+            }
+            Ok(CatalogSampleOutcome::LocalFallback)
+        }
+
         /// Request one seeded target-free descriptor-hole proposal.
         pub fn descriptor_hole(
             &mut self,
@@ -707,12 +1202,11 @@ mod run {
             let rpc_sequence = self.next_rpc_sequence(replica)?;
             let result = {
                 let state = self.replica_mut(replica)?;
-                match state.client.as_mut() {
-                    Some(client) => {
-                        Some(client.descriptor_hole(rpc_sequence, current, samples, draw))
-                    }
-                    None => None,
-                }
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| {
+                        client.descriptor_hole(rpc_sequence, current, samples, draw)
+                    })
+                })
             };
             match result {
                 None => {
@@ -736,6 +1230,229 @@ mod run {
             }
         }
 
+        /// Post a shared-cloud hole and return the last one.
+        /// The hop thread never waits. Leave applies this hole, not a
+        /// private well list, so extras bias off known superbasins.
+        pub fn try_descriptor_hole(
+            &mut self,
+            replica: u32,
+            current: Vec<f64>,
+            samples: u32,
+            draw: u64,
+        ) -> Result<CatalogHoleOutcome, CooperativeRunError> {
+            if self.replica_mut(replica)?.client.is_none() {
+                self.push_event(replica, TraceKind::SharingDisabled, None, None)?;
+                return Ok(CatalogHoleOutcome::SharingDisabled);
+            }
+            let finished = {
+                let state = self.replica_mut(replica)?;
+                if state.hole_pending {
+                    state.hole_slot.lock().expect("hole slot").take()
+                } else {
+                    None
+                }
+            };
+            if let Some(result) = finished {
+                self.replica_mut(replica)?.hole_pending = false;
+                match result {
+                    Ok(proposal) => {
+                        self.replica_mut(replica)?.last_hole = Some(proposal.clone());
+                        return Ok(CatalogHoleOutcome::Proposal(proposal));
+                    }
+                    Err(CatalogClientError::Rejected(reason)) => {
+                        self.push_event(
+                            replica,
+                            TraceKind::Rejection,
+                            None,
+                            Some(rejection_code(reason)),
+                        )?;
+                        return Ok(CatalogHoleOutcome::Rejected);
+                    }
+                    Err(_) => {
+                        self.push_event(replica, TraceKind::RpcFallback, None, None)?;
+                        return Ok(CatalogHoleOutcome::LocalFallback);
+                    }
+                }
+            }
+            let should_post = !self.replica_mut(replica)?.hole_pending;
+            if should_post {
+                let rpc_sequence = self.next_rpc_sequence(replica)?;
+                let state = self.replica_mut(replica)?;
+                let slot = Arc::clone(&state.hole_slot);
+                if let Some(mailbox) = state.client.as_ref() {
+                    mailbox.post(move |client| {
+                        let answer = client.descriptor_hole(rpc_sequence, current, samples, draw);
+                        *slot.lock().expect("hole slot") = Some(answer);
+                    });
+                    state.hole_pending = true;
+                }
+            }
+            if let Some(proposal) = self
+                .replicas
+                .get(&replica)
+                .and_then(|state| state.last_hole.clone())
+            {
+                return Ok(CatalogHoleOutcome::Proposal(proposal));
+            }
+            Ok(CatalogHoleOutcome::LocalFallback)
+        }
+
+        /// Request one observed crossing leaving the current attraction region.
+        pub fn boundary_crossing(
+            &mut self,
+            replica: u32,
+            current: Vec<f64>,
+            draw: u64,
+        ) -> Result<CatalogBoundaryOutcome, CooperativeRunError> {
+            let rpc_sequence = self.next_rpc_sequence(replica)?;
+            let result = {
+                let state = self.replica_mut(replica)?;
+                state.client.as_ref().map(|mailbox| {
+                    mailbox
+                        .exec(move |client| client.boundary_crossing(rpc_sequence, current, draw))
+                })
+            };
+            match result {
+                None => {
+                    self.push_event(replica, TraceKind::SharingDisabled, None, None)?;
+                    Ok(CatalogBoundaryOutcome::SharingDisabled)
+                }
+                Some(Ok(Some(crossing))) => Ok(CatalogBoundaryOutcome::Crossing(crossing)),
+                Some(Ok(None)) => Ok(CatalogBoundaryOutcome::Empty),
+                Some(Err(CatalogClientError::Rejected(reason))) => {
+                    self.push_event(
+                        replica,
+                        TraceKind::Rejection,
+                        None,
+                        Some(rejection_code(reason)),
+                    )?;
+                    Ok(CatalogBoundaryOutcome::Rejected)
+                }
+                Some(Err(_)) => {
+                    self.push_event(replica, TraceKind::RpcFallback, None, None)?;
+                    Ok(CatalogBoundaryOutcome::LocalFallback)
+                }
+            }
+        }
+
+        /// Post a crossing request and return the last one. Hop never waits.
+        pub fn try_boundary_crossing(
+            &mut self,
+            replica: u32,
+            current: Vec<f64>,
+            draw: u64,
+        ) -> Result<CatalogBoundaryOutcome, CooperativeRunError> {
+            if self.replica_mut(replica)?.client.is_none() {
+                return Ok(CatalogBoundaryOutcome::SharingDisabled);
+            }
+            let finished = {
+                let state = self.replica_mut(replica)?;
+                if state.crossing_pending {
+                    state.crossing_slot.lock().expect("crossing slot").take()
+                } else {
+                    None
+                }
+            };
+            if let Some(result) = finished {
+                self.replica_mut(replica)?.crossing_pending = false;
+                match result {
+                    Ok(Some(crossing)) => {
+                        self.replica_mut(replica)?.last_crossing = Some(crossing.clone());
+                        return Ok(CatalogBoundaryOutcome::Crossing(crossing));
+                    }
+                    Ok(None) => return Ok(CatalogBoundaryOutcome::Empty),
+                    Err(CatalogClientError::Rejected(_)) => {
+                        return Ok(CatalogBoundaryOutcome::Rejected);
+                    }
+                    Err(_) => return Ok(CatalogBoundaryOutcome::LocalFallback),
+                }
+            }
+            if !self.replica_mut(replica)?.crossing_pending {
+                let rpc_sequence = self.next_rpc_sequence(replica)?;
+                let state = self.replica_mut(replica)?;
+                let slot = Arc::clone(&state.crossing_slot);
+                if let Some(mailbox) = state.client.as_ref() {
+                    mailbox.post(move |client| {
+                        let answer = client.boundary_crossing(rpc_sequence, current, draw);
+                        *slot.lock().expect("crossing slot") = Some(answer);
+                    });
+                    state.crossing_pending = true;
+                }
+            }
+            if let Some(crossing) = self
+                .replicas
+                .get(&replica)
+                .and_then(|state| state.last_crossing.clone())
+            {
+                return Ok(CatalogBoundaryOutcome::Crossing(crossing));
+            }
+            Ok(CatalogBoundaryOutcome::LocalFallback)
+        }
+
+        /// Poll for a bridge segment assignment.
+        pub fn bridge_assignment(
+            &mut self,
+            replica: u32,
+            draw: u64,
+        ) -> Result<CatalogBridgeOutcome, CooperativeRunError> {
+            let rpc_sequence = self.next_rpc_sequence(replica)?;
+            let result = {
+                let state = self.replica_mut(replica)?;
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| client.bridge_assignment(rpc_sequence, draw))
+                })
+            };
+            match result {
+                None => Ok(CatalogBridgeOutcome::SharingDisabled),
+                Some(Ok(Some(assignment))) => Ok(CatalogBridgeOutcome::Assignment(assignment)),
+                Some(Ok(None)) => Ok(CatalogBridgeOutcome::Empty),
+                Some(Err(CatalogClientError::Rejected(reason))) => {
+                    self.push_event(
+                        replica,
+                        TraceKind::Rejection,
+                        None,
+                        Some(rejection_code(reason)),
+                    )?;
+                    Ok(CatalogBridgeOutcome::Rejected)
+                }
+                Some(Err(_)) => {
+                    self.push_event(replica, TraceKind::RpcFallback, None, None)?;
+                    Ok(CatalogBridgeOutcome::LocalFallback)
+                }
+            }
+        }
+
+        /// Report one attempted exit from a bridge region.
+        pub fn bridge_crossing(
+            &mut self,
+            replica: u32,
+            crossing: BridgeCrossingRecord,
+        ) -> Result<(), CooperativeRunError> {
+            let rpc_sequence = self.next_rpc_sequence(replica)?;
+            let result = {
+                let state = self.replica_mut(replica)?;
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| client.bridge_crossing(rpc_sequence, crossing))
+                })
+            };
+            match result {
+                None | Some(Ok(())) => Ok(()),
+                Some(Err(CatalogClientError::Rejected(reason))) => {
+                    self.push_event(
+                        replica,
+                        TraceKind::Rejection,
+                        None,
+                        Some(rejection_code(reason)),
+                    )?;
+                    Ok(())
+                }
+                Some(Err(_)) => {
+                    self.push_event(replica, TraceKind::RpcFallback, None, None)?;
+                    Ok(())
+                }
+            }
+        }
+
         /// Submit one validated chain representative to a population epoch.
         pub fn submit_population(
             &mut self,
@@ -746,17 +1463,54 @@ mod run {
             let rpc_sequence = self.next_rpc_sequence(replica)?;
             let result = {
                 let state = self.replica_mut(replica)?;
-                match state.client.as_mut() {
-                    Some(client) => {
-                        Some(client.submit_population_with_snapshot(rpc_sequence, epoch, candidate))
-                    }
-                    None => None,
-                }
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| {
+                        client.submit_population_with_snapshot(rpc_sequence, epoch, candidate)
+                    })
+                })
             };
             self.handle_population_result(replica, epoch, result)
         }
 
         /// Poll an existing population epoch without changing its evidence.
+        /// Join this epoch by reference to the best validated candidate the
+        /// coordinator already holds for this replica.
+        pub fn join_population(
+            &mut self,
+            replica: u32,
+            epoch: u64,
+        ) -> Result<PopulationSynchronizationOutcome, CooperativeRunError> {
+            let rpc_sequence = self.next_rpc_sequence(replica)?;
+            let result = {
+                let state = self.replica_mut(replica)?;
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| {
+                        client.population_join_with_snapshot(rpc_sequence, epoch)
+                    })
+                })
+            };
+            self.handle_population_result(replica, epoch, result)
+        }
+
+        /// Decline this epoch so the replicas waiting on it are released.
+        pub fn abstain_population(
+            &mut self,
+            replica: u32,
+            epoch: u64,
+        ) -> Result<PopulationSynchronizationOutcome, CooperativeRunError> {
+            let rpc_sequence = self.next_rpc_sequence(replica)?;
+            let result = {
+                let state = self.replica_mut(replica)?;
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| {
+                        client.population_abstain_with_snapshot(rpc_sequence, epoch)
+                    })
+                })
+            };
+            self.handle_population_result(replica, epoch, result)
+        }
+
+        /// Ask once whether the epoch has closed, without waiting.
         pub fn poll_population(
             &mut self,
             replica: u32,
@@ -765,10 +1519,11 @@ mod run {
             let rpc_sequence = self.next_rpc_sequence(replica)?;
             let result = {
                 let state = self.replica_mut(replica)?;
-                match state.client.as_mut() {
-                    Some(client) => Some(client.population_plan_with_snapshot(rpc_sequence, epoch)),
-                    None => None,
-                }
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| {
+                        client.population_plan_with_snapshot(rpc_sequence, epoch)
+                    })
+                })
             };
             self.handle_population_result(replica, epoch, result)
         }
@@ -855,27 +1610,35 @@ mod run {
                     || "null".to_owned(),
                     |value| format!("\"{}\"", json_escape(value)),
                 );
-                let (population_epoch, population_parent, family_ordinal, family_size, ess) =
-                    event.population.map_or_else(
-                        || {
-                            (
-                                "null".to_owned(),
-                                "null".to_owned(),
-                                "null".to_owned(),
-                                "null".to_owned(),
-                                "null".to_owned(),
-                            )
-                        },
-                        |population| {
-                            (
-                                population.epoch.to_string(),
-                                population.parent.to_string(),
-                                population.family_ordinal.to_string(),
-                                population.family_size.to_string(),
-                                population.effective_sample_size.to_string(),
-                            )
-                        },
-                    );
+                let (
+                    population_epoch,
+                    population_parent,
+                    family_ordinal,
+                    family_size,
+                    ess,
+                    population_selection,
+                ) = event.population.map_or_else(
+                    || {
+                        (
+                            "null".to_owned(),
+                            "null".to_owned(),
+                            "null".to_owned(),
+                            "null".to_owned(),
+                            "null".to_owned(),
+                            "null".to_owned(),
+                        )
+                    },
+                    |population| {
+                        (
+                            population.epoch.to_string(),
+                            population.parent.to_string(),
+                            population.family_ordinal.to_string(),
+                            population.family_size.to_string(),
+                            population.effective_sample_size.to_string(),
+                            format!("\"{}\"", population.selection.as_trace_str()),
+                        )
+                    },
+                );
                 let (
                     policy_local_basin,
                     policy_relation,
@@ -988,8 +1751,37 @@ mod run {
                             )
                         },
                     );
+                let (
+                    transition_action,
+                    transition_hop,
+                    transition_from_energy,
+                    transition_to_energy,
+                    transition_resolved,
+                    transition_adopted,
+                ) = event.transition.as_ref().map_or_else(
+                    || {
+                        (
+                            "null".to_owned(),
+                            "null".to_owned(),
+                            "null".to_owned(),
+                            "null".to_owned(),
+                            "null".to_owned(),
+                            "null".to_owned(),
+                        )
+                    },
+                    |transition| {
+                        (
+                            format!("\"{}\"", json_escape(&transition.action)),
+                            optional_u64(transition.hop),
+                            optional_f64(transition.from_energy),
+                            optional_f64(transition.to_energy),
+                            transition.resolved.to_string(),
+                            transition.adopted.to_string(),
+                        )
+                    },
+                );
                 output.push_str(&format!(
-                "{{\"kind\":\"{}\",\"replica\":{},\"sequence\":{},\"aggregate_charged\":{},\"catalog_version\":{},\"reason\":{},\"population_epoch\":{},\"population_parent\":{},\"population_family_ordinal\":{},\"population_family_size\":{},\"population_effective_sample_size\":{},\"policy_local_basin\":{},\"policy_relation\":{},\"policy_total_visits\":{},\"policy_singleton_basins\":{},\"policy_local_basin_visits\":{},\"policy_globally_saturated\":{},\"policy_local_basin_distance\":{},\"policy_novelty\":{},\"policy_transition_uncertainty\":{},\"policy_query_energy\":{},\"slice\":{},\"slice_current_basin\":{},\"slice_active_relation\":{},\"slice_policy_role\":{},\"slice_policy_reason\":{},\"slice_proposal_family\":{},\"slice_sampled_basin\":{},\"slice_descriptor_step_norm\":{},\"slice_cartesian_step_norm\":{},\"slice_validation\":{},\"slice_quench\":{},\"slice_adoption\":{},\"slice_novelty\":{},\"slice_energy\":{},\"slice_charged_work\":{},\"catalog_basin\":{},\"catalog_mutation\":{},\"catalog_evicted\":{},\"catalog_incumbent\":{}}}\n",
+                "{{\"kind\":\"{}\",\"replica\":{},\"sequence\":{},\"aggregate_charged\":{},\"catalog_version\":{},\"reason\":{},\"population_epoch\":{},\"population_parent\":{},\"population_family_ordinal\":{},\"population_family_size\":{},\"population_effective_sample_size\":{},\"population_selection\":{},\"policy_local_basin\":{},\"policy_relation\":{},\"policy_total_visits\":{},\"policy_singleton_basins\":{},\"policy_local_basin_visits\":{},\"policy_globally_saturated\":{},\"policy_local_basin_distance\":{},\"policy_novelty\":{},\"policy_transition_uncertainty\":{},\"policy_query_energy\":{},\"slice\":{},\"slice_current_basin\":{},\"slice_active_relation\":{},\"slice_policy_role\":{},\"slice_policy_reason\":{},\"slice_proposal_family\":{},\"slice_sampled_basin\":{},\"slice_descriptor_step_norm\":{},\"slice_cartesian_step_norm\":{},\"slice_validation\":{},\"slice_quench\":{},\"slice_adoption\":{},\"slice_novelty\":{},\"slice_energy\":{},\"slice_charged_work\":{},\"catalog_basin\":{},\"catalog_mutation\":{},\"catalog_evicted\":{},\"catalog_incumbent\":{},\"transition_action\":{},\"transition_hop\":{},\"transition_from_energy\":{},\"transition_to_energy\":{},\"transition_resolved\":{},\"transition_adopted\":{}}}\n",
                 event.kind.code(),
                 event.replica,
                 event.sequence,
@@ -1001,6 +1793,7 @@ mod run {
                 family_ordinal,
                 family_size,
                 ess,
+                population_selection,
                 policy_local_basin,
                 policy_relation,
                 policy_total_visits,
@@ -1030,6 +1823,12 @@ mod run {
                 catalog_mutation,
                 catalog_evicted,
                 catalog_incumbent,
+                transition_action,
+                transition_hop,
+                transition_from_energy,
+                transition_to_energy,
+                transition_resolved,
+                transition_adopted,
             ));
             }
             output
@@ -1077,6 +1876,56 @@ mod run {
             }
         }
 
+        fn handle_transition_record(
+            &mut self,
+            replica: u32,
+            action: String,
+            resolved: bool,
+            adopted: bool,
+            result: Option<Result<crate::catalog_rpc::client::MutationReceipt, CatalogClientError>>,
+        ) -> Result<TransitionRecordOutcome, CooperativeRunError> {
+            match result {
+                None => {
+                    self.push_event(replica, TraceKind::SharingDisabled, None, None)?;
+                    Ok(TransitionRecordOutcome::SharingDisabled)
+                }
+                Some(Ok(receipt)) => {
+                    self.replica_mut(replica)?.snapshot = Some(receipt.snapshot);
+                    self.push_event(
+                        replica,
+                        TraceKind::Transition,
+                        Some(receipt.snapshot.version),
+                        None,
+                    )?;
+                    self.events
+                        .last_mut()
+                        .expect("transition push appends one trace event")
+                        .transition = Some(TransitionTrace {
+                        action,
+                        hop: None,
+                        from_energy: None,
+                        to_energy: None,
+                        resolved,
+                        adopted,
+                    });
+                    Ok(TransitionRecordOutcome::Recorded)
+                }
+                Some(Err(CatalogClientError::Rejected(reason))) => {
+                    self.push_event(
+                        replica,
+                        TraceKind::Rejection,
+                        None,
+                        Some(rejection_code(reason)),
+                    )?;
+                    Ok(TransitionRecordOutcome::Rejected)
+                }
+                Some(Err(_)) => {
+                    self.push_event(replica, TraceKind::RpcFallback, None, None)?;
+                    Ok(TransitionRecordOutcome::LocalFallback)
+                }
+            }
+        }
+
         fn population_outcome(
             &mut self,
             replica: u32,
@@ -1085,17 +1934,54 @@ mod run {
             catalog_version: u64,
         ) -> Result<PopulationSynchronizationOutcome, CooperativeRunError> {
             if state.epoch != epoch {
-                return Err(CooperativeRunError::InvalidPopulationPlan {
-                    epoch,
-                    reason: "barrier epoch does not match the request",
+                // The coordinator already left this epoch (vacant close or
+                // retire) or has not reached it. Killing the walk here is
+                // how LJ75 died at epoch 2. Skip a stale request; wait on
+                // a request that is still in the future.
+                if state.epoch > epoch {
+                    self.push_event(
+                        replica,
+                        TraceKind::PopulationReady,
+                        Some(catalog_version),
+                        None,
+                    )?;
+                    return Ok(PopulationSynchronizationOutcome::Unaddressed);
+                }
+                self.push_event(
+                    replica,
+                    TraceKind::PopulationPending,
+                    Some(catalog_version),
+                    None,
+                )?;
+                return Ok(PopulationSynchronizationOutcome::Pending {
+                    submitted: state.submitted,
+                    required: state.required,
                 });
             }
             let Some(plan) = state.plan else {
+                if state.required == 0 && state.submitted == 0 {
+                    // The epoch closed with every replica abstaining, so
+                    // there is no plan and nothing to adopt; the counter
+                    // still advances past it.
+                    self.push_event(
+                        replica,
+                        TraceKind::PopulationReady,
+                        Some(catalog_version),
+                        None,
+                    )?;
+                    return Ok(PopulationSynchronizationOutcome::Unaddressed);
+                }
                 if state.required == 0 || state.submitted >= state.required {
-                    return Err(CooperativeRunError::InvalidPopulationPlan {
-                        epoch,
-                        reason: "pending barrier has invalid submission counts",
-                    });
+                    // Vacant close or a retire that advanced the epoch
+                    // without a plan. The replica skips it and stays
+                    // on its walk instead of dying.
+                    self.push_event(
+                        replica,
+                        TraceKind::PopulationReady,
+                        Some(catalog_version),
+                        None,
+                    )?;
+                    return Ok(PopulationSynchronizationOutcome::Unaddressed);
                 }
                 self.push_event(
                     replica,
@@ -1127,10 +2013,16 @@ mod run {
                 .enumerate()
                 .filter(|(_, destination)| **destination == replica);
             let Some((index, _)) = destinations.next() else {
-                return Err(CooperativeRunError::InvalidPopulationPlan {
-                    epoch,
-                    reason: "requesting replica has no destination",
-                });
+                // The plan excludes replicas that abstained from the epoch,
+                // so a completed plan without this replica means it declined
+                // rather than that the coordinator misaddressed anything.
+                self.push_event(
+                    replica,
+                    TraceKind::PopulationReady,
+                    Some(catalog_version),
+                    None,
+                )?;
+                return Ok(PopulationSynchronizationOutcome::Unaddressed);
             };
             if destinations.next().is_some() {
                 return Err(CooperativeRunError::InvalidPopulationPlan {
@@ -1189,6 +2081,7 @@ mod run {
                 family_ordinal,
                 family_size,
                 effective_sample_size: plan.effective_sample_size,
+                selection: plan.selection,
             });
             Ok(PopulationSynchronizationOutcome::Ready { parent, plan })
         }
@@ -1222,6 +2115,7 @@ mod run {
                 policy: None,
                 slice: None,
                 catalog: None,
+                transition: None,
             });
             Ok(())
         }
@@ -1273,7 +2167,9 @@ mod run {
             ProposalFamily::Local => "local",
             ProposalFamily::CatalogSample => "catalog_sample",
             ProposalFamily::DescriptorHole => "descriptor_hole",
+            ProposalFamily::BoundaryTransport => "boundary_transport",
             ProposalFamily::PopulationReconfiguration => "population_reconfiguration",
+            ProposalFamily::HyperbandReseed => "hyperband_reseed",
         }
     }
 
@@ -1358,6 +2254,8 @@ mod run {
         state: PolicyState,
         local_stall_slices: u32,
         local_deepened: bool,
+        on_published_prize: bool,
+        path_lambda: f64,
     ) -> Result<CatalogPolicyInput, PolicyInputError> {
         let relation = match state.relation {
             CatalogRelation::Empty => ActiveCatalogRelation::Empty,
@@ -1382,6 +2280,27 @@ mod run {
             progress: AggregateProgress::new(state.aggregate_charged, state.aggregate_budget)?,
             local_stall_slices,
             local_deepened,
+            mixing: MixingEvidence {
+                explore_collapsed: state.explore_collapsed,
+                certified_attractor: state.certified_attractor,
+                pruned: state.pruned,
+            },
+            // The TIS order parameter is the maximum over the path, and
+            // the state reports one frame. The client posted the maximum
+            // of the frames before this one, so the two together are it.
+            leftover_lambda: if path_lambda.is_finite() {
+                path_lambda.max(state.leftover_lambda)
+            } else {
+                state.leftover_lambda
+            },
+            interface_rank: state.interface_rank,
+            interface_threshold: state.interface_threshold,
+            occupied_family_count: state.occupied_family_count as usize,
+            packing_saturated: state.packing_saturated,
+            leftover_dwell: state.leftover_dwell,
+            ei_exhausted: state.ei_exhausted,
+            min_families: state.min_families as usize,
+            on_published_prize,
         })
     }
 

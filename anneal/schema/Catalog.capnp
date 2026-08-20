@@ -55,9 +55,24 @@ struct DescriptorHoleReply {
   nearestCatalogDistance @2 :Float64;
 }
 
+struct BoundaryCrossingRequest {
+  current @0 :List(Float64);
+  draw @1 :UInt64;
+}
+
+struct BoundaryCrossingReply {
+  action @0 :Text;
+  from @1 :List(Float64);
+  to @2 :List(Float64);
+  sourceBasin @3 :UInt64;
+  destinationBasin @4 :UInt64;
+}
+
 struct PolicyStateRequest {
   descriptor @0 :List(Float64);
   energy @1 :Float64;
+  # Highest leftover-SOAP lambda on this replica's Leave path.
+  leftoverLambda @2 :Float64;
 }
 
 enum CatalogRelation {
@@ -83,6 +98,22 @@ struct PolicyStateReply {
   localBasinDistance @9 :Float64;
   novelty @10 :Float64;
   transitionUncertainty @11 :Float64;
+  exploreCollapsed @12 :Bool;
+  certifiedAttractor @13 :Bool;
+  pruned @14 :Bool;
+  leftoverLambda @15 :Float64;
+  interfaceRank @16 :UInt32;
+  interfaceThreshold @17 :Float64;
+  interfaceCount @18 :UInt32;
+  occupiedFamilyCount @19 :UInt32;
+  # DECAF-family Good-Turing: unseen packing mass is small.
+  packingSaturated @20 :Bool;
+  # Consecutive leftover-SOAP occupancy_gt records under the ceiling.
+  leftoverDwell @21 :Bool;
+  # FunnelModel Jones EI on seen packings is at most the model noise.
+  eiExhausted @22 :Bool;
+  # Fiedler split after DECAF labels the sides: 2 only on a packing seam.
+  minFamilies @23 :UInt32;
 }
 
 enum CatalogMutationKind {
@@ -114,6 +145,110 @@ struct PopulationPlanRequest {
   epoch @0 :UInt64;
 }
 
+# Sent when a replica reaches a barrier with no validated representative.
+# Without it the epoch waits for a submission that is never coming and the
+# replicas already waiting poll until their budgets drain.
+struct PopulationAbstainRequest {
+  epoch @0 :UInt64;
+}
+
+# Join an epoch by reference to the replica's best already-validated
+# candidate on file with the coordinator. The client does not re-ship or
+# re-validate state at barrier time: the coordinator has fresh-evaluated
+# every visit it accepted, so barrier membership is a lookup, not a
+# transfer.
+struct PopulationJoinRequest {
+  epoch @0 :UInt64;
+}
+
+# A commissioned bridge between two catalog minima. The string images
+# tile the channel between the two descriptors with Voronoi regions;
+# a replica holding an assignment confines its sampling to one region,
+# restarts from stored entry states, and reports attempted exits as
+# crossings. Images are row-major: imageCount rows of the descriptor
+# dimension.
+struct BridgeAssignment {
+  bridge @0 :UInt64;
+  fromBasin @1 :UInt64;
+  toBasin @2 :UInt64;
+  images @3 :List(Float64);
+  imageCount @4 :UInt32;
+  region @5 :UInt32;
+  tubeRadius @6 :Float64;
+  entry :union {
+    none @7 :Void;
+    state @8 :List(Float64);
+  }
+}
+
+# An attempted exit from a bridge region, reported by the confined
+# replica. The coordinator transfers region weight with the attempted
+# flux and stores the crossing state as an entry for the target region.
+struct BridgeCrossingRequest {
+  bridge @0 :UInt64;
+  fromRegion @1 :UInt32;
+  toRegion @2 :UInt32;
+  descriptor @3 :List(Float64);
+  state @4 :List(Float64);
+  energy @5 :Float64;
+}
+
+# Read-only coordinator status for an observer outside the ensemble. A
+# server that can only be interrogated by its own four replicas cannot be
+# watched, which is how a deadlocked campaign ran for hours looking
+# healthy. Aggregates only: no coordinates, no descriptors, and the reply
+# is never journaled, because observation is not history.
+struct ReplicaProgress {
+  replica @0 :UInt32;
+  chargedWork @1 :UInt64;
+  bestEnergy @2 :Float64;
+}
+
+struct CoordinatorStatus {
+  snapshotVersion @0 :UInt64;
+  openEpoch @1 :UInt64;
+  epochSubmitted @2 :UInt32;
+  epochRequired @3 :UInt32;
+  censusVisits @4 :UInt64;
+  activeEntries @5 :UInt32;
+  aggregateCharged @6 :UInt64;
+  aggregateBudget @7 :UInt64;
+  replicas @8 :List(ReplicaProgress);
+  # The referee's view of the explored landscape: how many basins the
+  # transition stream has linked, how metastable the explored graph is,
+  # and the seam between its two most weakly coupled communities. The
+  # seam fields carry data only when communityLeft and communityRight
+  # are both nonzero; a status written before these fields existed reads
+  # as zeros, which is the honest no-referee answer.
+  landscapeBasins @9 :UInt32;
+  algebraicConnectivity @10 :Float64;
+  seamConductance @11 :Float64;
+  communityLeft @12 :UInt32;
+  communityRight @13 :UInt32;
+  seamLeftBasin @14 :UInt64;
+  seamRightBasin @15 :UInt64;
+}
+
+struct TransitionRecord {
+  action @0 :Text;
+  adopted @3 :Bool;
+  destination :union {
+    unresolved @1 :Void;
+    resolved @2 :CandidateRecord;
+  }
+}
+
+# Which selection produced a barrier's parent map. The two branches carry
+# different weights, so a reader that cannot tell them apart cannot
+# interpret the weights it is given. Zero is unspecified rather than a
+# real branch, so a record written before this field existed cannot be
+# read as though it had taken one.
+enum PopulationSelection {
+  unspecified @0;
+  systematicResampling @1;
+  regionCovering @2;
+}
+
 struct PopulationPlan {
   epoch @0 :UInt64;
   destinations @1 :List(UInt32);
@@ -124,6 +259,7 @@ struct PopulationPlan {
   maxFamilySize @6 :UInt32;
   offspringVariance @7 :Float64;
   parentCandidates @8 :List(CandidateRecord);
+  selection @9 :PopulationSelection;
 }
 
 struct PopulationEpochReply {
@@ -152,6 +288,13 @@ struct CatalogRequest {
     policyState @10 :PolicyStateRequest;
     populationSubmit @11 :PopulationSubmitRequest;
     populationPlan @12 :PopulationPlanRequest;
+    recordTransition @13 :TransitionRecord;
+    boundaryCrossing @14 :BoundaryCrossingRequest;
+    populationAbstain @15 :PopulationAbstainRequest;
+    populationJoin @16 :PopulationJoinRequest;
+    observerStatus @17 :Void;
+    bridgeAssignment @18 :UInt64;
+    bridgeCrossing @19 :BridgeCrossingRequest;
   }
 }
 
@@ -190,6 +333,9 @@ struct AcceptedReply {
     policyState @6 :PolicyStateReply;
     populationEpoch @9 :PopulationEpochReply;
     catalogMutation @10 :CatalogMutationReply;
+    boundaryCrossing @11 :BoundaryCrossingReply;
+    coordinatorStatus @12 :CoordinatorStatus;
+    bridgeAssignment @13 :BridgeAssignment;
   }
   aggregateCharged @7 :UInt64;
   aggregateBudget @8 :UInt64;

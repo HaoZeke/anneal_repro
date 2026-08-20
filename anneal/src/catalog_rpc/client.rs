@@ -9,10 +9,10 @@ use capnp::message::ReaderOptions;
 use capnp::serialize;
 
 use super::{
-    AcceptedPayload, AcceptedReply, CatalogCandidate, CatalogIdentity, CatalogMutation,
-    CatalogOperation, CatalogReply, CatalogRequest, CatalogSnapshot, DescriptorHoleProposal,
-    PROTOCOL_VERSION, PolicyState, PopulationEpochState, ProtocolError, ProtocolRejection,
-    decode_reply_reader, encode_request,
+    AcceptedPayload, AcceptedReply, BoundaryCrossingRecord, CatalogCandidate, CatalogIdentity,
+    CatalogMutation, CatalogOperation, CatalogReply, CatalogRequest, CatalogSnapshot,
+    DescriptorHoleProposal, PROTOCOL_VERSION, PolicyState, PopulationEpochState, ProtocolError,
+    ProtocolRejection, TransitionDestination, decode_reply_reader, encode_request,
 };
 use crate::Catalog_capnp::catalog_reply;
 use crate::cooperative_search::ledger::ChargeKind;
@@ -256,7 +256,13 @@ impl CatalogClient {
         let catalog = match reply.payload {
             AcceptedPayload::CatalogMutation(mutation) => Some(mutation),
             AcceptedPayload::None => None,
-            _ => {
+            AcceptedPayload::BoundaryCrossing(_)
+            | AcceptedPayload::Candidate(_)
+            | AcceptedPayload::DescriptorHole(_)
+            | AcceptedPayload::CoordinatorStatus(_)
+            | AcceptedPayload::BridgeAssignment(_)
+            | AcceptedPayload::PolicyState(_)
+            | AcceptedPayload::PopulationEpoch(_) => {
                 return Err(ProtocolError::Malformed(
                     "catalog offer returned an incompatible payload".into(),
                 )
@@ -268,6 +274,30 @@ impl CatalogClient {
             duplicate: reply.duplicate,
             snapshot: reply.snapshot,
             catalog,
+        })
+    }
+
+    /// Record one action-conditioned transition from the registered live basin.
+    pub fn record_transition(
+        &mut self,
+        event_sequence: u64,
+        action: impl Into<String>,
+        destination: TransitionDestination,
+        adopted: bool,
+    ) -> Result<MutationReceipt, CatalogClientError> {
+        let reply = self.call(
+            event_sequence,
+            CatalogOperation::RecordTransition {
+                action: action.into(),
+                destination,
+                adopted,
+            },
+        )?;
+        Ok(MutationReceipt {
+            version: reply.snapshot.version,
+            duplicate: reply.duplicate,
+            snapshot: reply.snapshot,
+            catalog: None,
         })
     }
 
@@ -308,6 +338,9 @@ impl CatalogClient {
             AcceptedPayload::Candidate(candidate) => Ok(Some(candidate)),
             AcceptedPayload::None => Ok(None),
             AcceptedPayload::DescriptorHole(_)
+            | AcceptedPayload::BoundaryCrossing(_)
+            | AcceptedPayload::CoordinatorStatus(_)
+            | AcceptedPayload::BridgeAssignment(_)
             | AcceptedPayload::PolicyState(_)
             | AcceptedPayload::PopulationEpoch(_)
             | AcceptedPayload::CatalogMutation(_) => Err(ProtocolError::Malformed(
@@ -339,10 +372,42 @@ impl CatalogClient {
             AcceptedPayload::DescriptorHole(hole) => Ok(hole),
             AcceptedPayload::None
             | AcceptedPayload::Candidate(_)
+            | AcceptedPayload::BoundaryCrossing(_)
+            | AcceptedPayload::CoordinatorStatus(_)
+            | AcceptedPayload::BridgeAssignment(_)
             | AcceptedPayload::PolicyState(_)
             | AcceptedPayload::PopulationEpoch(_)
             | AcceptedPayload::CatalogMutation(_) => Err(ProtocolError::Malformed(
                 "descriptor-hole request returned an incompatible payload".into(),
+            )
+            .into()),
+        }
+    }
+
+    /// Sample one observed adopted crossing from the query attraction region.
+    pub fn boundary_crossing(
+        &mut self,
+        event_sequence: u64,
+        current: Vec<f64>,
+        draw: u64,
+    ) -> Result<Option<BoundaryCrossingRecord>, CatalogClientError> {
+        match self
+            .call(
+                event_sequence,
+                CatalogOperation::BoundaryCrossing { current, draw },
+            )?
+            .payload
+        {
+            AcceptedPayload::BoundaryCrossing(crossing) => Ok(Some(crossing)),
+            AcceptedPayload::None => Ok(None),
+            AcceptedPayload::Candidate(_)
+            | AcceptedPayload::DescriptorHole(_)
+            | AcceptedPayload::CoordinatorStatus(_)
+            | AcceptedPayload::BridgeAssignment(_)
+            | AcceptedPayload::PolicyState(_)
+            | AcceptedPayload::PopulationEpoch(_)
+            | AcceptedPayload::CatalogMutation(_) => Err(ProtocolError::Malformed(
+                "boundary-crossing request returned an incompatible payload".into(),
             )
             .into()),
         }
@@ -367,9 +432,24 @@ impl CatalogClient {
         descriptor: Vec<f64>,
         energy: f64,
     ) -> Result<PolicyStateReceipt, CatalogClientError> {
+        self.policy_state_with_lambda(event_sequence, descriptor, energy, 0.0)
+    }
+
+    /// Policy evidence with the replica's leftover-SOAP \(\lambda\).
+    pub fn policy_state_with_lambda(
+        &mut self,
+        event_sequence: u64,
+        descriptor: Vec<f64>,
+        energy: f64,
+        leftover_lambda: f64,
+    ) -> Result<PolicyStateReceipt, CatalogClientError> {
         let reply = self.call(
             event_sequence,
-            CatalogOperation::PolicyState { descriptor, energy },
+            CatalogOperation::PolicyState {
+                descriptor,
+                energy,
+                leftover_lambda,
+            },
         )?;
         match reply.payload {
             AcceptedPayload::PolicyState(state) => Ok(PolicyStateReceipt {
@@ -379,6 +459,9 @@ impl CatalogClient {
             AcceptedPayload::None
             | AcceptedPayload::Candidate(_)
             | AcceptedPayload::DescriptorHole(_)
+            | AcceptedPayload::BoundaryCrossing(_)
+            | AcceptedPayload::CoordinatorStatus(_)
+            | AcceptedPayload::BridgeAssignment(_)
             | AcceptedPayload::PopulationEpoch(_)
             | AcceptedPayload::CatalogMutation(_) => Err(ProtocolError::Malformed(
                 "policy-state request returned an incompatible payload".into(),
@@ -427,6 +510,44 @@ impl CatalogClient {
             .state)
     }
 
+    /// Decline to submit to one epoch and retain its coordinator snapshot.
+    ///
+    /// Called when the barrier arrives and the replica's own state yields no
+    /// validated representative, so that the replicas already waiting are
+    /// released instead of polling until their budgets drain.
+    pub fn population_abstain_with_snapshot(
+        &mut self,
+        event_sequence: u64,
+        epoch: u64,
+    ) -> Result<PopulationEpochReceipt, CatalogClientError> {
+        let reply = self.call(
+            event_sequence,
+            CatalogOperation::PopulationAbstain { epoch },
+        )?;
+        Ok(PopulationEpochReceipt {
+            state: population_epoch_payload(reply.payload, "population abstain")?,
+            snapshot: reply.snapshot,
+        })
+    }
+
+    /// Join an epoch by reference and retain its coordinator snapshot.
+    ///
+    /// The coordinator forms the member from the replica's best candidate it
+    /// has already validated, so no state crosses the wire at barrier time
+    /// and no re-validation is charged. Rejected when nothing is on file,
+    /// which the caller answers by abstaining.
+    pub fn population_join_with_snapshot(
+        &mut self,
+        event_sequence: u64,
+        epoch: u64,
+    ) -> Result<PopulationEpochReceipt, CatalogClientError> {
+        let reply = self.call(event_sequence, CatalogOperation::PopulationJoin { epoch })?;
+        Ok(PopulationEpochReceipt {
+            state: population_epoch_payload(reply.payload, "population join")?,
+            snapshot: reply.snapshot,
+        })
+    }
+
     /// Poll a population plan and retain its coordinator snapshot.
     pub fn population_plan_with_snapshot(
         &mut self,
@@ -438,6 +559,91 @@ impl CatalogClient {
             state: population_epoch_payload(reply.payload, "population plan")?,
             snapshot: reply.snapshot,
         })
+    }
+
+    /// Read-only aggregate status; any observer naming the right campaign
+    /// and ensemble may ask, with no replica identity and no signature.
+    pub fn observer_status(
+        &mut self,
+        event_sequence: u64,
+    ) -> Result<crate::catalog_rpc::CoordinatorStatus, CatalogClientError> {
+        let reply = self.call(event_sequence, CatalogOperation::ObserverStatus)?;
+        match reply.payload {
+            AcceptedPayload::CoordinatorStatus(status) => Ok(status),
+            _ => Err(CatalogClientError::Protocol(ProtocolError::Malformed(
+                "observer status reply carried the wrong payload".to_owned(),
+            ))),
+        }
+    }
+
+    /// Poll for a bridge segment assignment. `None` when no bridge is
+    /// commissioned; the draw selects among the region's stored entries.
+    pub fn bridge_assignment(
+        &mut self,
+        event_sequence: u64,
+        draw: u64,
+    ) -> Result<Option<crate::catalog_rpc::BridgeAssignmentRecord>, CatalogClientError> {
+        let reply = self.call(event_sequence, CatalogOperation::BridgeAssignment { draw })?;
+        match reply.payload {
+            AcceptedPayload::BridgeAssignment(assignment) => Ok(Some(assignment)),
+            AcceptedPayload::None => Ok(None),
+            _ => Err(CatalogClientError::Protocol(ProtocolError::Malformed(
+                "bridge assignment reply carried the wrong payload".to_owned(),
+            ))),
+        }
+    }
+
+    /// Report one attempted exit from a bridge region.
+    pub fn bridge_crossing(
+        &mut self,
+        event_sequence: u64,
+        crossing: crate::catalog_rpc::BridgeCrossingRecord,
+    ) -> Result<(), CatalogClientError> {
+        self.call(
+            event_sequence,
+            CatalogOperation::BridgeCrossing { crossing },
+        )?;
+        Ok(())
+    }
+
+    /// The framed Cap'n Proto reply to a status query, byte-exact as the
+    /// coordinator sent it, validated as a status before it is handed on.
+    pub fn observer_status_frame(
+        &mut self,
+        event_sequence: u64,
+    ) -> Result<Vec<u8>, CatalogClientError> {
+        let request = CatalogRequest {
+            protocol_version: PROTOCOL_VERSION,
+            identity: self.identity.clone(),
+            event_sequence,
+            snapshot_version: self.snapshot_version,
+            operation: CatalogOperation::ObserverStatus,
+        };
+        self.stream.write_all(&encode_request(&request)?)?;
+        self.stream.flush()?;
+        let message = serialize::read_message(&mut self.stream, ReaderOptions::new())
+            .map_err(|error| ProtocolError::Malformed(error.to_string()))?;
+        {
+            let root = message
+                .get_root::<catalog_reply::Reader>()
+                .map_err(|error| ProtocolError::Malformed(error.to_string()))?;
+            match decode_reply_reader(root)? {
+                CatalogReply::Accepted(reply)
+                    if matches!(reply.payload, AcceptedPayload::CoordinatorStatus(_)) => {}
+                CatalogReply::Accepted(_) => {
+                    return Err(CatalogClientError::Protocol(ProtocolError::Malformed(
+                        "observer status reply carried the wrong payload".to_owned(),
+                    )));
+                }
+                CatalogReply::Rejected { reason, .. } => {
+                    return Err(CatalogClientError::Rejected(reason));
+                }
+            }
+        }
+        let mut frame = Vec::new();
+        capnp::serialize::write_message_segments(&mut frame, &message.into_segments())
+            .map_err(|error| ProtocolError::Malformed(error.to_string()))?;
+        Ok(frame)
     }
 
     fn call(
@@ -482,6 +688,9 @@ fn population_epoch_payload(
         AcceptedPayload::None
         | AcceptedPayload::Candidate(_)
         | AcceptedPayload::DescriptorHole(_)
+        | AcceptedPayload::BoundaryCrossing(_)
+        | AcceptedPayload::CoordinatorStatus(_)
+        | AcceptedPayload::BridgeAssignment(_)
         | AcceptedPayload::PolicyState(_)
         | AcceptedPayload::CatalogMutation(_) => Err(ProtocolError::Malformed(format!(
             "{operation} returned an incompatible payload"

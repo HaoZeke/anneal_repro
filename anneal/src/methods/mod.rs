@@ -26,9 +26,13 @@ pub mod csa_cluster;
 /// Archive-ratcheted exploration of the minima network.
 #[cfg(feature = "graphkey")]
 pub mod ffs;
+/// Spectral referee over the explored landscape's transition graph.
+pub mod landscape_graph;
 pub mod minima_hopping;
 /// Nested search: population under a descending energy ceiling.
 pub mod nested;
+/// Umbrella bridges between two catalog minima in descriptor space.
+pub mod neus_bridge;
 /// Cut-and-splice mixing of two quenched clusters.
 pub mod splice;
 #[cfg(feature = "graphkey")]
@@ -60,7 +64,8 @@ pub use amsa::{AmsaResult, amsa_optimize};
 pub use bayesian_mixing::{BayesianMixingResult, BayesianMixingSampler};
 pub use bayesian_pilot::{
     LaplacePosterior, PilotObservation, PilotPrior, Q_V_MAX, Q_V_MIN, TARGET_ACCEPT_RATE,
-    fit_laplace, pilot_draws, pilot_draws_qmc,
+    empirical_prior_from_observations, fit_laplace, fit_laplace_skew_corrected, pilot_draws,
+    pilot_draws_qmc,
 };
 pub use bfwt::{
     BfwtMode, BfwtResult, EULER_E, THETA_STAR as BFWT_THETA_STAR, bfwt_optimize,

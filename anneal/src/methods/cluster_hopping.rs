@@ -36,10 +36,10 @@ use crate::bias::{
 use crate::calibrate::StepCalibrator;
 use crate::contextual::ContextualAllocator;
 use crate::diversity::DiversityAnnealer;
-use crate::exchange::{Exchange, MetropolisExchange};
+use crate::exchange::MetropolisExchange;
 use crate::methods::activation::{Activation, activate};
 use crate::methods::minima_hopping::EscapeFeedback;
-use crate::movekernel::{MoveKernel, ShellRotate, SurfaceRelocate, Symmetrise, TsallisVisit};
+use crate::movekernel::{MoveKernel, ShellRotate, SurfaceRelocate, Symmetrise};
 use crate::path::{StallDetector, interpolate_path};
 use crate::screen::Screen;
 
@@ -47,10 +47,9 @@ mod config;
 mod moves;
 mod preset;
 
-pub use config::{Config, Keying};
+pub use config::{Config, Keying, SoapProposalMode};
 pub use moves::*;
 
-use moves::group_relocate;
 #[cfg(test)]
 use preset::LennardJonesPreset;
 
@@ -76,6 +75,167 @@ pub struct QuenchBoundary {
     energy: f64,
     state: Array1<f64>,
     gradient: Option<Array1<f64>>,
+}
+
+/// One state-changing perturb--quench step taken by the live chain.
+///
+/// The record is deliberately separate from the best-minimum ledger. Funnel
+/// entry commonly requires accepted uphill motion, so a history containing
+/// only record improvements cannot reconstruct the region the chain occupies
+/// or the boundary crossings it has demonstrated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcceptedTransition {
+    /// Completed hop index within this run.
+    pub hop: usize,
+    /// Target-blind proposal mechanism that generated the trial.
+    pub action: String,
+    /// Quenched energy at the source occupied by the chain.
+    pub from_energy: f64,
+    /// Quenched energy adopted by the chain.
+    pub to_energy: f64,
+    /// Quenched source coordinates.
+    pub from_state: Array1<f64>,
+    /// Fresh source gradient retained when validation requires one.
+    pub from_gradient: Option<Array1<f64>>,
+    /// Quenched destination coordinates.
+    pub to_state: Array1<f64>,
+    /// Fresh destination gradient retained when validation requires one.
+    pub to_gradient: Option<Array1<f64>>,
+    /// Whether the destination met the run's fresh quench-validity contract.
+    pub validated: bool,
+    /// Whether the destination became the state occupied by the live chain.
+    pub adopted: bool,
+}
+
+/// Read-only scientific state exposed at a charged-work checkpoint.
+///
+/// A checkpoint observes the live chain in place. It does not end the run,
+/// rebuild an adaptive controller, or consume the chain's random stream.
+pub struct ChainCheckpoint<'a> {
+    current_state: ArrayView1<'a, f64>,
+    current_energy: f64,
+    current_gradient: Option<ArrayView1<'a, f64>>,
+    best_state: Option<ArrayView1<'a, f64>>,
+    best_energy: f64,
+    quench_boundaries: &'a [QuenchBoundary],
+    accepted_transitions: &'a [AcceptedTransition],
+    charged: usize,
+    remaining: usize,
+    hops: usize,
+}
+
+impl<'a> ChainCheckpoint<'a> {
+    /// Quenched state occupied by the live chain.
+    pub fn current_state(&self) -> ArrayView1<'a, f64> {
+        self.current_state
+    }
+
+    /// Quenched energy of the state occupied by the live chain.
+    pub fn current_energy(&self) -> f64 {
+        self.current_energy
+    }
+
+    /// Fresh validation gradient retained for the occupied state, when any.
+    pub fn current_gradient(&self) -> Option<ArrayView1<'a, f64>> {
+        self.current_gradient
+    }
+
+    /// Lowest state found under this ledger, when one is recordable.
+    pub fn best_state(&self) -> Option<ArrayView1<'a, f64>> {
+        self.best_state
+    }
+
+    /// Lowest recordable energy found under this ledger.
+    pub fn best_energy(&self) -> f64 {
+        self.best_energy
+    }
+
+    /// Relaxation boundaries completed since the preceding checkpoint.
+    pub fn quench_boundaries(&self) -> &'a [QuenchBoundary] {
+        self.quench_boundaries
+    }
+
+    /// Accepted transitions completed since the preceding checkpoint.
+    pub fn accepted_transitions(&self) -> &'a [AcceptedTransition] {
+        self.accepted_transitions
+    }
+
+    /// Charged objective work completed by this checkpoint.
+    pub fn charged(&self) -> usize {
+        self.charged
+    }
+
+    /// Charged objective work still available after this checkpoint.
+    pub fn remaining(&self) -> usize {
+        self.remaining
+    }
+
+    /// Perturb--quench hops completed by this checkpoint.
+    pub fn hops(&self) -> usize {
+        self.hops
+    }
+}
+
+/// Action returned after observing a live-chain checkpoint.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CheckpointAction {
+    /// Leave the live chain and every adaptive controller unchanged.
+    Continue,
+    /// Quench and adopt a target-blind boundary perturbation.
+    BoundaryProposal {
+        /// Cartesian proposal produced from shared region-boundary evidence.
+        state: Array1<f64>,
+        /// General proposal-family label retained on the trajectory edge.
+        action: String,
+    },
+    /// Quench a fixed diagnostic perturbation without moving the live chain.
+    ProbeProposal {
+        /// Cartesian proposal generated by the declared probe operator.
+        state: Array1<f64>,
+        /// Probe action label retained separately from adaptive moves.
+        action: String,
+    },
+    /// Quench an externally produced perturbation whose construction
+    /// burned potential evaluations outside the chain's oracle.
+    ///
+    /// An external engine (a molecular-dynamics burst, a foreign
+    /// sampler) does real force work the ledger never saw; the calls
+    /// settle here before the proposal is quenched, so an engine-driven
+    /// move can never be cheaper than the work it did.
+    ExternalProposal {
+        /// Cartesian proposal produced by the external engine.
+        state: Array1<f64>,
+        /// Engine action label retained on the trajectory edge.
+        action: String,
+        /// Potential calls the external engine consumed.
+        external_calls: usize,
+    },
+    /// Deposit bias at remote minima so the chain's own acceptance feels
+    /// what the ensemble has already visited.
+    ///
+    /// Collective knowledge that only arrives as an occasional steering
+    /// decision leaves the walk between checkpoints blind to it; a deposit
+    /// reshapes the biased landscape every subsequent move and every
+    /// Metropolis test walks on, which is continuous repulsion from
+    /// visited territory rather than an occasional redirect. The states
+    /// are deposited exactly as the chain's own visits are, so the
+    /// well-tempered accounting and the merge radius apply unchanged.
+    DepositRemote {
+        /// Cartesian minima received from the ensemble.
+        states: Vec<Array1<f64>>,
+    },
+    /// Occupancy certificate: stop this replica.
+    ///
+    /// Inverted Gelman--Rubin mixing or Good--Turing catalog
+    /// saturation. A published energy is not this action.
+    Retire {
+        /// `mixing` or `saturated`.
+        reason: String,
+    },
+}
+
+fn continue_without_checkpoint(_: ChainCheckpoint<'_>) -> CheckpointAction {
+    CheckpointAction::Continue
 }
 
 impl QuenchBoundary {
@@ -247,6 +407,10 @@ pub struct Outcome {
     pub best_state: Option<Array1<f64>>,
     /// Live chain at the end of the run, which a later hop can continue.
     pub final_state: Option<Array1<f64>>,
+    /// Energy belonging to [`Outcome::final_state`].
+    pub final_energy: f64,
+    /// Accepted live-chain edges in execution order.
+    pub accepted_transitions: Vec<AcceptedTransition>,
     /// Hops taken.
     pub hops: usize,
     /// Trials rejected by screening before a full relaxation.
@@ -316,6 +480,8 @@ pub struct Outcome {
     pub restarts: usize,
     /// Climbs triggered by a stall.
     pub stall_escapes: usize,
+    /// Stall exits taken through the recorded basin entry.
+    pub trail_escapes: usize,
     /// Energy gained by those that landed lower than where they left.
     pub stall_escape_gain: f64,
     /// Mean softest eigenvalue over those proposals.
@@ -427,6 +593,7 @@ pub(crate) fn contain(x: &mut Array1<f64>, n: usize, radius: f64) {
 /// A configuration with two points on top of each other has an enormous value
 /// under any repulsive potential, and a quasi-Newton relaxation started there
 /// fails on its first line search and returns the configuration unchanged.
+#[cfg(test)]
 fn repair(x: &mut Array1<f64>, n: usize, min_sep: f64) {
     for _ in 0..40 {
         let mut moved = false;
@@ -519,7 +686,19 @@ pub fn run_with_gradient_settle<'g, R: Rng + ?Sized>(
     settle: Option<Settle<'_>>,
     rng: &mut R,
 ) -> Outcome {
-    run_full(cfg, start, ledger, relax, grad, None, settle, rng)
+    let mut checkpoint = continue_without_checkpoint;
+    run_full(
+        cfg,
+        start,
+        ledger,
+        relax,
+        grad,
+        None,
+        settle,
+        None,
+        &mut checkpoint,
+        rng,
+    )
 }
 
 /// Runs from `start` with an optional charged gradient.
@@ -531,7 +710,19 @@ pub fn run_with_gradient<'g, R: Rng + ?Sized>(
     grad: Option<&mut GradFn<'g>>,
     rng: &mut R,
 ) -> Outcome {
-    run_full(cfg, start, ledger, relax, grad, None, None, rng)
+    let mut checkpoint = continue_without_checkpoint;
+    run_full(
+        cfg,
+        start,
+        ledger,
+        relax,
+        grad,
+        None,
+        None,
+        None,
+        &mut checkpoint,
+        rng,
+    )
 }
 
 /// As [`run_with_gradient`], with a bias supplied by the caller and left
@@ -561,10 +752,62 @@ pub fn run_with_bias<'g, R: Rng + ?Sized>(
         "a shared bias and a replica ladder are different things: \
          each rung owns its own bias"
     );
-    run_full(cfg, start, ledger, relax, grad, Some(bias), None, rng)
+    let mut checkpoint = continue_without_checkpoint;
+    run_full(
+        cfg,
+        start,
+        ledger,
+        relax,
+        grad,
+        Some(bias),
+        None,
+        None,
+        &mut checkpoint,
+        rng,
+    )
 }
 
-fn run_full<'g, R: Rng + ?Sized>(
+/// As [`run_with_bias`], exposing periodic observations without ending the
+/// live chain or rebuilding any adaptive state.
+pub fn run_with_bias_at_checkpoints<'g, R, H>(
+    cfg: &Config,
+    start: ArrayView1<f64>,
+    ledger: &mut Ledger,
+    relax: Relax<'_>,
+    grad: Option<&mut GradFn<'g>>,
+    bias: &mut BasinBias<ClusterFingerprint>,
+    rng: &mut R,
+    checkpoint_interval: usize,
+    checkpoint: &mut H,
+) -> Outcome
+where
+    R: Rng + ?Sized,
+    H: for<'a> FnMut(ChainCheckpoint<'a>) -> CheckpointAction,
+{
+    assert!(
+        checkpoint_interval > 0,
+        "checkpoint interval must be positive"
+    );
+    assert!(
+        cfg.replicas <= 1,
+        "a shared bias and a replica ladder are different things: \
+         each rung owns its own bias"
+    );
+    run_full(
+        cfg,
+        start,
+        ledger,
+        relax,
+        grad,
+        Some(bias),
+        None,
+        Some(checkpoint_interval),
+        checkpoint,
+        rng,
+    )
+}
+
+fn run_full<'g, R, H>(
     cfg: &Config,
     start: ArrayView1<f64>,
     ledger: &mut Ledger,
@@ -572,8 +815,14 @@ fn run_full<'g, R: Rng + ?Sized>(
     mut grad: Option<&mut GradFn<'g>>,
     external_bias: Option<&mut BasinBias<ClusterFingerprint>>,
     mut settle: Option<Settle<'_>>,
+    checkpoint_interval: Option<usize>,
+    checkpoint: &mut H,
     rng: &mut R,
-) -> Outcome {
+) -> Outcome
+where
+    R: Rng + ?Sized,
+    H: for<'a> FnMut(ChainCheckpoint<'a>) -> CheckpointAction,
+{
     let n = cfg.n_points;
     // The descriptor and the metric have to agree. A shape distance is
     // computed from coordinates, so keying on it means passing coordinates
@@ -598,16 +847,22 @@ fn run_full<'g, R: Rng + ?Sized>(
     // is built. Reporting it as a minimum additionally requires the same
     // geometry and gradient contract as every subsequent quench.
     let (mut e, mut x) = relax(ledger, start, cfg.relax_steps);
-    let initial_recordable = quench_is_sane(cfg, e, x.view())
-        && match grad.as_deref_mut() {
-            Some(g) => g(ledger, x.view())
-                .map(|v| v.iter().fold(0.0_f64, |a, q| a.max(q.abs())) < cfg.record_gradient)
-                .unwrap_or(false),
-            None => true,
-        };
+    let initial_sane = quench_is_sane(cfg, e, x.view());
+    let gradient_required = grad.is_some();
+    let initial_validation_gradient = initial_sane.then(|| {
+        grad.as_deref_mut().and_then(|g| {
+            g(ledger, x.view()).filter(|values| {
+                values.iter().fold(0.0_f64, |a, q| a.max(q.abs())) < cfg.record_gradient
+            })
+        })
+    });
+    let initial_validation_gradient = initial_validation_gradient.flatten();
+    let initial_recordable =
+        initial_sane && (!gradient_required || initial_validation_gradient.is_some());
     if initial_recordable {
         ledger.record(e, x.view());
     }
+    let mut current_validation_gradient = initial_validation_gradient;
     let canonical_reference = x.clone();
     let mut biases: Vec<BasinBias<ClusterFingerprint>> = (0..n_rep)
         .map(|k| {
@@ -629,7 +884,7 @@ fn run_full<'g, R: Rng + ?Sized>(
     // Geometric ladder, so swap acceptance is spaced evenly rather than
     // bunched at one end.
     let temps: Vec<f64> = (0..n_rep).map(rung_temp).collect();
-    let exchange = MetropolisExchange;
+    let _exchange = MetropolisExchange;
     let mut swaps_tried = 0usize;
     let mut swaps_accepted = 0usize;
     let mut rep = 0usize;
@@ -681,9 +936,7 @@ fn run_full<'g, R: Rng + ?Sized>(
         None
     };
     let mut surrogate_here: Option<f64> = None;
-    let mut delayed_skipped = 0usize;
     let mut unconverged_records = usize::from(!initial_recordable);
-    let mut pending_surrogate: Option<(f64, f64)> = None;
     let mut pending_raw: Option<(f64, f64)> = None;
     // A posterior over what to build, consulted when a growth move is drawn.
     // The allocator decides which move; this decides the move's parameters,
@@ -771,6 +1024,31 @@ fn run_full<'g, R: Rng + ?Sized>(
     let mut longest_quiet = 0usize;
     let mut stall_escapes = 0usize;
     let mut stall_escape_gain = 0.0_f64;
+    let mut trail_escapes = 0usize;
+    // Evaluated screen state of the trial that entered the current basin,
+    // kept as the exit point a stalled chain leaves through.
+    let mut basin_entry: Option<Array1<f64>> = None;
+    // Learned stall response. Each enabled escape is one arm under the
+    // same depth-rewarded Thompson allocation the move set uses: a stall
+    // draws one response and the draw is rewarded with the deepening the
+    // escape realized, a signed number every stall produces, under a
+    // Normal-Gamma posterior whose predictive needs no reward scale. A
+    // success bit was the first version and is exactly the sparse reward
+    // DepthAllocator documents as failing to switch a wrong arm off.
+    // Every arm is domain-free: the trail is the objective's own descent
+    // history, the climb needs a gradient alone, the restart draws fresh
+    // coordinates. With one arm enabled the allocator is never consulted,
+    // so single-flag behaviour is unchanged.
+    let stall_arms: Vec<&'static str> = [
+        cfg.trail_on_stall.then_some("trail"),
+        cfg.escape_on_stall.then_some("climb"),
+        cfg.restart_on_stall.then_some("restart"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut stall_allocator = crate::allocate::DepthAllocator::new(stall_arms.len().max(1));
+    let mut last_polish_spent = 0usize;
     let mut soft_lambda = 0.0_f64;
     // The escape scale starts at the move library's own amplitude, so a run
     // without feedback and one with it begin identically.
@@ -786,15 +1064,12 @@ fn run_full<'g, R: Rng + ?Sized>(
     let mut flat_since = 0usize;
     let flat_sweep = cfg.flat_sweep.max(32);
     let mut ebias: Option<crate::dos::EnergyBias> = None;
-    let mut stat_temp_sum = 0.0_f64;
     let mut soft_cache: Option<(f64, Vec<f64>, Vec<Array1<f64>>)> = None;
     // Ring buffer of accepted quenched displacements for the learned proposal.
     let mut cov_buf: Vec<Array1<f64>> = Vec::new();
     let mut cov_next = 0usize;
-    let mut cov_fired = 0usize;
     let mut soft_fired = 0usize;
     let mut soft_recomputes = 0usize;
-    let mut stat_temp_n = 0usize;
     // The basin the *chain* stands in, not the one the last quench produced.
     // A rejected trial leaves the chain where it was, so keying "same" on the
     // previous quench counts a rejected excursion as a departure and the
@@ -829,9 +1104,257 @@ fn run_full<'g, R: Rng + ?Sized>(
     let mut screened_out = 0usize;
     let mut returned = 0usize;
     let mut accepted = 0usize;
+    let mut accepted_transitions = Vec::new();
     let mut hops = 0usize;
+    let mut checkpoint_hops = 0usize;
+    let mut checkpoint_quench_start = 0usize;
+    let mut checkpoint_transition_start = 0usize;
+    let mut next_checkpoint = checkpoint_interval;
 
     loop {
+        if let (Some(interval), Some(threshold)) = (checkpoint_interval, next_checkpoint)
+            && hops > checkpoint_hops
+            && ledger.spent() >= threshold
+        {
+            let snapshot = ChainCheckpoint {
+                current_state: x.view(),
+                current_energy: e,
+                current_gradient: current_validation_gradient.as_ref().map(|g| g.view()),
+                best_state: ledger.best_state.as_ref().map(|state| state.view()),
+                best_energy: ledger.best,
+                quench_boundaries: &ledger.quench_boundaries[checkpoint_quench_start..],
+                accepted_transitions: &accepted_transitions[checkpoint_transition_start..],
+                charged: ledger.spent(),
+                remaining: ledger.remaining(),
+                hops,
+            };
+            let checkpoint_action = checkpoint(snapshot);
+            checkpoint_hops = hops;
+            checkpoint_quench_start = ledger.quench_boundaries.len();
+            checkpoint_transition_start = accepted_transitions.len();
+            next_checkpoint = ledger
+                .spent()
+                .checked_div(interval)
+                .and_then(|completed| completed.checked_add(1))
+                .and_then(|next| next.checked_mul(interval));
+            if let CheckpointAction::Retire { .. } = checkpoint_action {
+                break;
+            }
+            let proposal = match checkpoint_action {
+                CheckpointAction::Continue => None,
+                CheckpointAction::Retire { .. } => unreachable!("retire breaks before this match"),
+                CheckpointAction::DepositRemote { states } => {
+                    for remote in &states {
+                        if remote.len() == x.len() {
+                            bias.deposit(bias.cv(remote.view()).view(), cfg.temperature);
+                        }
+                    }
+                    None
+                }
+                CheckpointAction::BoundaryProposal { state, action } => {
+                    // The boundary start is taken as offered. Occupancy
+                    // Leave already walked the leftover-SOAP hole, and
+                    // re-walking it from the live well throws that shoot
+                    // away and quenches back onto the occupied family.
+                    Some((state, action, true))
+                }
+                CheckpointAction::ProbeProposal { state, action } => Some((state, action, false)),
+                CheckpointAction::ExternalProposal {
+                    state,
+                    action,
+                    external_calls,
+                } => {
+                    if ledger.charge_many(external_calls) {
+                        Some((state, action, false))
+                    } else {
+                        // The engine's own work drained the budget; the
+                        // proposal is unaffordable and the debt stands.
+                        None
+                    }
+                }
+            };
+            if let Some((state, action, adopt)) = proposal {
+                assert_eq!(
+                    state.len(),
+                    x.len(),
+                    "boundary proposal must match the live Cartesian state"
+                );
+                let from_energy = e;
+                let from_state = x.clone();
+                let mut from_gradient = current_validation_gradient.clone();
+                if !adopt && from_gradient.is_none() {
+                    from_gradient = grad.as_deref_mut().and_then(|g| {
+                        g(ledger, from_state.view()).filter(|values| {
+                            values.iter().fold(0.0_f64, |a, q| a.max(q.abs())) < cfg.record_gradient
+                        })
+                    });
+                }
+                let quenched = relax(ledger, state.view(), cfg.relax_steps);
+                let (proposal_energy, proposal_state) = quenched;
+                #[cfg(feature = "featomic")]
+                let family_changed = crate::catalog::is_occupancy_leave_action(&action)
+                    && from_state
+                        .as_slice()
+                        .zip(proposal_state.as_slice())
+                        .is_none_or(|(origin, trial)| {
+                            crate::catalog::different_decaf_family(origin, trial)
+                        });
+                #[cfg(not(feature = "featomic"))]
+                let family_changed = true;
+                let leave = crate::catalog::occupancy_leave_adopt(&action, family_changed);
+                if leave == Some(crate::catalog::OccupancyLeaveAdopt::Refuse) {
+                    // Extra Leave stayed in the family. One hole and
+                    // quench returns to the same packing. Requench and
+                    // widen, then kick the packing null space. A box
+                    // start is not occupancy Leave.
+                    #[cfg(feature = "featomic")]
+                    let escaped = {
+                        let rcut = 3.5 * cfg.length_scale;
+                        let well = crate::featomic_hop::soap_cloud_mean(
+                            from_state.view(),
+                            rcut,
+                            cfg.species.as_deref(),
+                            None,
+                        );
+                        let mut quench = |v: ArrayView1<f64>| relax(ledger, v, cfg.relax_steps).1;
+                        let left = crate::featomic_hop::leave_occupied_packing(
+                            state.view(),
+                            std::slice::from_ref(&well),
+                            rcut,
+                            cfg.species.as_deref(),
+                            None,
+                            &mut quench,
+                            rng,
+                        );
+                        let changed = from_state.as_slice().zip(left.as_slice()).is_none_or(
+                            |(origin, trial)| crate::catalog::different_decaf_family(origin, trial),
+                        );
+                        changed.then_some(left)
+                    };
+                    #[cfg(not(feature = "featomic"))]
+                    let escaped: Option<Array1<f64>> = None;
+                    if let Some(left) = escaped {
+                        let (le, lx) = relax(ledger, left.view(), 0);
+                        if quench_is_sane(cfg, le, lx.view()) {
+                            hops += 1;
+                            ledger.record(le, lx.view());
+                            let reached = identity.basin_of(lx.view());
+                            let from = here.unwrap_or_else(|| identity.basin_of(from_state.view()));
+                            feedback.observe(Some(from), reached);
+                            here = Some(reached);
+                            e = le;
+                            x = lx;
+                            accepted += 1;
+                            current_validation_gradient = None;
+                            bias.deposit(x.view(), cfg.temperature);
+                            continue;
+                        }
+                    }
+                    hops += 1;
+                    continue;
+                }
+                if leave == Some(crate::catalog::OccupancyLeaveAdopt::HoleStep) {
+                    // Zero descent steps: the chain takes the hole geometry
+                    // itself, so what it needs is that geometry's energy. A
+                    // relaxed energy carried onto the unrelaxed coordinates
+                    // biases every later Metropolis test in the chain.
+                    let (hole_energy, hole_state) = relax(ledger, state.view(), 0);
+                    if !quench_is_sane(cfg, hole_energy, hole_state.view()) {
+                        // An exhausted budget answers with an infinite
+                        // energy. Moving the chain onto that would accept
+                        // every later trial, so the Leave fails instead.
+                        continue;
+                    }
+                    hops += 1;
+                    ledger.record(hole_energy, hole_state.view());
+                    let reached = identity.basin_of(hole_state.view());
+                    let from = here.unwrap_or_else(|| identity.basin_of(from_state.view()));
+                    feedback.observe(Some(from), reached);
+                    here = Some(reached);
+                    e = hole_energy;
+                    x = hole_state;
+                    accepted += 1;
+                    current_validation_gradient = None;
+                    bias.deposit(x.view(), cfg.temperature);
+                    accepted_transitions.push(AcceptedTransition {
+                        hop: hops,
+                        action,
+                        from_energy,
+                        to_energy: hole_energy,
+                        from_state,
+                        from_gradient,
+                        to_state: x.clone(),
+                        to_gradient: None,
+                        validated: false,
+                        adopted: true,
+                    });
+                    continue;
+                }
+                let adopt = match leave {
+                    Some(crate::catalog::OccupancyLeaveAdopt::Quench) => true,
+                    Some(crate::catalog::OccupancyLeaveAdopt::HoleStep) => {
+                        unreachable!("hole-step leave relocates before the quench path")
+                    }
+                    Some(crate::catalog::OccupancyLeaveAdopt::Refuse) => {
+                        unreachable!("same-family leave is refused before the quench path")
+                    }
+                    None => adopt,
+                };
+                let proposal_sane = quench_is_sane(cfg, proposal_energy, proposal_state.view());
+                let gradient_required = grad.is_some();
+                let validation_gradient = if proposal_sane {
+                    grad.as_deref_mut().and_then(|g| {
+                        g(ledger, proposal_state.view()).filter(|values| {
+                            values.iter().fold(0.0_f64, |a, q| a.max(q.abs())) < cfg.record_gradient
+                        })
+                    })
+                } else {
+                    None
+                };
+                let recordable = proposal_sane
+                    && (!gradient_required || from_gradient.is_some())
+                    && (!gradient_required || validation_gradient.is_some());
+                if recordable {
+                    if adopt {
+                        hops += 1;
+                        let improved = proposal_energy < ledger.best - 1e-10;
+                        ledger.record(proposal_energy, proposal_state.view());
+                        let reached = identity.basin_of(proposal_state.view());
+                        let from = here.unwrap_or_else(|| identity.basin_of(from_state.view()));
+                        feedback.observe(Some(from), reached);
+                        here = Some(reached);
+                        e = proposal_energy;
+                        x = proposal_state.clone();
+                        current_validation_gradient = validation_gradient.clone();
+                        accepted += 1;
+                        bias.deposit(x.view(), cfg.temperature);
+                        if improved && improvements.len() < 512 {
+                            improvements.push((
+                                hops,
+                                ledger.spent(),
+                                bias.n_basins(),
+                                proposal_energy,
+                            ));
+                        }
+                    }
+                    accepted_transitions.push(AcceptedTransition {
+                        hop: hops,
+                        action,
+                        from_energy,
+                        to_energy: proposal_energy,
+                        from_state,
+                        from_gradient,
+                        to_state: proposal_state,
+                        to_gradient: validation_gradient,
+                        validated: true,
+                        adopted: adopt,
+                    });
+                } else if adopt {
+                    unconverged_records += 1;
+                    bias.deposit(x.view(), cfg.temperature);
+                }
+            }
+        }
         if ledger.remaining() == 0 {
             break;
         }
@@ -847,16 +1370,13 @@ fn run_full<'g, R: Rng + ?Sized>(
         // freeze the chain or boil it. The band is wide enough that the
         // adaptation has somewhere to go and narrow enough that a bad estimate
         // is survivable.
-        if cfg.statistical_temperature {
-            if let Some(d) = dos.as_ref() {
-                if d.refreshes > 0 {
-                    let (t, _) = d.temperature(e);
-                    if t.is_finite() && t > 0.0 {
-                        temperature = t.clamp(0.2 * cfg.temperature, 5.0 * cfg.temperature);
-                        stat_temp_sum += temperature;
-                        stat_temp_n += 1;
-                    }
-                }
+        if cfg.statistical_temperature
+            && let Some(d) = dos.as_ref()
+            && d.refreshes > 0
+        {
+            let (t, _) = d.temperature(e);
+            if t.is_finite() && t > 0.0 {
+                temperature = t.clamp(0.2 * cfg.temperature, 5.0 * cfg.temperature);
             }
         }
 
@@ -961,19 +1481,17 @@ fn run_full<'g, R: Rng + ?Sized>(
                 .as_ref()
                 .map(|(ce, _, _)| *ce != e)
                 .unwrap_or(true);
-            if stale {
-                if let Some(g) = grad.as_deref_mut() {
-                    let got = crate::curvature::soft_subspace(
-                        x.view(),
-                        |p| g(ledger, p),
-                        cfg.soft_steps,
-                        1e-4,
-                        cfg.soft_modes,
-                    );
-                    if let Some((l, v, _ev)) = got {
-                        soft_recomputes += 1;
-                        soft_cache = Some((e, l, v));
-                    }
+            if stale && let Some(g) = grad.as_deref_mut() {
+                let got = crate::curvature::soft_subspace(
+                    x.view(),
+                    |p| g(ledger, p),
+                    cfg.soft_steps,
+                    1e-4,
+                    cfg.soft_modes,
+                );
+                if let Some((l, v, _ev)) = got {
+                    soft_recomputes += 1;
+                    soft_cache = Some((e, l, v));
                 }
             }
         }
@@ -987,7 +1505,6 @@ fn run_full<'g, R: Rng + ?Sized>(
         // cent of the budget when the chain has stopped improving, not the
         // default proposal.
         let mut trial = if cov_fire {
-            cov_fired += 1;
             let dim = x.len();
             let m = cov_buf.len();
             // Evidence weight: nothing at a cold start, most of the draw once
@@ -1088,15 +1605,24 @@ fn run_full<'g, R: Rng + ?Sized>(
                 continue;
             }
         }
+        let proposal_action = if cov_fire {
+            "covariance".to_owned()
+        } else if soft_fire && soft_cache.is_some() {
+            "soft_mode".to_owned()
+        } else if angular {
+            "angular".to_owned()
+        } else {
+            kernels[k].name().to_owned()
+        };
         // Stage one of the staged quench: settle the moved atoms against the
         // frozen environment at fractional price, before recentring shifts
         // every coordinate and hides which atoms the move touched.
-        if cfg.staged_quench {
-            if let Some(st) = settle.as_deref_mut() {
-                let moved = crate::neighbors::NeighborTable::moved_between(x.view(), trial.view());
-                if !moved.is_empty() && moved.len() * 8 <= n {
-                    trial = st(ledger, trial.view(), &moved, cfg.settle_iters);
-                }
+        if cfg.staged_quench
+            && let Some(st) = settle.as_deref_mut()
+        {
+            let moved = crate::neighbors::NeighborTable::moved_between(x.view(), trial.view());
+            if !moved.is_empty() && moved.len() * 8 <= n {
+                trial = st(ledger, trial.view(), &moved, cfg.settle_iters);
             }
         }
         // A frozen frame is the frame: no recentring, since that drags the
@@ -1152,7 +1678,7 @@ fn run_full<'g, R: Rng + ?Sized>(
         // costs the chain a hop and costs the ledger nothing beyond that
         // evaluation, which is the whole saving: the quench is never paid.
         let mut stage_one_reject = false;
-        pending_surrogate = None;
+        let mut pending_surrogate = None;
         if let Some(sur) = surrogate.as_mut() {
             // A zero-step relaxation is the raw energy for the price of the
             // evaluation the stage is allowed.
@@ -1201,16 +1727,22 @@ fn run_full<'g, R: Rng + ?Sized>(
                 }
             }
         }
+        let best_before_iteration = ledger.best;
+        let mut moved_basin = false;
         if stage_one_reject {
             // The chain stays. A rejected proposal still deposits on where the
             // chain stands, exactly as a rejection through the ordinary
             // acceptance test does, so the bias accumulates at the same rate.
             hops += 1;
-            delayed_skipped += 1;
             bias.deposit(x.view(), temperature);
             continue;
         }
         let (e_screen, x_screen) = relax(ledger, trial.view(), cfg.screen_steps);
+        let entry_snapshot = if cfg.trail_on_stall {
+            Some(x_screen.clone())
+        } else {
+            None
+        };
         // Two reasons to stop before the full relaxation. The trial is going
         // nowhere useful by energy, or it is going back where the chain already
         // is, which the energy screen cannot see because a returning trial
@@ -1302,9 +1834,10 @@ fn run_full<'g, R: Rng + ?Sized>(
             }
             continue;
         }
-        // Under MH a screened structure is not a minimum; under Metropolis it
-        // is still a legal chain state (cheaper step, same deposit).
-        let unquenched = cfg.minima_hopping && (screened_this || returning);
+        // A screened or returning structure has only a partial relaxation.
+        // It can train screens and count as a rejected attempt, but the live
+        // chain remains on the quenched landscape under every acceptance law.
+        let unquenched = screened_this || returning;
         // Every quench trains the surrogate, including the ones taken before
         // it had an opinion. This is where its training data comes from.
         if let (Some(sur), Some((raw_y, gnorm))) = (surrogate.as_mut(), pending_raw.take()) {
@@ -1345,18 +1878,17 @@ fn run_full<'g, R: Rng + ?Sized>(
         // later inherits the guarantee. Anything not converged still moves the
         // chain and still deposits bias; it is only barred from being recorded
         // as an answer, which is the one thing it cannot be.
-        let recordable = if unquenched {
-            false
+        let gradient_required = grad.is_some();
+        let validation_gradient = if unquenched {
+            None
         } else {
-            match grad.as_deref_mut() {
-                Some(g) => g(ledger, x_new.view())
-                    .map(|v| {
-                        v.iter().fold(0.0_f64, |a, q| a.max(q.abs())) < cfg.record_gradient
-                    })
-                    .unwrap_or(false),
-                None => true,
-            }
+            grad.as_deref_mut().and_then(|g| {
+                g(ledger, x_new.view()).filter(|values| {
+                    values.iter().fold(0.0_f64, |a, q| a.max(q.abs())) < cfg.record_gradient
+                })
+            })
         };
+        let recordable = !unquenched && (!gradient_required || validation_gradient.is_some());
         if recordable {
             ledger.record(e_new, x_new.view());
         } else {
@@ -1478,16 +2010,18 @@ fn run_full<'g, R: Rng + ?Sized>(
                 .map(|sp| sp.potential(sp.cv(x_new.view()).view()))
                 .unwrap_or(0.0);
         let delta = (e_new + v_new) - (e + v_old);
+        // Unquenched trials are not answers. They still face Metropolis,
+        // which is how the measured LJ38 run discovers basins from a
+        // 25-step screen. Gating accept on recordable froze that path
+        // at fifteen basins.
         let accept = if cfg.minima_hopping {
             let from = *here.get_or_insert_with(|| identity.basin_of(x.view()));
             if unquenched {
-                // No quenched destination: count as a return for the escape
-                // scale and stay put. Do not register the partial structure.
                 feedback.observe(Some(from), from);
                 false
             } else {
-                // Threshold on the *biased* rise. Adapts like Goedecker's
-                // E_diff while still feeling the per-basin deposits.
+                // Threshold on the *biased* rise. Adapts like Goedecker's E_diff
+                // while still feeling the per-basin deposits.
                 let reached = identity.basin_of(x_new.view());
                 feedback.observe(Some(from), reached);
                 let ok = feedback.accept(delta);
@@ -1496,7 +2030,8 @@ fn run_full<'g, R: Rng + ?Sized>(
                 }
                 ok
             }
-        } else if let (Some(sur), Some((pred_y, raw_y))) = (surrogate.as_mut(), pending_surrogate) {
+        } else if let (Some(sur), Some((pred_y, _raw_y))) = (surrogate.as_mut(), pending_surrogate)
+        {
             // Second stage. The surrogate difference is subtracted back out, so
             // what is tested is the error the surrogate made on this pair, and
             // the composite step is reversible with respect to the true target
@@ -1524,7 +2059,8 @@ fn run_full<'g, R: Rng + ?Sized>(
             // coordinate that drifts as deposits accumulate, so the bias enters
             // the exponent additively the way it does under Metropolis rather
             // than moving the axis.
-            let ok = match flat_weight.as_ref() {
+
+            match flat_weight.as_ref() {
                 Some(w) => {
                     let bias_delta = (v_new - v_old) / temperature.max(1e-12);
                     rng.random::<f64>() < w.accept_prob(e, e_new, bias_delta)
@@ -1535,8 +2071,7 @@ fn run_full<'g, R: Rng + ?Sized>(
                 None => {
                     delta < 0.0 || rng.random::<f64>() < (-delta / temperature.max(1e-12)).exp()
                 }
-            };
-            ok
+            }
         } else {
             // The energy bias enters the exponent alongside the per-basin one,
             // so the two compose rather than one replacing the other.
@@ -1844,8 +2379,25 @@ fn run_full<'g, R: Rng + ?Sized>(
                     let _ = writeln!(fh, "{} {e_new:.8}", ledger.spent());
                 }
             }
+            accepted_transitions.push(AcceptedTransition {
+                hop: hops,
+                action: proposal_action,
+                from_energy: e,
+                to_energy: e_new,
+                from_state: x.clone(),
+                from_gradient: current_validation_gradient.clone(),
+                to_state: x_new.clone(),
+                to_gradient: validation_gradient.clone(),
+                validated: recordable,
+                adopted: true,
+            });
+            if !returning && let Some(snapshot) = entry_snapshot {
+                basin_entry = Some(snapshot);
+            }
+            moved_basin = !returning;
             e = e_new;
             x = x_new;
+            current_validation_gradient = validation_gradient;
         } else if cfg.budget_window {
             // The biased delta, which is what the chain actually declined, not
             // the raw energy difference. The bias is part of the barrier the
@@ -1886,12 +2438,10 @@ fn run_full<'g, R: Rng + ?Sized>(
             // Accepted hops only. A rejected proposal says the chain declined
             // to move, which is a statement about the acceptance rule rather
             // than about reachability.
-            if accept {
-                if let Some(prev) = here_before {
-                    let now = identity.basin_of(x.view());
-                    funnels.record(prev, now);
-                    here = Some(now);
-                }
+            if accept && let Some(prev) = here_before {
+                let now = identity.basin_of(x.view());
+                funnels.record(prev, now);
+                here = Some(now);
             }
             if funnels.pending() >= cfg.funnel_period && funnels.len() >= 8 {
                 funnel_split = funnels.split().ok();
@@ -1997,7 +2547,18 @@ fn run_full<'g, R: Rng + ?Sized>(
         // (J. Chem. Phys. 111, 8417 (1999)): a random restart lands
         // back on Mackay. The manuscript stall step is tabu only.
         // A directed leave is `escape_on_stall` (Goedecker / Schönborn).
-        if cfg.restart_on_stall && stuck {
+        let stall_response = if stuck && !stall_arms.is_empty() {
+            Some(if stall_arms.len() > 1 {
+                stall_allocator.select(rng)
+            } else {
+                0
+            })
+        } else {
+            None
+        };
+        let stalled_from = e;
+        let mut stall_outcome: Option<f64> = None;
+        if stall_response.map(|arm| stall_arms[arm] == "restart") == Some(true) {
             quiet = 0;
             longest_quiet = 0;
             let fresh = if let Some(groups) = cfg.move_library.declared_groups() {
@@ -2014,8 +2575,47 @@ fn run_full<'g, R: Rng + ?Sized>(
             e = ef;
             x = xf;
             here = None;
+            stall_outcome = Some(stalled_from - e);
         }
-        if cfg.escape_on_stall && stuck {
+        if stall_response.map(|arm| stall_arms[arm] == "trail") == Some(true)
+            && let Some(x_entry) = basin_entry.take()
+        {
+            quiet = 0;
+            longest_quiet = 0;
+            // Outward is from the minimum toward the entry, continued past it
+            // with noise, so the restart leans toward the ridge the chain
+            // crossed on the way in rather than back down the funnel.
+            let mut exit = x_entry.clone();
+            let outward: Vec<f64> = x_entry
+                .iter()
+                .zip(x.iter())
+                .map(|(entry, minimum)| entry - minimum)
+                .collect();
+            let norm = outward.iter().map(|v| v * v).sum::<f64>().sqrt();
+            for (index, value) in exit.iter_mut().enumerate() {
+                let along = if norm > 0.0 {
+                    outward[index] / norm
+                } else {
+                    0.0
+                };
+                *value += cfg.escape_amplitude * (0.5 * along + rng.random::<f64>() - 0.5);
+            }
+            let (ee, xe) = relax(ledger, exit.view(), cfg.relax_steps);
+            ledger.record(ee, xe.view());
+            hops += 1;
+            stall_escapes += 1;
+            trail_escapes += 1;
+            if ee < e {
+                stall_escape_gain += e - ee;
+            }
+            // Taken whatever its energy, exactly as the climb below: the
+            // chain has shown it cannot improve from where it stands.
+            e = ee;
+            x = xe;
+            here = None;
+            stall_outcome = Some(stalled_from - e);
+        }
+        if stall_response.map(|arm| stall_arms[arm] == "climb") == Some(true) {
             quiet = 0;
             longest_quiet = 0;
             if let Some(g) = grad.as_deref_mut() {
@@ -2060,7 +2660,55 @@ fn run_full<'g, R: Rng + ?Sized>(
                     if !cfg.minima_hopping {
                         here = None;
                     }
+                    stall_outcome = Some(stalled_from - e);
                 }
+            }
+        }
+        if let (Some(arm), Some(gain)) = (stall_response, stall_outcome) {
+            stall_allocator.update(arm, gain);
+        }
+        // A new best is the one state worth sharing, and the census a shared
+        // run identifies basins in was calibrated at the share tolerance,
+        // which neither the ordinary record gate nor an escape's capped
+        // relaxation reaches. One choke point covers every route a best can
+        // arrive by, hop records and stall escapes alike: whenever this
+        // iteration deepened the ledger, its best state is polished through
+        // the relax closure, which owns boundary recording and share-grade
+        // validation, so the polished minimum enters the boundary record the
+        // checkpoint offer loop already reads. Bounded by the number of
+        // improvement events and charged like any other relaxation.
+        // Two triggers, one mechanism. A deepened record is worth sharing on
+        // its own; a move into a fresh basin is worth registering because a
+        // census that only knows record-breakers cannot tell a chain it is
+        // walking into a basin someone has already searched, and telling it
+        // exactly that is what the shared catalog is for. The cooldown
+        // bounds the visit trigger so polishing can never take more than
+        // about a fifth of the budget on a chain that hops basins every
+        // slice.
+        let improved_record = ledger.best < best_before_iteration - 1e-10;
+        let visit_due = moved_basin
+            && ledger.spent().saturating_sub(last_polish_spent)
+                >= cfg.polish_records.saturating_mul(4);
+        if cfg.polish_records > 0
+            && (improved_record || visit_due)
+            && let Some(best_state) = if improved_record {
+                ledger.best_state.clone()
+            } else {
+                Some(x.clone())
+            }
+        {
+            last_polish_spent = ledger.spent();
+            let (polished_energy, polished_state) =
+                relax(ledger, best_state.view(), cfg.polish_records);
+            if std::env::var("ANNEAL_POLISH_TRACE").is_ok() {
+                eprintln!(
+                    "POLISH hop {hops} from {best} to {polished_energy} spent {spent}",
+                    best = best_before_iteration,
+                    spent = ledger.spent(),
+                );
+            }
+            if polished_energy <= ledger.best {
+                ledger.record(polished_energy, polished_state.view());
             }
         }
 
@@ -2132,10 +2780,10 @@ fn run_full<'g, R: Rng + ?Sized>(
             }
         }
 
-        if let Some(cap) = cfg.max_hops {
-            if hops >= cap {
-                break;
-            }
+        if let Some(cap) = cfg.max_hops
+            && hops >= cap
+        {
+            break;
         }
 
         if cfg.path_on_stall {
@@ -2213,6 +2861,22 @@ fn run_full<'g, R: Rng + ?Sized>(
         }
     }
 
+    if checkpoint_interval.is_some() && hops > checkpoint_hops {
+        let snapshot = ChainCheckpoint {
+            current_state: x.view(),
+            current_energy: e,
+            current_gradient: current_validation_gradient.as_ref().map(|g| g.view()),
+            best_state: ledger.best_state.as_ref().map(|state| state.view()),
+            best_energy: ledger.best,
+            quench_boundaries: &ledger.quench_boundaries[checkpoint_quench_start..],
+            accepted_transitions: &accepted_transitions[checkpoint_transition_start..],
+            charged: ledger.spent(),
+            remaining: ledger.remaining(),
+            hops,
+        };
+        let _ = checkpoint(snapshot);
+    }
+
     let n_basins = bias.n_basins();
     let final_radius = bias.merge_radius();
     if let Some(slot) = carried {
@@ -2224,6 +2888,8 @@ fn run_full<'g, R: Rng + ?Sized>(
         best: ledger.best,
         best_state: ledger.best_state.clone(),
         final_state: Some(x.clone()),
+        final_energy: e,
+        accepted_transitions,
         hops,
         screened_out,
         basins: n_basins,
@@ -2255,6 +2921,7 @@ fn run_full<'g, R: Rng + ?Sized>(
         merge_radius: final_radius,
         mean_step: radius.mean_step(),
         stall_escapes,
+        trail_escapes,
         stall_escape_gain,
         soft_lambda: if soft_escapes > 0 {
             soft_lambda / soft_escapes as f64
@@ -2382,6 +3049,7 @@ fn hop_is_identity(x: ArrayView1<f64>, y: ArrayView1<f64>) -> bool {
     (s / n).sqrt() < 1e-8
 }
 
+/// Samples a non-overlapping cluster uniformly inside a sphere.
 pub fn random_cluster_in_radius<R: Rng + ?Sized>(
     n: usize,
     radius: f64,
@@ -2616,7 +3284,7 @@ mod tests {
         let der = Config::derived(13);
         assert!(matches!(der.move_library, MoveLibrary::LeanBurst));
         assert!(der.allocate_moves && der.depth_reward && der.tabu_on_stall);
-        assert!(der.escape_on_stall);
+        assert!(!der.escape_on_stall);
         assert!(!der.restart_on_stall);
         assert!(der.budget_window);
         assert!(der.bayes_screen);
@@ -2977,9 +3645,7 @@ mod tests {
             assert!(ledger.charge());
             (-10.0, x.to_owned())
         };
-        let mut grad = |_ledger: &mut Ledger, x: ArrayView1<f64>| {
-            Some(Array1::ones(x.len()))
-        };
+        let mut grad = |_ledger: &mut Ledger, x: ArrayView1<f64>| Some(Array1::ones(x.len()));
         let mut ledger = Ledger::new(1);
         let mut rng = StdRng::seed_from_u64(43);
 
@@ -3085,6 +3751,70 @@ mod tests {
     }
 
     #[test]
+    fn outcome_keeps_live_energy_and_accepted_trajectory_edges() {
+        let cfg = Config::for_cluster(6);
+        let mut ledger = Ledger::new(4000);
+        let mut relax = toy_relax;
+        let out = optimize(&cfg, &mut ledger, &mut relax, 19);
+
+        assert!(out.final_energy.is_finite());
+        let final_state = out
+            .final_state
+            .as_ref()
+            .expect("a completed hopping run must retain its live state");
+        let last = out
+            .accepted_transitions
+            .last()
+            .expect("the accepted trajectory must not be reduced to its best minimum");
+        assert_eq!(last.to_energy, out.final_energy);
+        assert_eq!(&last.to_state, final_state);
+        assert!(!last.action.is_empty());
+        assert!(last.validated);
+
+        for pair in out.accepted_transitions.windows(2) {
+            assert_eq!(pair[0].to_energy, pair[1].from_energy);
+            assert_eq!(pair[0].to_state, pair[1].from_state);
+        }
+    }
+
+    #[test]
+    fn validated_accepted_transitions_retain_their_fresh_gradient() {
+        let cfg = Config::for_cluster(6);
+        let mut ledger = Ledger::new(4000);
+        let mut relax = toy_relax;
+        let mut grad = |ledger: &mut Ledger, x: ArrayView1<f64>| {
+            ledger.charge().then(|| Array1::zeros(x.len()))
+        };
+        let mut rng = StdRng::seed_from_u64(19);
+
+        let out = run_with_gradient(
+            &cfg,
+            random_cluster(6, 0.7, cfg.min_separation, &mut rng).view(),
+            &mut ledger,
+            &mut relax,
+            Some(&mut grad),
+            &mut rng,
+        );
+
+        let validated = out
+            .accepted_transitions
+            .iter()
+            .filter(|transition| transition.validated)
+            .collect::<Vec<_>>();
+        assert!(!validated.is_empty());
+        assert!(validated.iter().all(|transition| {
+            transition
+                .from_gradient
+                .as_ref()
+                .is_some_and(|gradient| gradient.len() == transition.from_state.len())
+                && transition
+                    .to_gradient
+                    .as_ref()
+                    .is_some_and(|gradient| gradient.len() == transition.to_state.len())
+        }));
+    }
+
+    #[test]
     fn spectral_funnel_bias_runs_under_the_ledger() {
         // track_funnels must not change the charge contract: SpectralBias is an
         // extra term on the Metropolis delta and a graph update on hop identity,
@@ -3124,9 +3854,7 @@ mod tests {
         assert!(out.hops > 0, "no hop completed");
         assert_eq!(out.screened_out, out.hops);
         assert!(
-            relaxation_steps
-                .iter()
-                .any(|&steps| steps == cfg.screen_steps),
+            relaxation_steps.contains(&cfg.screen_steps),
             "the short screen never ran"
         );
         assert_eq!(
@@ -3218,7 +3946,9 @@ pub enum ClusterFingerprint {
     /// Unit high-`l` mean SOAP. Packing superbasin, not an isomer.
     #[cfg(feature = "featomic")]
     SoapMean {
+        /// SOAP neighbour cutoff in the coordinate units.
         rcut: f64,
+        /// Optional atomic numbers, one per point.
         species: Option<Vec<u32>>,
     },
 }
@@ -3255,6 +3985,8 @@ impl ClusterFingerprint {
 
     /// The descriptor for a named keying, against `reference`.
     pub fn of_with(n_points: usize, keying: Keying, reference: &Array1<f64>) -> Self {
+        #[cfg(not(feature = "ira"))]
+        let _ = reference;
         match keying {
             Keying::Shape => ClusterFingerprint::Coordinates,
             Keying::Distances => ClusterFingerprint::Spectrum(SortedPairs { n_points }),

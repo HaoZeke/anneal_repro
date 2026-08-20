@@ -1,6 +1,6 @@
 [workspace]
 name      = "anneal"
-version   = "0.5.0"
+version   = "0.9.0"
 description = "Simulated annealing components on the eindir typed primitives."
 channels  = ["conda-forge"]
 platforms = ["linux-64", "osx-arm64", "osx-64"]
@@ -81,7 +81,7 @@ docs-clean = "rm -rf docs/build docs/source/*.rst docs/source/*/*.rst"
 # in that case (see tla/README.org).
 #
 # Aggregator: `pixi run -e verify all` smoke-runs every artefact:
-#   proofs-test (pytest) -> proofs-derive (4 thm scripts) ->
+#   proofs-test (pytest) -> proofs-derive (4 thm scripts + occupancy) ->
 #   tlc-small (TLC on small.cfg) -> apalache-check (apalache.cfg).
 [feature.verify.dependencies]
 python      = ">=3.11"
@@ -104,10 +104,10 @@ pycutest = ">=1.8.1, <2"
 setup-tlc       = "test -f .verify/tla2tools.jar || (mkdir -p .verify && curl -L -o .verify/tla2tools.jar https://nightly.tlapl.us/dist/tla2tools.jar)"
 setup-apalache  = "test -x .verify/apalache/bin/apalache-mc || (mkdir -p .verify && curl -L https://github.com/apalache-mc/apalache/releases/download/v0.57.0/apalache.tgz | tar xz -C .verify && (test -d .verify/apalache || mv .verify/apalache-* .verify/apalache))"
 proofs-test     = "pytest proofs/tests/ -v"
-proofs-derive   = "python -m proofs.thm1_bsa_visit && python -m proofs.thm2_fsa_visit && python -m proofs.thm3_metropolis && python -m proofs.thm4_log_cool"
+proofs-derive   = "python -m proofs.thm1_bsa_visit && python -m proofs.thm2_fsa_visit && python -m proofs.thm3_metropolis && python -m proofs.thm4_log_cool && python -m proofs.occupancy_cooperative_search"
 tlc-small       = { cmd = "java -cp .verify/tla2tools.jar tlc2.TLC tla/Workflow.tla -config tla/small.cfg -workers auto -depth 30", depends-on = ["setup-tlc"] }
 apalache-check  = { cmd = ".verify/apalache/bin/apalache-mc check --config=tla/apalache.cfg --length=20 --inv=TypeOK tla/WorkflowApalache.tla", depends-on = ["setup-apalache"] }
-exp-test        = "pytest experiments/tests/ -v"
+exp-test        = "XDG_CACHE_HOME=.pixi/cache pytest experiments/tests/ -v"
 exp1            = "python -m experiments.exp1_underflow --out data/exp1_underflow.csv --samples 200000"
 exp2            = "python -m experiments.exp2_cancellation --out data/exp2_cancellation.csv"
 exp3            = "python -m experiments.exp3_trajectory_bias --out data/exp3_trajectory.csv --seeds 32 --n-epochs 200"
@@ -157,6 +157,18 @@ agox = "*"
 chemparseplot = ">=1.10.2"
 xyzrender = ">=0.3"
 
+# conda compilers and cmake so nng-sys sees a sysroot with headers.
+[feature.cluster]
+platforms = ["linux-64"]
+
+[feature.cluster.dependencies]
+cmake = "*"
+ninja = "*"
+make = "*"
+pkg-config = "*"
+c-compiler = "*"
+cxx-compiler = "*"
+
 [environments]
 default = { solve-group = "default" }
 python  = { features = ["python"], solve-group = "default" }
@@ -164,3 +176,4 @@ gpu     = { features = ["python", "gpu"], solve-group = "default" }
 docs    = { features = ["docs"],   solve-group = "default" }
 verify  = { features = ["python", "verify"], solve-group = "default" }
 chem    = { features = ["chem"], solve-group = "chem" }
+cluster = { features = ["cluster"], solve-group = "default" }

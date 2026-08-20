@@ -6,7 +6,7 @@
 mod common;
 
 use anneal_core::methods::cluster_hopping::{
-    Config, Ledger, MoveLibrary, repack_rigid_groups,
+    Config, Ledger, MoveLibrary, SoapProposalMode, repack_rigid_groups,
 };
 use anneal_core::methods::cluster_search::{search_from_maybe_bank, verify};
 use common::efficiency::{bank_label, report_trace};
@@ -22,6 +22,27 @@ const WATER: [[f64; 3]; 3] = [
     [-0.7572, 0.5865, 0.0],
 ];
 
+fn soap_mode_from_env() -> SoapProposalMode {
+    match std::env::var("ANNEAL_SOAP_MODE").as_deref() {
+        Ok("flexible") | Err(_) => SoapProposalMode::Flexible,
+        Ok("rigid") => SoapProposalMode::Rigid,
+        Ok("off") => SoapProposalMode::Off,
+        Ok(value) => panic!("ANNEAL_SOAP_MODE must be flexible, rigid, or off; got {value}"),
+    }
+}
+
+fn write_resolved_config(cfg: &Config) {
+    let Ok(path) = std::env::var("ANNEAL_RESOLVED_CONFIG") else {
+        return;
+    };
+    std::fs::write(
+        &path,
+        cfg.resolved_json()
+            .expect("serialize resolved configuration"),
+    )
+    .unwrap_or_else(|error| panic!("write resolved configuration {path}: {error}"));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let m: usize = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(2);
@@ -35,16 +56,15 @@ fn main() {
     let atmnrs: Vec<i32> = (0..m).flat_map(|_| [8i32, 1, 1]).collect();
     let species: Vec<u32> = (0..m).flat_map(|_| [8, 1, 1]).collect();
     let groups: Vec<Vec<usize>> = (0..m).map(|g| (3 * g..3 * g + 3).collect()).collect();
-    let pot = RgpotObjective::xtb(
-        &atmnrs,
-        [60.0, 0.0, 0.0, 0.0, 60.0, 0.0, 0.0, 0.0, 60.0],
-    );
+    let pot = RgpotObjective::xtb(&atmnrs, [60.0, 0.0, 0.0, 0.0, 60.0, 0.0, 0.0, 0.0, 60.0]);
     let obj = pot.wrapper();
     let mut cfg = Config::recommended_molecular(species, groups.clone(), 1.0);
     cfg.move_library = MoveLibrary::Molecular {
         groups: groups.clone(),
         reactive: false,
     };
+    cfg.soap_mode = soap_mode_from_env();
+    write_resolved_config(&cfg);
     println!(
         "(H2O){m} through eindir/rgpot xtb, arm {}, budget {budget}, seeds {seed0}..{}",
         bank_label(),
