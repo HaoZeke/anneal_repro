@@ -3,7 +3,9 @@ import hashlib
 from pathlib import Path
 
 import pytest
+import yaml
 
+from workflow.jcc.analyze_hard_lj import REFERENCES
 from workflow.jcc.calibrate_census import CalibrationFailure, calibrate_records, run_config
 from workflow.jcc.read_census_radius import validated_radius
 
@@ -18,6 +20,20 @@ SCHEMA = {
     },
     "species_channels": [18],
 }
+
+
+def test_calibration_configs_cover_every_hard_lj_reference() -> None:
+    root = Path(__file__).parents[2]
+    json_config = json.loads(
+        (root / "config/jcc/census_calibration.json").read_text(encoding="utf-8")
+    )
+    yaml_config = yaml.safe_load(
+        (root / "config/jcc/census_calibration.yaml").read_text(encoding="utf-8")
+    )
+    expected = list(REFERENCES)
+
+    assert [system["name"] for system in json_config["systems"]] == expected
+    assert [system["name"] for system in yaml_config["systems"]] == expected
 
 
 def records(signature: str = SIGNATURE) -> list[dict]:

@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from workflow.jcc.analyze_hard_lj import (
+    REFERENCES,
     EnsembleOutcome,
     analyze_campaign,
     paired_posterior,
@@ -19,6 +20,17 @@ def _seal(root: Path) -> None:
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             records.append(f"{digest}  ./{path.relative_to(root).as_posix()}\n")
     (root / "SHA256SUMS").write_text("".join(records))
+
+
+def test_hard_lj_references_cover_the_campaign_systems() -> None:
+    assert REFERENCES == {
+        "lj38": -173.928427,
+        "lj55": -279.248470,
+        "lj75": -397.492331,
+        "lj98": -543.665361,
+        "lj102": -569.363652,
+        "lj104": -582.086642,
+    }
 
 
 def _write_trace(
