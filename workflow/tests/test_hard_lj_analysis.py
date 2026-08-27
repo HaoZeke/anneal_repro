@@ -144,7 +144,10 @@ def _write_completed_ensemble(
                 "system=lj75",
                 f"arm={arm}",
                 f"ensemble=lj75-{arm}-0000",
+                f"catalog_topology={'shared' if arm == 'shared' else 'private_per_replica'}",
+                f"brain_topology={'wave_peers' if arm == 'shared' else 'singleton'}",
                 "replicas=4",
+                "wave=4",
                 f"per_replica_budget={terminal_budget // 4}",
                 f"aggregate_budget={terminal_budget}",
                 "seed_base=0",
@@ -156,6 +159,7 @@ def _write_completed_ensemble(
                 "population_interval=10",
                 "max_hops=none",
                 "source_commit=6fb8179000000000000000000000000000000000",
+                f"resolved_config_sha256={'e' * 64}",
                 f"binary_sha256={'a' * 64}",
                 f"server_sha256={'b' * 64}",
                 f"runner_sha256={'c' * 64}",
@@ -191,8 +195,10 @@ def test_campaign_uses_completed_manifest_budgets_and_requires_equal_pair(
         "transport_noise": 0.05,
         "transport_radius": 8.6602540378443873,
         "population_interval": 10,
+        "wave": 4,
         "max_hops": None,
         "source_commit": "6fb8179000000000000000000000000000000000",
+        "resolved_config_sha256": "e" * 64,
         "binary_sha256": "a" * 64,
         "server_sha256": "b" * 64,
         "runner_sha256": "c" * 64,
@@ -245,6 +251,21 @@ def test_campaign_requires_equal_executable_artifacts(tmp_path: Path) -> None:
     _seal(control_manifest.parent)
 
     with pytest.raises(ValueError, match="equal causal settings"):
+        analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
+
+
+def test_campaign_requires_declared_causal_topologies(tmp_path: Path) -> None:
+    _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
+    _write_completed_ensemble(tmp_path, "control", terminal_budget=44)
+    shared_manifest = tmp_path / "lj75/shared/lj75-shared-0000/run.manifest"
+    shared_manifest.write_text(
+        shared_manifest.read_text().replace(
+            "catalog_topology=shared", "catalog_topology=private_per_replica"
+        )
+    )
+    _seal(shared_manifest.parent)
+
+    with pytest.raises(ValueError, match="catalog_topology=shared"):
         analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
 
 

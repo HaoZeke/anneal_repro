@@ -6,7 +6,10 @@ import pytest
 from workflow.jcc.analyze_molslab import analyze_campaign
 
 
-TARGET = -276.168547
+TARGETS = {
+    "h2o2": -276.168547,
+    "cuh2": -415.971529,
+}
 
 
 def _seal(root: Path) -> None:
@@ -26,9 +29,11 @@ def _write_ensemble(
     aggregate_budget: int = 10_000,
     bank_slice: int = 500,
     soap_mode: str = "flexible",
+    system: str = "h2o2",
     terminal_ok: bool = True,
 ) -> Path:
-    ensemble = root / "h2o2" / arm / f"h2o2-{soap_mode}-{arm}-0000"
+    target = TARGETS[system]
+    ensemble = root / system / arm / f"{system}-{soap_mode}-{arm}-0000"
     workers = ensemble / "workers"
     workers.mkdir(parents=True)
     per_replica_budget = aggregate_budget // 4
@@ -43,24 +48,22 @@ def _write_ensemble(
         (worker / "stdout.log").write_text(
             f"  seed {replica}: best -276.0 eV  hops 7  "
             f"charged {per_replica_budget}  converged 2/3  arm {arm}\n"
-            f"    encounter target={TARGET:.8f} {detail}\n"
+            f"    encounter target={target:.8f} {detail}\n"
         )
         (worker / "stderr.log").write_text("")
     topology = "shared" if arm == "shared" else "private_per_replica"
-    (ensemble / "run.manifest").write_text(
-        "\n".join(
-            [
+    manifest = [
                 "campaign=jcc-test",
-                "system=h2o2",
+                f"system={system}",
                 f"arm={arm}",
                 f"soap_mode={soap_mode}",
                 f"requested_options=soap_mode={soap_mode},sharing={arm}",
-                f"ensemble=h2o2-{soap_mode}-{arm}-0000",
+                f"ensemble={system}-{soap_mode}-{arm}-0000",
                 "replicas=4",
                 f"per_replica_budget={per_replica_budget}",
                 f"aggregate_budget={aggregate_budget}",
                 "seed_base=0",
-                f"target_energy={TARGET}",
+                f"target_energy={target}",
                 "bank_capacity=30",
                 f"bank_slice={bank_slice}",
                 f"bank_topology={topology}",
@@ -73,10 +76,10 @@ def _write_ensemble(
                 f"runner_sha256={'d' * 64}",
                 f"server_sha256={'e' * 64}",
                 f"peek_sha256={'f' * 64}",
-            ]
-        )
-        + "\n"
-    )
+    ]
+    if system == "cuh2":
+        manifest.append(f"input_sha256={'1' * 64}")
+    (ensemble / "run.manifest").write_text("\n".join(manifest) + "\n")
     if terminal_ok:
         (ensemble / "TERMINAL_OK").touch()
     _seal(ensemble)
@@ -130,6 +133,7 @@ def test_molecular_campaign_maps_local_hits_to_common_slice_boundaries(
         "runner_sha256": "d" * 64,
         "server_sha256": "e" * 64,
         "peek_sha256": "f" * 64,
+        "input_sha256": None,
     }
 
 
@@ -196,6 +200,31 @@ def test_molecular_campaign_requires_equal_engine_artifacts(tmp_path: Path) -> N
 
     with pytest.raises(ValueError, match="equal budgets and bank slices"):
         analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)
+
+
+def test_slab_campaign_requires_equal_input_artifacts(tmp_path: Path) -> None:
+    _write_ensemble(
+        tmp_path,
+        "shared",
+        [("censored", 2500)] * 4,
+        system="cuh2",
+    )
+    control = _write_ensemble(
+        tmp_path,
+        "control",
+        [("censored", 2500)] * 4,
+        system="cuh2",
+    )
+    manifest = control / "run.manifest"
+    manifest.write_text(
+        manifest.read_text().replace(
+            f"input_sha256={'1' * 64}", f"input_sha256={'2' * 64}"
+        )
+    )
+    _seal(control)
+
+    with pytest.raises(ValueError, match="equal budgets and bank slices"):
+        analyze_campaign(tmp_path, "cuh2", soap_mode="flexible", draws=100)
 
 
 def test_molecular_campaign_rejects_bad_worker_accounting(tmp_path: Path) -> None:
