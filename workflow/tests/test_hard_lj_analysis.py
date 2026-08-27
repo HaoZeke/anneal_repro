@@ -13,6 +13,10 @@ from workflow.jcc.analyze_hard_lj import (
 )
 
 
+RESOLVED_CONFIG = b'{"population":10}\n'
+RESOLVED_CONFIG_SHA256 = hashlib.sha256(RESOLVED_CONFIG).hexdigest()
+
+
 def _seal(root: Path) -> None:
     records = []
     for path in sorted(root.rglob("*")):
@@ -159,7 +163,7 @@ def _write_completed_ensemble(
                 "population_interval=10",
                 "max_hops=none",
                 "source_commit=6fb8179000000000000000000000000000000000",
-                f"resolved_config_sha256={'e' * 64}",
+                f"resolved_config_sha256={RESOLVED_CONFIG_SHA256}",
                 f"binary_sha256={'a' * 64}",
                 f"server_sha256={'b' * 64}",
                 f"runner_sha256={'c' * 64}",
@@ -168,6 +172,7 @@ def _write_completed_ensemble(
         )
         + "\n"
     )
+    (ensemble / "resolved-config.json").write_bytes(RESOLVED_CONFIG)
     if terminal_ok:
         (ensemble / "TERMINAL_OK").touch()
     _seal(ensemble)
@@ -198,7 +203,7 @@ def test_campaign_uses_completed_manifest_budgets_and_requires_equal_pair(
         "wave": 4,
         "max_hops": None,
         "source_commit": "6fb8179000000000000000000000000000000000",
-        "resolved_config_sha256": "e" * 64,
+        "resolved_config_sha256": RESOLVED_CONFIG_SHA256,
         "binary_sha256": "a" * 64,
         "server_sha256": "b" * 64,
         "runner_sha256": "c" * 64,
@@ -266,6 +271,17 @@ def test_campaign_requires_declared_causal_topologies(tmp_path: Path) -> None:
     _seal(shared_manifest.parent)
 
     with pytest.raises(ValueError, match="catalog_topology=shared"):
+        analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
+
+
+def test_campaign_rejects_resolved_config_digest_mismatch(tmp_path: Path) -> None:
+    _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
+    _write_completed_ensemble(tmp_path, "control", terminal_budget=44)
+    shared = tmp_path / "lj75/shared/lj75-shared-0000"
+    (shared / "resolved-config.json").write_bytes(b'{"population":11}\n')
+    _seal(shared)
+
+    with pytest.raises(ValueError, match="resolved_config_sha256"):
         analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
 
 

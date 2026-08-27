@@ -10,6 +10,8 @@ TARGETS = {
     "h2o2": -276.168547,
     "cuh2": -415.971529,
 }
+RESOLVED_CONFIG = b'{"population":10}\n'
+RESOLVED_CONFIG_SHA256 = hashlib.sha256(RESOLVED_CONFIG).hexdigest()
 
 
 def _seal(root: Path) -> None:
@@ -70,7 +72,7 @@ def _write_ensemble(
                 "bank_sync=charged_slices",
                 "bank_sync_interval=1",
                 "source_commit=171ca62f14387fb67a6a9358d603beca46ee5f85",
-                f"resolved_config_sha256={'a' * 64}",
+                f"resolved_config_sha256={RESOLVED_CONFIG_SHA256}",
                 f"binary_sha256={'b' * 64}",
                 f"engine_sha256={'c' * 64}",
                 f"runner_sha256={'d' * 64}",
@@ -80,6 +82,7 @@ def _write_ensemble(
     if system == "cuh2":
         manifest.append(f"input_sha256={'1' * 64}")
     (ensemble / "run.manifest").write_text("\n".join(manifest) + "\n")
+    (ensemble / "resolved-config.json").write_bytes(RESOLVED_CONFIG)
     if terminal_ok:
         (ensemble / "TERMINAL_OK").touch()
     _seal(ensemble)
@@ -127,7 +130,7 @@ def test_molecular_campaign_maps_local_hits_to_common_slice_boundaries(
         "seed_base": 0,
         "bank_capacity": 30,
         "source_commit": "171ca62f14387fb67a6a9358d603beca46ee5f85",
-        "resolved_config_sha256": "a" * 64,
+        "resolved_config_sha256": RESOLVED_CONFIG_SHA256,
         "binary_sha256": "b" * 64,
         "engine_sha256": "c" * 64,
         "runner_sha256": "d" * 64,
@@ -225,6 +228,26 @@ def test_slab_campaign_requires_equal_input_artifacts(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="equal budgets and bank slices"):
         analyze_campaign(tmp_path, "cuh2", soap_mode="flexible", draws=100)
+
+
+def test_molecular_campaign_rejects_resolved_config_digest_mismatch(
+    tmp_path: Path,
+) -> None:
+    shared = _write_ensemble(
+        tmp_path,
+        "shared",
+        [("censored", 2500)] * 4,
+    )
+    _write_ensemble(
+        tmp_path,
+        "control",
+        [("censored", 2500)] * 4,
+    )
+    (shared / "resolved-config.json").write_bytes(b'{"population":11}\n')
+    _seal(shared)
+
+    with pytest.raises(ValueError, match="resolved_config_sha256"):
+        analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)
 
 
 def test_molecular_campaign_rejects_bad_worker_accounting(tmp_path: Path) -> None:
