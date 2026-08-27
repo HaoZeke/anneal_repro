@@ -64,6 +64,7 @@ class HardLJClock:
     binary_sha256: str
     server_sha256: str
     runner_sha256: str
+    qualifier_sha256: str
     calibration_sha256: str
 
 
@@ -256,6 +257,9 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
     terminal_marker = ensemble / "TERMINAL_OK"
     if not terminal_marker.is_file():
         raise ValueError(f"ensemble {ensemble} has no TERMINAL_OK marker")
+    qualification = ensemble / "qualification.json"
+    if not qualification.is_file():
+        raise ValueError(f"ensemble {ensemble} has no qualification.json artifact")
     verify_sha256s(ensemble)
     manifest_path = ensemble / "run.manifest"
     try:
@@ -377,6 +381,7 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
             binary_sha256=sha256("binary_sha256"),
             server_sha256=sha256("server_sha256"),
             runner_sha256=sha256("runner_sha256"),
+            qualifier_sha256=sha256("qualifier_sha256"),
             calibration_sha256=sha256("calibration_sha256"),
         ),
     )
