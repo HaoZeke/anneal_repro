@@ -21,6 +21,7 @@ TARGETS = {
     "h2o6": -829.846965,
     "cuh2": -415.971529,
 }
+SOAP_MODES = ("flexible", "rigid", "off")
 
 STATUS = re.compile(r"\bcharged (\d+)\s+converged \d+/\d+\s+arm (shared|control)\b")
 ENCOUNTER = re.compile(
@@ -140,13 +141,17 @@ def _worker_encounter(
     return None
 
 
-def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> MolecularEnsemble:
+def _completed_ensemble(
+    ensemble: Path, *, system: str, arm: str, soap_mode: str
+) -> MolecularEnsemble:
     manifest = _manifest(ensemble)
     manifest_path = ensemble / "run.manifest"
     topology = "shared" if arm == "shared" else "private_per_replica"
     expected = {
         "system": system,
         "arm": arm,
+        "soap_mode": soap_mode,
+        "requested_options": f"soap_mode={soap_mode},sharing={arm}",
         "ensemble": ensemble.name,
         "replicas": "4",
         "bank_topology": topology,
@@ -220,11 +225,16 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> MolecularEn
     )
 
 
-def _discover(root: Path, system: str, arm: str) -> dict[str, MolecularEnsemble]:
+def _discover(
+    root: Path, system: str, arm: str, soap_mode: str
+) -> dict[str, MolecularEnsemble]:
     result: dict[str, MolecularEnsemble] = {}
-    for ensemble in sorted((root / system / arm).glob(f"{system}-{arm}-*")):
+    pattern = f"{system}-{soap_mode}-{arm}-*"
+    for ensemble in sorted((root / system / arm).glob(pattern)):
         index = ensemble.name.rsplit("-", 1)[-1]
-        result[index] = _completed_ensemble(ensemble, system=system, arm=arm)
+        result[index] = _completed_ensemble(
+            ensemble, system=system, arm=arm, soap_mode=soap_mode
+        )
     return result
 
 
@@ -232,14 +242,17 @@ def analyze_campaign(
     root: Path,
     system: str,
     *,
+    soap_mode: str,
     draws: int = 100_000,
     seed: int = 0,
 ) -> dict[str, object]:
     """Analyze paired shared/private-bank ensembles for one physical system."""
     if system not in TARGETS:
         raise ValueError(f"unknown molecular/slab system {system}")
-    shared_ensembles = _discover(root, system, "shared")
-    control_ensembles = _discover(root, system, "control")
+    if soap_mode not in SOAP_MODES:
+        raise ValueError(f"unknown molecular/slab SOAP mode {soap_mode}")
+    shared_ensembles = _discover(root, system, "shared", soap_mode)
+    control_ensembles = _discover(root, system, "control", soap_mode)
     if set(shared_ensembles) != set(control_ensembles) or not shared_ensembles:
         raise ValueError(
             "campaign must contain matching shared/control ensemble indices"
@@ -259,6 +272,7 @@ def analyze_campaign(
     posterior = paired_posterior(shared, control, draws=draws, seed=seed)
     return {
         "system": system,
+        "soap_mode": soap_mode,
         "target": TARGETS[system],
         "posterior_draws": draws,
         "posterior_seed": seed,
@@ -276,6 +290,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("campaign_root", type=Path)
     parser.add_argument("system", choices=sorted(TARGETS))
+    parser.add_argument("soap_mode", choices=SOAP_MODES)
     parser.add_argument("--draws", type=int, default=100_000)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--output", type=Path)
@@ -284,6 +299,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         summary = analyze_campaign(
             arguments.campaign_root,
             arguments.system,
+            soap_mode=arguments.soap_mode,
             draws=arguments.draws,
             seed=arguments.seed,
         )
