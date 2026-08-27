@@ -67,6 +67,12 @@ def _write_ensemble(
                 "bank_sync=charged_slices",
                 "bank_sync_interval=1",
                 "source_commit=171ca62f14387fb67a6a9358d603beca46ee5f85",
+                f"resolved_config_sha256={'a' * 64}",
+                f"binary_sha256={'b' * 64}",
+                f"engine_sha256={'c' * 64}",
+                f"runner_sha256={'d' * 64}",
+                f"server_sha256={'e' * 64}",
+                f"peek_sha256={'f' * 64}",
             ]
         )
         + "\n"
@@ -118,6 +124,12 @@ def test_molecular_campaign_maps_local_hits_to_common_slice_boundaries(
         "seed_base": 0,
         "bank_capacity": 30,
         "source_commit": "171ca62f14387fb67a6a9358d603beca46ee5f85",
+        "resolved_config_sha256": "a" * 64,
+        "binary_sha256": "b" * 64,
+        "engine_sha256": "c" * 64,
+        "runner_sha256": "d" * 64,
+        "server_sha256": "e" * 64,
+        "peek_sha256": "f" * 64,
     }
 
 
@@ -158,6 +170,29 @@ def test_molecular_campaign_requires_equal_paired_clocks(tmp_path: Path) -> None
         [("censored", 2500)] * 4,
         bank_slice=250,
     )
+
+    with pytest.raises(ValueError, match="equal budgets and bank slices"):
+        analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)
+
+
+def test_molecular_campaign_requires_equal_engine_artifacts(tmp_path: Path) -> None:
+    _write_ensemble(
+        tmp_path,
+        "shared",
+        [("censored", 2500)] * 4,
+    )
+    control = _write_ensemble(
+        tmp_path,
+        "control",
+        [("censored", 2500)] * 4,
+    )
+    manifest = control / "run.manifest"
+    manifest.write_text(
+        manifest.read_text().replace(
+            f"engine_sha256={'c' * 64}", f"engine_sha256={'0' * 64}"
+        )
+    )
+    _seal(control)
 
     with pytest.raises(ValueError, match="equal budgets and bank slices"):
         analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)

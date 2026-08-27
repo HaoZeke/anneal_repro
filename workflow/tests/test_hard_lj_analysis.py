@@ -154,7 +154,12 @@ def _write_completed_ensemble(
                 "transport_noise=0.05",
                 "transport_radius=8.6602540378443873",
                 "population_interval=10",
+                "max_hops=none",
                 "source_commit=6fb8179000000000000000000000000000000000",
+                f"binary_sha256={'a' * 64}",
+                f"server_sha256={'b' * 64}",
+                f"runner_sha256={'c' * 64}",
+                f"calibration_sha256={'d' * 64}",
             ]
         )
         + "\n"
@@ -186,7 +191,12 @@ def test_campaign_uses_completed_manifest_budgets_and_requires_equal_pair(
         "transport_noise": 0.05,
         "transport_radius": 8.6602540378443873,
         "population_interval": 10,
+        "max_hops": None,
         "source_commit": "6fb8179000000000000000000000000000000000",
+        "binary_sha256": "a" * 64,
+        "server_sha256": "b" * 64,
+        "runner_sha256": "c" * 64,
+        "calibration_sha256": "d" * 64,
     }
 
     control_manifest = tmp_path / "lj75/control/lj75-control-0000/run.manifest"
@@ -216,6 +226,21 @@ def test_campaign_requires_equal_causal_settings(tmp_path: Path) -> None:
     control_manifest = tmp_path / "lj75/control/lj75-control-0000/run.manifest"
     control_manifest.write_text(
         control_manifest.read_text().replace("seed_base=0", "seed_base=4")
+    )
+    _seal(control_manifest.parent)
+
+    with pytest.raises(ValueError, match="equal causal settings"):
+        analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
+
+
+def test_campaign_requires_equal_executable_artifacts(tmp_path: Path) -> None:
+    _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
+    _write_completed_ensemble(tmp_path, "control", terminal_budget=44)
+    control_manifest = tmp_path / "lj75/control/lj75-control-0000/run.manifest"
+    control_manifest.write_text(
+        control_manifest.read_text().replace(
+            f"binary_sha256={'a' * 64}", f"binary_sha256={'e' * 64}"
+        )
     )
     _seal(control_manifest.parent)
 
