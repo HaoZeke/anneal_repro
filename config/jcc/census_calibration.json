@@ -5,6 +5,18 @@
   "minimum_pairs": 100,
   "systems": [
     {
+      "name": "lj38",
+      "signature_manifest": "../../development/jcc/signatures/lj38.json",
+      "input": "../../development/jcc/census_pairs/lj38.jsonl",
+      "output": "../../results_jcc/calibration/lj38.json"
+    },
+    {
+      "name": "lj55",
+      "signature_manifest": "../../development/jcc/signatures/lj55.json",
+      "input": "../../development/jcc/census_pairs/lj55.jsonl",
+      "output": "../../results_jcc/calibration/lj55.json"
+    },
+    {
       "name": "lj75",
       "signature_manifest": "../../development/jcc/signatures/lj75.json",
       "input": "../../development/jcc/census_pairs/lj75.jsonl",

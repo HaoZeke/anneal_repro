@@ -17,6 +17,7 @@ from workflow.jcc.artifact_integrity import verify_sha256s
 
 REFERENCES = {
     "lj38": -173.928427,
+    "lj55": -279.248470,
     "lj75": -397.492331,
     "lj98": -543.665361,
     "lj102": -569.363652,
