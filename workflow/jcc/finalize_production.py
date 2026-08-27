@@ -18,10 +18,16 @@ from workflow.jcc import analyze_hard_lj, analyze_molslab
 from workflow.jcc.artifact_integrity import ArtifactIntegrityError, verify_sha256s
 
 
-SYSTEMS = tuple(analyze_hard_lj.REFERENCES) + tuple(analyze_molslab.TARGETS)
+MOLSLAB_MODES = ("flexible", "off")
+MOLSLAB_VARIANTS = {
+    f"{system}-{soap_mode}": (system, soap_mode)
+    for system in analyze_molslab.TARGETS
+    for soap_mode in MOLSLAB_MODES
+}
+SYSTEMS = tuple(analyze_hard_lj.REFERENCES) + tuple(MOLSLAB_VARIANTS)
 ENSEMBLE_COUNTS = {
     **{system: 4 for system in analyze_hard_lj.REFERENCES},
-    **{system: 24 for system in analyze_molslab.TARGETS},
+    **{variant: 24 for variant in MOLSLAB_VARIANTS},
 }
 TERMINAL_PAYLOAD = b"sealed JCC production evidence\n"
 
@@ -88,7 +94,9 @@ def _verify_archive_checksum(archive: Path, checksum: Path) -> None:
         raise ProductionSealError(f"archive checksum does not match {archive}")
 
 
-def _extract_validated_archive(archive: Path, destination: Path, system: str) -> None:
+def _extract_validated_archive(
+    archive: Path, destination: Path, archive_root: str
+) -> None:
     seen: set[PurePosixPath] = set()
     try:
         bundle = tarfile.open(archive, mode="r:xz")
@@ -101,7 +109,7 @@ def _extract_validated_archive(archive: Path, destination: Path, system: str) ->
                 relative.is_absolute()
                 or ".." in relative.parts
                 or not relative.parts
-                or relative.parts[0] != system
+                or relative.parts[0] != archive_root
                 or relative in seen
             ):
                 raise ProductionSealError(
@@ -132,17 +140,29 @@ def _extract_validated_archive(archive: Path, destination: Path, system: str) ->
                 )
             with source, target.open("wb") as stream:
                 shutil.copyfileobj(source, stream, length=1024 * 1024)
-    if PurePosixPath(system) not in seen:
-        raise ProductionSealError(f"archive {archive} has no {system} root")
+    if PurePosixPath(archive_root) not in seen:
+        raise ProductionSealError(f"archive {archive} has no {archive_root} root")
 
 
-def _reanalyze(archive: Path, summary_path: Path, system: str) -> None:
+def _reanalyze(archive: Path, summary_path: Path, variant: str) -> None:
+    if variant in analyze_hard_lj.REFERENCES:
+        system = variant
+        soap_mode = None
+    else:
+        try:
+            system, soap_mode = MOLSLAB_VARIANTS[variant]
+        except KeyError as error:
+            raise ProductionSealError(
+                f"unknown production system {variant}"
+            ) from error
     summary = _load_summary(summary_path)
     if summary.get("system") != system:
         raise ProductionSealError(f"summary {summary_path} has the wrong system")
+    if soap_mode is not None and summary.get("soap_mode") != soap_mode:
+        raise ProductionSealError(f"summary {summary_path} has the wrong SOAP mode")
     draws = _positive_integer(summary, "posterior_draws", summary_path)
     seed = _nonnegative_integer(summary, "posterior_seed", summary_path)
-    with tempfile.TemporaryDirectory(prefix=f"anneal-{system}-verify-") as temporary:
+    with tempfile.TemporaryDirectory(prefix=f"anneal-{variant}-verify-") as temporary:
         root = Path(temporary)
         _extract_validated_archive(archive, root, system)
         try:
@@ -163,6 +183,7 @@ def _reanalyze(archive: Path, summary_path: Path, system: str) -> None:
                 regenerated = analyze_molslab.analyze_campaign(
                     root,
                     system,
+                    soap_mode=soap_mode,
                     draws=draws,
                     seed=seed,
                 )
@@ -337,8 +358,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     counts = {
         **{system: arguments.hard_ensembles for system in analyze_hard_lj.REFERENCES},
         **{
-            system: arguments.molslab_ensembles
-            for system in analyze_molslab.TARGETS
+            variant: arguments.molslab_ensembles
+            for variant in MOLSLAB_VARIANTS
         },
     }
     try:
