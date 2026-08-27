@@ -66,6 +66,7 @@ def _write_ensemble(
                 f"aggregate_budget={aggregate_budget}",
                 "seed_base=0",
                 f"target_energy={target}",
+                "target_tolerance=0.001",
                 "bank_capacity=30",
                 f"bank_slice={bank_slice}",
                 f"bank_topology={topology}",
@@ -129,6 +130,7 @@ def test_molecular_campaign_maps_local_hits_to_common_slice_boundaries(
         "bank_sync_interval": 1,
         "seed_base": 0,
         "bank_capacity": 30,
+        "target_tolerance": 0.001,
         "source_commit": "171ca62f14387fb67a6a9358d603beca46ee5f85",
         "resolved_config_sha256": RESOLVED_CONFIG_SHA256,
         "binary_sha256": "b" * 64,
@@ -179,6 +181,29 @@ def test_molecular_campaign_requires_equal_paired_clocks(tmp_path: Path) -> None
     )
 
     with pytest.raises(ValueError, match="equal budgets and bank slices"):
+        analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)
+
+
+def test_molecular_campaign_requires_declared_target_tolerance(tmp_path: Path) -> None:
+    shared = _write_ensemble(
+        tmp_path,
+        "shared",
+        [("censored", 2500)] * 4,
+    )
+    _write_ensemble(
+        tmp_path,
+        "control",
+        [("censored", 2500)] * 4,
+    )
+    manifest = shared / "run.manifest"
+    manifest.write_text(
+        manifest.read_text().replace(
+            "target_tolerance=0.001", "target_tolerance=0.01"
+        )
+    )
+    _seal(shared)
+
+    with pytest.raises(ValueError, match="target_tolerance"):
         analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)
 
 
