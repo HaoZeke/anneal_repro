@@ -176,11 +176,14 @@ Analyze a completed system with:
 
 #+begin_src bash
 python -m workflow.jcc.analyze_molslab \
-  /path/to/jcc-campaign h2o4 \
-  --output results_jcc/h2o4-paired.json
+  /path/to/jcc-campaign h2o4 flexible \
+  --output results_jcc/h2o4-flexible-paired.json
 #+end_src
 
-The analyzer requires matching source commits, seed blocks, budgets, bank
+The SOAP mode is part of the ensemble identity. Analyze =flexible= and =off=
+as separate shared/control pairs; their archives and summaries use names such
+as =h2o4-flexible-campaign.tar.xz= and =h2o4-flexible-paired.json=. The
+analyzer requires matching source commits, seed blocks, budgets, bank
 capacities, synchronization intervals, and charged slice widths. A local hit
 at charge (c) enters the ensemble clock at the common boundary
 (4\min(\lceil c/S\rceil S,B)), where (S) is the slice width and (B) is
@@ -193,6 +196,15 @@ control ensembles are sealed:
 #+begin_src bash
 python -m workflow.jcc.package_campaign \
   /path/to/jcc-campaign lj75 \
+  --output-dir dist/jcc-production
+#+end_src
+
+For a molecular or slab capsule, name the SOAP mode explicitly:
+
+#+begin_src bash
+python -m workflow.jcc.package_campaign \
+  /path/to/jcc-campaign h2o4 \
+  --soap-mode flexible \
   --output-dir dist/jcc-production
 #+end_src
 
