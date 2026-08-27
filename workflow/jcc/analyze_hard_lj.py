@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from workflow.jcc.artifact_integrity import verify_sha256s
+from workflow.jcc.artifact_integrity import verify_declared_sha256, verify_sha256s
 
 
 REFERENCES = {
@@ -351,6 +351,12 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
         if manifest.get("max_hops") == "none"
         else positive_integer("max_hops")
     )
+    resolved_config_sha256 = sha256("resolved_config_sha256")
+    verify_declared_sha256(
+        ensemble / "resolved-config.json",
+        resolved_config_sha256,
+        "resolved_config_sha256",
+    )
     return CampaignEnsemble(
         traces,
         aggregate_budget,
@@ -367,7 +373,7 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
             wave=positive_integer("wave"),
             max_hops=max_hops,
             source_commit=source_commit,
-            resolved_config_sha256=sha256("resolved_config_sha256"),
+            resolved_config_sha256=resolved_config_sha256,
             binary_sha256=sha256("binary_sha256"),
             server_sha256=sha256("server_sha256"),
             runner_sha256=sha256("runner_sha256"),

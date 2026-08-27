@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Iterable
 
 from workflow.jcc.analyze_hard_lj import EnsembleOutcome, paired_posterior
-from workflow.jcc.artifact_integrity import verify_sha256s
+from workflow.jcc.artifact_integrity import verify_declared_sha256, verify_sha256s
 
 
 TARGETS = {
@@ -200,6 +200,14 @@ def _completed_ensemble(
     source_commit = manifest.get("source_commit", "")
     if re.fullmatch(r"[0-9a-f]{40}", source_commit) is None:
         raise ValueError(f"manifest {manifest_path} has no full source_commit")
+    resolved_config_sha256 = _sha256(
+        manifest, "resolved_config_sha256", manifest_path
+    )
+    verify_declared_sha256(
+        ensemble / "resolved-config.json",
+        resolved_config_sha256,
+        "resolved_config_sha256",
+    )
 
     workers = sorted((ensemble / "workers").glob("replica-*"))
     if [worker.name for worker in workers] != [
@@ -235,9 +243,7 @@ def _completed_ensemble(
             seed_base=seed_base,
             bank_capacity=bank_capacity,
             source_commit=source_commit,
-            resolved_config_sha256=_sha256(
-                manifest, "resolved_config_sha256", manifest_path
-            ),
+            resolved_config_sha256=resolved_config_sha256,
             binary_sha256=_sha256(manifest, "binary_sha256", manifest_path),
             engine_sha256=_sha256(manifest, "engine_sha256", manifest_path),
             runner_sha256=_sha256(manifest, "runner_sha256", manifest_path),

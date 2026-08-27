@@ -25,6 +25,22 @@ def _digest(path: Path) -> str:
     return sha256.hexdigest()
 
 
+def verify_declared_sha256(path: Path, expected: str, field: str) -> None:
+    """Require one artifact to match a separately declared SHA-256 digest."""
+    if re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+        raise ArtifactIntegrityError(f"{field} is not a valid SHA-256 digest")
+    try:
+        observed = _digest(Path(path))
+    except ArtifactIntegrityError as error:
+        raise ArtifactIntegrityError(
+            f"cannot verify {field} artifact {path}: {error}"
+        ) from error
+    if observed != expected:
+        raise ArtifactIntegrityError(
+            f"{field} mismatch for {path}: expected {expected}, got {observed}"
+        )
+
+
 def _safe_relative(raw: str, manifest: Path, manifest_name: str) -> PurePosixPath:
     if raw.startswith("./"):
         raw = raw[2:]
