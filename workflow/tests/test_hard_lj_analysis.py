@@ -337,6 +337,24 @@ def test_campaign_rejects_trace_from_the_wrong_arm(tmp_path: Path) -> None:
         analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
 
 
+def test_campaign_rejects_rpc_fallback_trace(tmp_path: Path) -> None:
+    _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
+    _write_completed_ensemble(tmp_path, "control", terminal_budget=44)
+    shared = tmp_path / "lj75/shared/lj75-shared-0000"
+    trace = shared / "traces/replica-0.jsonl"
+    fallback = {
+        "kind": "rpc_fallback",
+        "replica": 0,
+        "sequence": 3,
+        "aggregate_charged": 10,
+    }
+    trace.write_text(trace.read_text() + json.dumps(fallback) + "\n")
+    _seal(shared)
+
+    with pytest.raises(ValueError, match="rpc_fallback"):
+        analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
+
+
 def test_campaign_rejects_postseal_trace_mutation(tmp_path: Path) -> None:
     _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
     _write_completed_ensemble(tmp_path, "control", terminal_budget=44)

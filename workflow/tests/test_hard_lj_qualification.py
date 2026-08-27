@@ -148,6 +148,29 @@ def test_all_leave_ensemble_is_rejected(tmp_path: Path) -> None:
         validate_ensemble_traces(traces)
 
 
+def test_rpc_fallback_evidence_is_rejected(tmp_path: Path) -> None:
+    traces = []
+    for replica in range(4):
+        trace = tmp_path / f"replica-{replica}.jsonl"
+        write_trace(trace, replica, [slice_record(replica, 1)])
+        traces.append(trace)
+    with traces[2].open("a", encoding="utf-8") as stream:
+        stream.write(
+            json.dumps(
+                {
+                    "kind": "rpc_fallback",
+                    "replica": 2,
+                    "sequence": 4,
+                    "aggregate_charged": 7,
+                }
+            )
+            + "\n"
+        )
+
+    with pytest.raises(QualificationError, match="rpc_fallback"):
+        validate_ensemble_traces(traces)
+
+
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [

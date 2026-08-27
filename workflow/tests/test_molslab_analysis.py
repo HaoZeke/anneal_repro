@@ -48,6 +48,7 @@ def _write_ensemble(
             else (f"censored charged={charged}")
         )
         (worker / "stdout.log").write_text(
+            "  capnp bank 127.0.0.1:40701 (informer; walk continues if it drops)\n"
             f"  seed {replica}: best -276.0 eV  hops 7  "
             f"charged {per_replica_budget}  converged 2/3  arm {arm}\n"
             f"    encounter target={target:.8f} {detail}\n"
@@ -291,6 +292,28 @@ def test_molecular_campaign_rejects_bad_worker_accounting(tmp_path: Path) -> Non
     _seal(shared)
 
     with pytest.raises(ValueError, match="terminal charge 2500"):
+        analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)
+
+
+def test_molecular_campaign_rejects_transport_fallback(tmp_path: Path) -> None:
+    shared = _write_ensemble(
+        tmp_path,
+        "shared",
+        [("censored", 2500)] * 4,
+    )
+    _write_ensemble(
+        tmp_path,
+        "control",
+        [("censored", 2500)] * 4,
+    )
+    output = shared / "workers/replica-2/stdout.log"
+    output.write_text(
+        output.read_text()
+        + "  bank 127.0.0.1:40701 down (connection refused); own walk\n"
+    )
+    _seal(shared)
+
+    with pytest.raises(ValueError, match="own walk"):
         analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)
 
 
