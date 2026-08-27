@@ -47,6 +47,7 @@ class CausalClock:
     runner_sha256: str
     server_sha256: str
     peek_sha256: str
+    input_sha256: str | None
 
 
 @dataclass(frozen=True)
@@ -242,6 +243,11 @@ def _completed_ensemble(
             runner_sha256=_sha256(manifest, "runner_sha256", manifest_path),
             server_sha256=_sha256(manifest, "server_sha256", manifest_path),
             peek_sha256=_sha256(manifest, "peek_sha256", manifest_path),
+            input_sha256=(
+                _sha256(manifest, "input_sha256", manifest_path)
+                if system == "cuh2"
+                else None
+            ),
         ),
     )
 

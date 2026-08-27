@@ -57,8 +57,10 @@ class HardLJClock:
     transport_noise: float
     transport_radius: float
     population_interval: int
+    wave: int
     max_hops: int | None
     source_commit: str
+    resolved_config_sha256: str
     binary_sha256: str
     server_sha256: str
     runner_sha256: str
@@ -272,6 +274,10 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
         "system": system,
         "arm": arm,
         "ensemble": ensemble.name,
+        "catalog_topology": (
+            "shared" if arm == "shared" else "private_per_replica"
+        ),
+        "brain_topology": "wave_peers" if arm == "shared" else "singleton",
         "replicas": "4",
     }
     for key, value in expected.items():
@@ -358,8 +364,10 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
             transport_noise=positive_float("transport_noise"),
             transport_radius=positive_float("transport_radius"),
             population_interval=positive_integer("population_interval"),
+            wave=positive_integer("wave"),
             max_hops=max_hops,
             source_commit=source_commit,
+            resolved_config_sha256=sha256("resolved_config_sha256"),
             binary_sha256=sha256("binary_sha256"),
             server_sha256=sha256("server_sha256"),
             runner_sha256=sha256("runner_sha256"),
