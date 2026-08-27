@@ -183,9 +183,11 @@ python -m workflow.jcc.analyze_molslab \
 The SOAP mode is part of the ensemble identity. Analyze =flexible= and =off=
 as separate shared/control pairs; their archives and summaries use names such
 as =h2o4-flexible-campaign.tar.xz= and =h2o4-flexible-paired.json=. The
-analyzer requires matching source commits, seed blocks, budgets, bank
-capacities, synchronization intervals, and charged slice widths. A local hit
-at charge (c) enters the ensemble clock at the common boundary
+analyzer requires matching anneal and rgpot source commits, the rgpot Pixi-lock
+digest, the loaded engine digest, the resolved scientific configuration, seed
+blocks, budgets, bank capacities, synchronization intervals, and charged slice
+widths. The slab comparison also requires the same CuH2 input digest. A local
+hit at charge (c) enters the ensemble clock at the common boundary
 (4\min(\lceil c/S\rceil S,B)), where (S) is the slice width and (B) is
 the per-replica budget. It applies the same paired four-cell posterior to the
 terminal outcomes.
