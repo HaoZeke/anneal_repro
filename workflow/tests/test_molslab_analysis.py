@@ -25,9 +25,10 @@ def _write_ensemble(
     *,
     aggregate_budget: int = 10_000,
     bank_slice: int = 500,
+    soap_mode: str = "flexible",
     terminal_ok: bool = True,
 ) -> Path:
-    ensemble = root / "h2o2" / arm / f"h2o2-{arm}-0000"
+    ensemble = root / "h2o2" / arm / f"h2o2-{soap_mode}-{arm}-0000"
     workers = ensemble / "workers"
     workers.mkdir(parents=True)
     per_replica_budget = aggregate_budget // 4
@@ -52,7 +53,9 @@ def _write_ensemble(
                 "campaign=jcc-test",
                 "system=h2o2",
                 f"arm={arm}",
-                f"ensemble=h2o2-{arm}-0000",
+                f"soap_mode={soap_mode}",
+                f"requested_options=soap_mode={soap_mode},sharing={arm}",
+                f"ensemble=h2o2-{soap_mode}-{arm}-0000",
                 "replicas=4",
                 f"per_replica_budget={per_replica_budget}",
                 f"aggregate_budget={aggregate_budget}",
@@ -88,8 +91,11 @@ def test_molecular_campaign_maps_local_hits_to_common_slice_boundaries(
         [("censored", 2500)] * 4,
     )
 
-    summary = analyze_campaign(tmp_path, "h2o2", draws=200, seed=11)
+    summary = analyze_campaign(
+        tmp_path, "h2o2", soap_mode="flexible", draws=200, seed=11
+    )
 
+    assert summary["soap_mode"] == "flexible"
     assert summary["shared"] == [
         {"hit": True, "first_encounter_charged": 2000, "terminal_charged": 10_000}
     ]
@@ -137,7 +143,7 @@ def test_molecular_campaign_requires_completed_causal_topologies(
     _seal(shared)
 
     with pytest.raises(ValueError, match="bank_topology=shared"):
-        analyze_campaign(tmp_path, "h2o2", draws=100)
+        analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)
 
 
 def test_molecular_campaign_requires_equal_paired_clocks(tmp_path: Path) -> None:
@@ -154,7 +160,7 @@ def test_molecular_campaign_requires_equal_paired_clocks(tmp_path: Path) -> None
     )
 
     with pytest.raises(ValueError, match="equal budgets and bank slices"):
-        analyze_campaign(tmp_path, "h2o2", draws=100)
+        analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)
 
 
 def test_molecular_campaign_rejects_bad_worker_accounting(tmp_path: Path) -> None:
@@ -173,7 +179,7 @@ def test_molecular_campaign_rejects_bad_worker_accounting(tmp_path: Path) -> Non
     _seal(shared)
 
     with pytest.raises(ValueError, match="terminal charge 2500"):
-        analyze_campaign(tmp_path, "h2o2", draws=100)
+        analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)
 
 
 def test_molecular_campaign_rejects_postseal_worker_mutation(tmp_path: Path) -> None:
@@ -191,4 +197,4 @@ def test_molecular_campaign_rejects_postseal_worker_mutation(tmp_path: Path) -> 
     output.write_text(output.read_text() + "\n")
 
     with pytest.raises(ValueError, match="digest mismatch"):
-        analyze_campaign(tmp_path, "h2o2", draws=100)
+        analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)

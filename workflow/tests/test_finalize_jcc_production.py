@@ -19,8 +19,8 @@ from workflow.tests.test_hard_lj_analysis import _write_completed_ensemble
 from workflow.tests.test_molslab_analysis import _write_ensemble
 
 
-SYSTEMS = ("lj75", "h2o2")
-COUNTS = {"lj75": 1, "h2o2": 1}
+SYSTEMS = ("lj75", "h2o2-flexible")
+COUNTS = {"lj75": 1, "h2o2-flexible": 1}
 
 
 def _capsules(tmp_path: Path) -> Path:
@@ -31,7 +31,14 @@ def _capsules(tmp_path: Path) -> Path:
     _write_ensemble(campaign, "shared", [("censored", 2500)] * 4)
     _write_ensemble(campaign, "control", [("censored", 2500)] * 4)
     package_campaign(campaign, "lj75", production, draws=20, seed=3)
-    package_campaign(campaign, "h2o2", production, draws=20, seed=3)
+    package_campaign(
+        campaign,
+        "h2o2",
+        production,
+        soap_mode="flexible",
+        draws=20,
+        seed=3,
+    )
     return production
 
 
@@ -92,7 +99,7 @@ def test_rejects_a_summary_that_does_not_match_raw_evidence(tmp_path: Path) -> N
 
 def test_rejects_an_incomplete_production_set(tmp_path: Path) -> None:
     production = _capsules(tmp_path)
-    (production / "h2o2-campaign.tar.xz.sha256").unlink()
+    (production / "h2o2-flexible-campaign.tar.xz.sha256").unlink()
 
     with pytest.raises(ProductionSealError, match="file set"):
         seal_production(

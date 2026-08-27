@@ -56,13 +56,23 @@ def test_packages_validated_molecular_evidence(tmp_path: Path) -> None:
     _write_ensemble(campaign, "control", [("censored", 2500)] * 4)
 
     archive, summary_path, _checksum = package_campaign(
-        campaign, "h2o2", tmp_path / "output", draws=100, seed=11
+        campaign,
+        "h2o2",
+        tmp_path / "output",
+        soap_mode="flexible",
+        draws=100,
+        seed=11,
     )
 
     assert archive.is_file()
+    assert archive.name == "h2o2-flexible-campaign.tar.xz"
+    assert summary_path.name == "h2o2-flexible-paired.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert summary["system"] == "h2o2"
+    assert summary["soap_mode"] == "flexible"
     assert summary["paired_posterior"]["counts"]["neither"] == 1
+    with tarfile.open(archive, mode="r:xz") as bundle:
+        assert "h2o2/shared/h2o2-flexible-shared-0000/TERMINAL_OK" in bundle.getnames()
 
 
 def test_refuses_to_overwrite_a_campaign_package(tmp_path: Path) -> None:
