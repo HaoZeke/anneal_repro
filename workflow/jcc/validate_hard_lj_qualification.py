@@ -417,6 +417,8 @@ def validate_ensemble_traces(
         expected_slice = 1
         for line_number, record in enumerate(records[1:], 2):
             context = f"{path}:{line_number}"
+            if record.get("kind") == "rpc_fallback":
+                raise QualificationError(f"{context} contains rpc_fallback evidence")
             replica = _nonnegative_integer(record.get("replica"), f"{context} replica")
             if trace_replica is None:
                 trace_replica = replica

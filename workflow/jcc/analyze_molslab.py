@@ -122,6 +122,10 @@ def _worker_encounter(
         ) from error
     if errors:
         raise ValueError(f"worker {path.parent} has nonempty stderr")
+    if " own walk" in output:
+        raise ValueError(f"worker {path.parent} reports an own walk transport fallback")
+    if output.count("capnp bank ") != 1:
+        raise ValueError(f"worker {path.parent} must report exactly one bank connection")
     statuses = STATUS.findall(output)
     if statuses != [(str(per_replica_budget), arm)]:
         raise ValueError(

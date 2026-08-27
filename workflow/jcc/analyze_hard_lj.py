@@ -95,6 +95,8 @@ def _trace_slices(path: Path) -> tuple[str, bool, int, list[tuple[int, float | N
     slices: list[tuple[int, float | None]] = []
     expected = 1
     for record in records[1:]:
+        if record.get("kind") == "rpc_fallback":
+            raise ValueError(f"trace {path} contains rpc_fallback evidence")
         if record.get("kind") != "slice":
             continue
         record_replica = record.get("replica")
