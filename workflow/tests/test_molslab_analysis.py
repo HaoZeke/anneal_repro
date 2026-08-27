@@ -12,6 +12,8 @@ TARGETS = {
 }
 RESOLVED_CONFIG = b'{"population":10}\n'
 RESOLVED_CONFIG_SHA256 = hashlib.sha256(RESOLVED_CONFIG).hexdigest()
+RGPOT_SOURCE_COMMIT = "e823d04e94439b1b99bf678b65a5a2d589c9f048"
+RGPOT_PIXI_LOCK_SHA256 = "a" * 64
 
 
 def _seal(root: Path) -> None:
@@ -74,6 +76,8 @@ def _write_ensemble(
                 "bank_sync=charged_slices",
                 "bank_sync_interval=1",
                 "source_commit=171ca62f14387fb67a6a9358d603beca46ee5f85",
+                f"rgpot_source_commit={RGPOT_SOURCE_COMMIT}",
+                f"rgpot_pixi_lock_sha256={RGPOT_PIXI_LOCK_SHA256}",
                 f"resolved_config_sha256={RESOLVED_CONFIG_SHA256}",
                 f"binary_sha256={'b' * 64}",
                 f"engine_sha256={'c' * 64}",
@@ -133,6 +137,8 @@ def test_molecular_campaign_maps_local_hits_to_common_slice_boundaries(
         "bank_capacity": 30,
         "target_tolerance": 0.001,
         "source_commit": "171ca62f14387fb67a6a9358d603beca46ee5f85",
+        "rgpot_source_commit": RGPOT_SOURCE_COMMIT,
+        "rgpot_pixi_lock_sha256": RGPOT_PIXI_LOCK_SHA256,
         "resolved_config_sha256": RESOLVED_CONFIG_SHA256,
         "binary_sha256": "b" * 64,
         "engine_sha256": "c" * 64,
@@ -223,6 +229,56 @@ def test_molecular_campaign_requires_equal_engine_artifacts(tmp_path: Path) -> N
     manifest.write_text(
         manifest.read_text().replace(
             f"engine_sha256={'c' * 64}", f"engine_sha256={'0' * 64}"
+        )
+    )
+    _seal(control)
+
+    with pytest.raises(ValueError, match="equal budgets and bank slices"):
+        analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)
+
+
+def test_molecular_campaign_requires_valid_rgpot_source_provenance(
+    tmp_path: Path,
+) -> None:
+    shared = _write_ensemble(
+        tmp_path,
+        "shared",
+        [("censored", 2500)] * 4,
+    )
+    _write_ensemble(
+        tmp_path,
+        "control",
+        [("censored", 2500)] * 4,
+    )
+    manifest = shared / "run.manifest"
+    manifest.write_text(
+        manifest.read_text().replace(
+            f"rgpot_source_commit={RGPOT_SOURCE_COMMIT}",
+            "rgpot_source_commit=invalid",
+        )
+    )
+    _seal(shared)
+
+    with pytest.raises(ValueError, match="rgpot_source_commit"):
+        analyze_campaign(tmp_path, "h2o2", soap_mode="flexible", draws=100)
+
+
+def test_molecular_campaign_requires_equal_rgpot_lockfiles(tmp_path: Path) -> None:
+    _write_ensemble(
+        tmp_path,
+        "shared",
+        [("censored", 2500)] * 4,
+    )
+    control = _write_ensemble(
+        tmp_path,
+        "control",
+        [("censored", 2500)] * 4,
+    )
+    manifest = control / "run.manifest"
+    manifest.write_text(
+        manifest.read_text().replace(
+            f"rgpot_pixi_lock_sha256={RGPOT_PIXI_LOCK_SHA256}",
+            f"rgpot_pixi_lock_sha256={'0' * 64}",
         )
     )
     _seal(control)
