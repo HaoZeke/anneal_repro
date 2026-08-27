@@ -167,12 +167,24 @@ def _write_completed_ensemble(
                 f"binary_sha256={'a' * 64}",
                 f"server_sha256={'b' * 64}",
                 f"runner_sha256={'c' * 64}",
+                f"qualifier_sha256={'f' * 64}",
                 f"calibration_sha256={'d' * 64}",
             ]
         )
         + "\n"
     )
     (ensemble / "resolved-config.json").write_bytes(RESOLVED_CONFIG)
+    (ensemble / "qualification.json").write_text(
+        json.dumps(
+            {
+                "campaign": "jcc-test",
+                "ensemble": f"lj75-{arm}-0000",
+                "sharing": arm == "shared",
+                "replicas": [0, 1, 2, 3],
+            }
+        )
+        + "\n"
+    )
     if terminal_ok:
         (ensemble / "TERMINAL_OK").touch()
     _seal(ensemble)
@@ -207,6 +219,7 @@ def test_campaign_uses_completed_manifest_budgets_and_requires_equal_pair(
         "binary_sha256": "a" * 64,
         "server_sha256": "b" * 64,
         "runner_sha256": "c" * 64,
+        "qualifier_sha256": "f" * 64,
         "calibration_sha256": "d" * 64,
     }
 
@@ -256,6 +269,33 @@ def test_campaign_requires_equal_executable_artifacts(tmp_path: Path) -> None:
     _seal(control_manifest.parent)
 
     with pytest.raises(ValueError, match="equal causal settings"):
+        analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
+
+
+def test_campaign_requires_equal_qualifier_artifacts(tmp_path: Path) -> None:
+    _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
+    _write_completed_ensemble(tmp_path, "control", terminal_budget=44)
+    control = tmp_path / "lj75/control/lj75-control-0000"
+    manifest = control / "run.manifest"
+    manifest.write_text(
+        manifest.read_text().replace(
+            f"qualifier_sha256={'f' * 64}", f"qualifier_sha256={'0' * 64}"
+        )
+    )
+    _seal(control)
+
+    with pytest.raises(ValueError, match="equal causal settings"):
+        analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
+
+
+def test_campaign_requires_sealed_qualification_artifact(tmp_path: Path) -> None:
+    _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
+    _write_completed_ensemble(tmp_path, "control", terminal_budget=44)
+    shared = tmp_path / "lj75/shared/lj75-shared-0000"
+    (shared / "qualification.json").unlink()
+    _seal(shared)
+
+    with pytest.raises(ValueError, match="qualification.json"):
         analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
 
 
