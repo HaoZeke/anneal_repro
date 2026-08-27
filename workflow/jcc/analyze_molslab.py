@@ -42,6 +42,8 @@ class CausalClock:
     bank_capacity: int
     target_tolerance: float
     source_commit: str
+    rgpot_source_commit: str
+    rgpot_pixi_lock_sha256: str
     resolved_config_sha256: str
     binary_sha256: str
     engine_sha256: str
@@ -213,6 +215,12 @@ def _completed_ensemble(
     source_commit = manifest.get("source_commit", "")
     if re.fullmatch(r"[0-9a-f]{40}", source_commit) is None:
         raise ValueError(f"manifest {manifest_path} has no full source_commit")
+    rgpot_source_commit = manifest.get("rgpot_source_commit", "")
+    if re.fullmatch(r"[0-9a-f]{40}", rgpot_source_commit) is None:
+        raise ValueError(f"manifest {manifest_path} has no full rgpot_source_commit")
+    rgpot_pixi_lock_sha256 = _sha256(
+        manifest, "rgpot_pixi_lock_sha256", manifest_path
+    )
     resolved_config_sha256 = _sha256(
         manifest, "resolved_config_sha256", manifest_path
     )
@@ -257,6 +265,8 @@ def _completed_ensemble(
             bank_capacity=bank_capacity,
             target_tolerance=target_tolerance,
             source_commit=source_commit,
+            rgpot_source_commit=rgpot_source_commit,
+            rgpot_pixi_lock_sha256=rgpot_pixi_lock_sha256,
             resolved_config_sha256=resolved_config_sha256,
             binary_sha256=_sha256(manifest, "binary_sha256", manifest_path),
             engine_sha256=_sha256(manifest, "engine_sha256", manifest_path),
