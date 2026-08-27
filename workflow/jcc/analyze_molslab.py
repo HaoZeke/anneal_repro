@@ -40,6 +40,7 @@ class CausalClock:
     bank_sync_interval: int
     seed_base: int
     bank_capacity: int
+    target_tolerance: float
     source_commit: str
     resolved_config_sha256: str
     binary_sha256: str
@@ -197,6 +198,14 @@ def _completed_ensemble(
         ) from error
     if not math.isclose(target, TARGETS[system], rel_tol=0.0, abs_tol=5e-9):
         raise ValueError(f"manifest {manifest_path} has the wrong target_energy")
+    try:
+        target_tolerance = float(manifest["target_tolerance"])
+    except (KeyError, ValueError) as error:
+        raise ValueError(
+            f"manifest {manifest_path} has no valid target_tolerance"
+        ) from error
+    if not math.isclose(target_tolerance, 1e-3, rel_tol=0.0, abs_tol=1e-15):
+        raise ValueError(f"manifest {manifest_path} has the wrong target_tolerance")
     source_commit = manifest.get("source_commit", "")
     if re.fullmatch(r"[0-9a-f]{40}", source_commit) is None:
         raise ValueError(f"manifest {manifest_path} has no full source_commit")
@@ -242,6 +251,7 @@ def _completed_ensemble(
             bank_sync_interval=bank_sync_interval,
             seed_base=seed_base,
             bank_capacity=bank_capacity,
+            target_tolerance=target_tolerance,
             source_commit=source_commit,
             resolved_config_sha256=resolved_config_sha256,
             binary_sha256=_sha256(manifest, "binary_sha256", manifest_path),
