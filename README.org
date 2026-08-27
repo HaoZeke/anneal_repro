@@ -14,7 +14,8 @@ needs a system installation of anneal or CUTEst.
 * What this reproduces
 - *Cooperative atomic-cluster search*: four independently charged replicas,
   synchronous population exchange, SOAP-basin census calibration, and paired
-  shared/control analysis for the hard LJ75, LJ98, LJ102, and LJ104 systems.
+  shared/control analysis for the hard LJ38, LJ55, LJ75, LJ98, LJ102, and
+  LJ104 systems.
 - *Molecular and surface search*: one shared sample bank against four private
   banks at matched aggregate energy--force ledgers, with charged receiver-side
   validation and paired first-encounter inference.
@@ -203,7 +204,7 @@ timestamps, so identical sealed inputs produce identical package bytes. The
 command refuses to overwrite an existing package; replacing campaign evidence
 therefore requires an explicit, reviewable removal of the old output.
 
-After all eight systems are packaged, close the production evidence set with:
+After all ten systems are packaged, close the production evidence set with:
 
 #+begin_src bash
 python -m workflow.jcc.finalize_production dist/jcc-production
