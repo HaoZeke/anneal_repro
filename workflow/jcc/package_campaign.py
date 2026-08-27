@@ -34,12 +34,17 @@ def _analyze(
     campaign_root: Path,
     system: str,
     *,
+    soap_mode: str | None,
     draws: int,
     seed: int,
     tolerance: float,
 ) -> dict[str, object]:
     try:
         if system in analyze_hard_lj.REFERENCES:
+            if soap_mode is not None:
+                raise CampaignPackageError(
+                    "SOAP mode applies only to molecular/slab campaigns"
+                )
             return analyze_hard_lj.analyze_campaign(
                 campaign_root,
                 system,
@@ -48,9 +53,14 @@ def _analyze(
                 seed=seed,
             )
         if system in analyze_molslab.TARGETS:
+            if soap_mode is None:
+                raise CampaignPackageError(
+                    "molecular/slab campaigns require a SOAP mode"
+                )
             return analyze_molslab.analyze_campaign(
                 campaign_root,
                 system,
+                soap_mode=soap_mode,
                 draws=draws,
                 seed=seed,
             )
@@ -60,7 +70,11 @@ def _analyze(
 
 
 def _validated_entries(
-    campaign_root: Path, system: str, indices: list[str]
+    campaign_root: Path,
+    system: str,
+    indices: list[str],
+    *,
+    soap_mode: str | None,
 ) -> list[tuple[Path, str]]:
     entries: dict[str, Path] = {}
 
@@ -81,7 +95,11 @@ def _validated_entries(
         arm_root = system_root / arm
         add(arm_root, f"{system}/{arm}")
         for index in indices:
-            ensemble = arm_root / f"{system}-{arm}-{index}"
+            if soap_mode is None:
+                ensemble_name = f"{system}-{arm}-{index}"
+            else:
+                ensemble_name = f"{system}-{soap_mode}-{arm}-{index}"
+            ensemble = arm_root / ensemble_name
             if not ensemble.is_dir():
                 raise CampaignPackageError(f"validated ensemble disappeared: {ensemble}")
             add(ensemble, f"{system}/{arm}/{ensemble.name}")
@@ -120,6 +138,7 @@ def package_campaign(
     system: str,
     output_dir: Path,
     *,
+    soap_mode: str | None = None,
     tolerance: float = 1e-4,
     draws: int = 100_000,
     seed: int = 0,
@@ -127,8 +146,9 @@ def package_campaign(
     """Write a deterministic raw-evidence archive, analysis, and checksum."""
     campaign_root = Path(campaign_root)
     output_dir = Path(output_dir)
-    archive = output_dir / f"{system}-campaign.tar.xz"
-    summary_path = output_dir / f"{system}-paired.json"
+    label = f"{system}-{soap_mode}" if soap_mode is not None else system
+    archive = output_dir / f"{label}-campaign.tar.xz"
+    summary_path = output_dir / f"{label}-paired.json"
     checksum = output_dir / f"{archive.name}.sha256"
     occupied = [path for path in (archive, summary_path, checksum) if path.exists()]
     if occupied:
@@ -138,6 +158,7 @@ def package_campaign(
     summary = _analyze(
         campaign_root,
         system,
+        soap_mode=soap_mode,
         draws=draws,
         seed=seed,
         tolerance=tolerance,
@@ -145,7 +166,9 @@ def package_campaign(
     indices = summary.get("ensemble_indices")
     if not isinstance(indices, list) or not all(isinstance(item, str) for item in indices):
         raise CampaignPackageError("campaign analysis has invalid ensemble indices")
-    entries = _validated_entries(campaign_root, system, indices)
+    entries = _validated_entries(
+        campaign_root, system, indices, soap_mode=soap_mode
+    )
     payload = json.dumps(summary, indent=2, sort_keys=True) + "\n"
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -188,6 +211,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("campaign_root", type=Path)
     parser.add_argument("system")
+    parser.add_argument("--soap-mode", choices=analyze_molslab.SOAP_MODES)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--tolerance", type=float, default=1e-4)
     parser.add_argument("--draws", type=int, default=100_000)
@@ -198,6 +222,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             arguments.campaign_root,
             arguments.system,
             arguments.output_dir,
+            soap_mode=arguments.soap_mode,
             tolerance=arguments.tolerance,
             draws=arguments.draws,
             seed=arguments.seed,
