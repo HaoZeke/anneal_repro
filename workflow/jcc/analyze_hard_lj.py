@@ -57,7 +57,12 @@ class HardLJClock:
     transport_noise: float
     transport_radius: float
     population_interval: int
+    max_hops: int | None
     source_commit: str
+    binary_sha256: str
+    server_sha256: str
+    runner_sha256: str
+    calibration_sha256: str
 
 
 @dataclass(frozen=True)
@@ -303,6 +308,12 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
             raise ValueError(f"manifest {manifest_path} has a negative {key}")
         return value
 
+    def sha256(key: str) -> str:
+        value = manifest.get(key, "")
+        if re.fullmatch(r"[0-9a-f]{64}", value) is None:
+            raise ValueError(f"manifest {manifest_path} has no valid {key}")
+        return value
+
     per_replica_budget = positive_integer("per_replica_budget")
     try:
         aggregate_budget = int(manifest["aggregate_budget"])
@@ -329,6 +340,11 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
     if re.fullmatch(r"[0-9a-f]{40}", source_commit) is None:
         raise ValueError(f"manifest {manifest_path} has no full source_commit")
     traces = tuple(sorted((ensemble / "traces").glob("replica-*.jsonl")))
+    max_hops = (
+        None
+        if manifest.get("max_hops") == "none"
+        else positive_integer("max_hops")
+    )
     return CampaignEnsemble(
         traces,
         aggregate_budget,
@@ -342,7 +358,12 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
             transport_noise=positive_float("transport_noise"),
             transport_radius=positive_float("transport_radius"),
             population_interval=positive_integer("population_interval"),
+            max_hops=max_hops,
             source_commit=source_commit,
+            binary_sha256=sha256("binary_sha256"),
+            server_sha256=sha256("server_sha256"),
+            runner_sha256=sha256("runner_sha256"),
+            calibration_sha256=sha256("calibration_sha256"),
         ),
     )
 

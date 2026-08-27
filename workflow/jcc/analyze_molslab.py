@@ -41,6 +41,12 @@ class CausalClock:
     seed_base: int
     bank_capacity: int
     source_commit: str
+    resolved_config_sha256: str
+    binary_sha256: str
+    engine_sha256: str
+    runner_sha256: str
+    server_sha256: str
+    peek_sha256: str
 
 
 @dataclass(frozen=True)
@@ -88,6 +94,13 @@ def _nonnegative_integer(manifest: dict[str, str], key: str, path: Path) -> int:
         raise ValueError(f"manifest {path} has no valid {key}") from error
     if value < 0:
         raise ValueError(f"manifest {path} has a negative {key}")
+    return value
+
+
+def _sha256(manifest: dict[str, str], key: str, path: Path) -> str:
+    value = manifest.get(key, "")
+    if re.fullmatch(r"[0-9a-f]{64}", value) is None:
+        raise ValueError(f"manifest {path} has no valid {key}")
     return value
 
 
@@ -221,6 +234,14 @@ def _completed_ensemble(
             seed_base=seed_base,
             bank_capacity=bank_capacity,
             source_commit=source_commit,
+            resolved_config_sha256=_sha256(
+                manifest, "resolved_config_sha256", manifest_path
+            ),
+            binary_sha256=_sha256(manifest, "binary_sha256", manifest_path),
+            engine_sha256=_sha256(manifest, "engine_sha256", manifest_path),
+            runner_sha256=_sha256(manifest, "runner_sha256", manifest_path),
+            server_sha256=_sha256(manifest, "server_sha256", manifest_path),
+            peek_sha256=_sha256(manifest, "peek_sha256", manifest_path),
         ),
     )
 
