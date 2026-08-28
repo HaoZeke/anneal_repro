@@ -16,11 +16,11 @@ def test_vendored_compatibility_contract_is_explicit() -> None:
     assert 'rev = "1bbc5100a4b08270bd77d02cb7b6fbcaf906b94f"' in manifest
     assert 'rev = "65d5488f202e0c7b1b3aeddeb388b3d3ba707fcf"' in manifest
     assert "xtsci-optimize" not in manifest
-    assert "`anneal` | `34fedcf208beed7557655ea2f78c108ef0f88d1f`" in contract
+    assert "`anneal` | `5a70f025a81f9ac0d2cc681cb346ea5822182285`" in contract
     assert "`eindir-core` | `091c6f7d6ea70821c3374152481fb9500e799af2`" in contract
     assert "`rgmin` | `1bbc5100a4b08270bd77d02cb7b6fbcaf906b94f`" in contract
     assert "`rgpot-core` | `65d5488f202e0c7b1b3aeddeb388b3d3ba707fcf`" in contract
-    assert "commit = 34fedcf208beed7557655ea2f78c108ef0f88d1f" in SUBREPO.read_text()
+    assert "commit = 5a70f025a81f9ac0d2cc681cb346ea5822182285" in SUBREPO.read_text()
 
     lockfile = LOCKFILE.read_text()
     assert (
