@@ -24,6 +24,29 @@ REFERENCES = {
     "lj104": -582.086642,
 }
 
+JCC_LJ_PROTOCOL = {
+    "coordination_protocol": "jcc-lj-causal-v1",
+    "shared_screen": "1",
+    "shared_bias": "0",
+    "entropic_bias": "0",
+    "histo_screen": "0",
+    "seam_ladder": "1",
+    "frontier_exchange": "1",
+    "coop_wells": "1",
+    "bridge": "0",
+    "difficulty": "0",
+    "packing_pave": "0",
+    "seam_patience": "800",
+    "seam_trace": "0",
+    "histo_radius": "1.4",
+    "probe_interval": "8",
+    "probe_scale": "0.2",
+    "bridge_interval": "64",
+    "quench_noise": "0",
+    "temperature_ladder": "none",
+    "md_engine": "none",
+}
+
 
 @dataclass(frozen=True)
 class EnsembleOutcome:
@@ -54,6 +77,26 @@ class HardLJClock:
     catalog_capacity: int
     census_radius: float
     slice: int
+    coordination_protocol: str
+    shared_screen: bool
+    shared_bias: bool
+    entropic_bias: bool
+    histo_screen: bool
+    seam_ladder: bool
+    frontier_exchange: bool
+    coop_wells: bool
+    bridge: bool
+    difficulty: bool
+    packing_pave: bool
+    seam_patience: int
+    seam_trace: bool
+    histo_radius: float
+    probe_interval: int
+    probe_scale: float
+    bridge_interval: int
+    quench_noise: float
+    temperature_ladder: str | None
+    md_engine: str | None
     transport_noise: float
     transport_radius: float
     population_interval: int
@@ -292,6 +335,12 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
                 f"manifest {manifest_path} requires {key}={value}, "
                 f"got {manifest.get(key)!r}"
             )
+    for key, value in JCC_LJ_PROTOCOL.items():
+        if manifest.get(key) != value:
+            raise ValueError(
+                f"manifest {manifest_path} requires {key}={value}, "
+                f"got {manifest.get(key)!r}"
+            )
 
     def positive_integer(key: str) -> int:
         try:
@@ -373,6 +422,26 @@ def _completed_ensemble(ensemble: Path, *, system: str, arm: str) -> CampaignEns
             catalog_capacity=positive_integer("catalog_capacity"),
             census_radius=census_radius,
             slice=positive_integer("slice"),
+            coordination_protocol=manifest["coordination_protocol"],
+            shared_screen=manifest["shared_screen"] == "1",
+            shared_bias=manifest["shared_bias"] == "1",
+            entropic_bias=manifest["entropic_bias"] == "1",
+            histo_screen=manifest["histo_screen"] == "1",
+            seam_ladder=manifest["seam_ladder"] == "1",
+            frontier_exchange=manifest["frontier_exchange"] == "1",
+            coop_wells=manifest["coop_wells"] == "1",
+            bridge=manifest["bridge"] == "1",
+            difficulty=manifest["difficulty"] == "1",
+            packing_pave=manifest["packing_pave"] == "1",
+            seam_patience=int(manifest["seam_patience"]),
+            seam_trace=manifest["seam_trace"] == "1",
+            histo_radius=float(manifest["histo_radius"]),
+            probe_interval=int(manifest["probe_interval"]),
+            probe_scale=float(manifest["probe_scale"]),
+            bridge_interval=int(manifest["bridge_interval"]),
+            quench_noise=float(manifest["quench_noise"]),
+            temperature_ladder=None,
+            md_engine=None,
             transport_noise=positive_float("transport_noise"),
             transport_radius=positive_float("transport_radius"),
             population_interval=positive_integer("population_interval"),
