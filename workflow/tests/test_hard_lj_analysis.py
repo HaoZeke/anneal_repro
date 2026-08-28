@@ -158,6 +158,26 @@ def _write_completed_ensemble(
                 "catalog_capacity=30",
                 "census_radius=0.125",
                 "slice=5",
+                "coordination_protocol=jcc-lj-causal-v1",
+                "shared_screen=1",
+                "shared_bias=0",
+                "entropic_bias=0",
+                "histo_screen=0",
+                "seam_ladder=1",
+                "frontier_exchange=1",
+                "coop_wells=1",
+                "bridge=0",
+                "difficulty=0",
+                "packing_pave=0",
+                "seam_patience=800",
+                "seam_trace=0",
+                "histo_radius=1.4",
+                "probe_interval=8",
+                "probe_scale=0.2",
+                "bridge_interval=64",
+                "quench_noise=0",
+                "temperature_ladder=none",
+                "md_engine=none",
                 "transport_noise=0.05",
                 "transport_radius=8.6602540378443873",
                 "population_interval=10",
@@ -209,6 +229,26 @@ def test_campaign_uses_completed_manifest_budgets_and_requires_equal_pair(
         "catalog_capacity": 30,
         "census_radius": 0.125,
         "slice": 5,
+        "coordination_protocol": "jcc-lj-causal-v1",
+        "shared_screen": True,
+        "shared_bias": False,
+        "entropic_bias": False,
+        "histo_screen": False,
+        "seam_ladder": True,
+        "frontier_exchange": True,
+        "coop_wells": True,
+        "bridge": False,
+        "difficulty": False,
+        "packing_pave": False,
+        "seam_patience": 800,
+        "seam_trace": False,
+        "histo_radius": 1.4,
+        "probe_interval": 8,
+        "probe_scale": 0.2,
+        "bridge_interval": 64,
+        "quench_noise": 0.0,
+        "temperature_ladder": None,
+        "md_engine": None,
         "transport_noise": 0.05,
         "transport_radius": 8.6602540378443873,
         "population_interval": 10,
@@ -254,6 +294,18 @@ def test_campaign_requires_equal_causal_settings(tmp_path: Path) -> None:
     _seal(control_manifest.parent)
 
     with pytest.raises(ValueError, match="equal causal settings"):
+        analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
+
+
+def test_campaign_rejects_a_nonprotocol_coordination_channel(tmp_path: Path) -> None:
+    _write_completed_ensemble(tmp_path, "shared", terminal_budget=44)
+    _write_completed_ensemble(tmp_path, "control", terminal_budget=44)
+    shared = tmp_path / "lj75/shared/lj75-shared-0000"
+    manifest = shared / "run.manifest"
+    manifest.write_text(manifest.read_text().replace("shared_screen=1", "shared_screen=0"))
+    _seal(shared)
+
+    with pytest.raises(ValueError, match="shared_screen=1"):
         analyze_campaign(tmp_path, "lj75", draws=100, seed=9)
 
 
