@@ -9,6 +9,8 @@
 /dist/
 *.tar.xz
 *.tar.xz.sha256
+!campaign_sources/anneal-molslab-4e11d29.tar.xz
+!campaign_sources/anneal-molslab-4e11d29.tar.xz.sha256
 
 # pixi / snakemake / python
 .pixi/

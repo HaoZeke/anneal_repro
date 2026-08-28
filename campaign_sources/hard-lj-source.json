@@ -1,6 +1,8 @@
 {
   "base_commit": "4e11d29b375fb31bbd50f9c396e9e3124e6075b2",
   "base_tree": "80b1a5cda22ac2f3a0108c659da2eae8939caf9c",
+  "base_archive": "anneal-molslab-4e11d29.tar.xz",
+  "base_archive_sha256": "2a7cf98df3df67dce76812db0eac85f33276fe6af6c3d07207844b2cf78a8f9b",
   "target_commit": "6fb8179920b439f28b524c14d1b2606c00b0f934",
   "target_tree": "26c803388cf500b07b5698d4023ed4cabda269e7",
   "base_sha256sums": "anneal-molslab-4e11d29.SHA256SUMS",

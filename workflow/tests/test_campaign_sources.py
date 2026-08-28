@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 
 
 ROOT = Path(__file__).parents[2]
@@ -27,27 +28,41 @@ def _read_manifest(path: Path) -> dict[str, str]:
     }
 
 
-def test_hard_lj_source_is_reconstructible_from_vendored_source(tmp_path: Path) -> None:
+def test_hard_lj_source_is_reconstructible_without_git(tmp_path: Path) -> None:
     metadata = json.loads((SOURCE_DIR / "hard-lj-source.json").read_text())
+    archive = SOURCE_DIR / metadata["base_archive"]
     patch = SOURCE_DIR / metadata["patch"]
     base_manifest = SOURCE_DIR / metadata["base_sha256sums"]
     expected_manifest = SOURCE_DIR / metadata["target_sha256sums"]
 
     assert metadata["base_commit"] == "4e11d29b375fb31bbd50f9c396e9e3124e6075b2"
     assert metadata["target_commit"] == "6fb8179920b439f28b524c14d1b2606c00b0f934"
+    assert _sha256(archive) == metadata["base_archive_sha256"]
     assert _sha256(patch) == metadata["patch_sha256"]
 
-    reconstructed = tmp_path / "anneal-hard-lj"
-    reconstructed.mkdir()
+    with tarfile.open(archive, "r:xz") as source_archive:
+        members = source_archive.getmembers()
+        assert members
+        assert all(member.isfile() or member.isdir() for member in members)
+        assert all(
+            Path(member.name).parts[0] == "anneal-molslab-4e11d29"
+            and not Path(member.name).is_absolute()
+            and ".." not in Path(member.name).parts
+            for member in members
+        )
+        source_archive.extractall(tmp_path, filter="data")
+
+    base_source = tmp_path / "anneal-molslab-4e11d29"
     base = _read_manifest(base_manifest)
-    for name, digest in base.items():
-        relative = Path(name)
-        source = ROOT / "anneal" / relative
-        assert source.is_file()
-        assert _sha256(source) == digest
-        destination = reconstructed / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
+    actual_base = {
+        path.relative_to(base_source).as_posix(): _sha256(path)
+        for path in base_source.rglob("*")
+        if path.is_file()
+    }
+    assert actual_base == base
+
+    reconstructed = tmp_path / "anneal-hard-lj"
+    shutil.copytree(base_source, reconstructed)
 
     subprocess.run(
         ["git", "apply", "--no-index", str(patch)],
