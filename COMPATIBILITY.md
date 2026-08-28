@@ -5,12 +5,14 @@ contract is intentionally independent of the active `anneal` checkout.
 
 | Component | Vendored reproducibility pin |
 | --- | --- |
-| `eindir-core` | `513b8b7fdfaf63cca0b94b2f3316cf2c19a8daaa` |
-| `xtsci-optimize` | `5aeb315af819bce40ec56f9e76b862fab64447fc` |
-| `rgpot-core` | `857aa8e2b71d4365db516e3be9b31bb607b8e9d0` |
+| `anneal` | `34fedcf208beed7557655ea2f78c108ef0f88d1f` |
+| `eindir-core` | `091c6f7d6ea70821c3374152481fb9500e799af2` |
+| `rgmin` | `1bbc5100a4b08270bd77d02cb7b6fbcaf906b94f` |
+| `rgpot-core` | `65d5488f202e0c7b1b3aeddeb388b3d3ba707fcf` |
 
-The vendored package uses the same ABI contract as the active optimizer stack.
-The pin test checks the manifest, lockfile, and this document together.
+These revisions form the descriptor-based engine ABI 1.1 stack with layout
+revision 3. The pin test checks the subrepo record, manifest, lockfile, and this
+document together.
 
-A change to any contract record requires an explicit update to all three
+A change to any contract record requires an explicit update to all four
 records.
