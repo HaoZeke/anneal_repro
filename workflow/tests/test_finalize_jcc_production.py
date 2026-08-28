@@ -9,7 +9,9 @@ import pytest
 
 from workflow.jcc.artifact_integrity import verify_sha256s
 from workflow.jcc.finalize_production import (
+    ENSEMBLE_COUNTS,
     ProductionSealError,
+    main,
     seal_production,
     validate_sealed_production,
 )
@@ -21,6 +23,33 @@ from workflow.tests.test_molslab_analysis import _write_ensemble
 
 SYSTEMS = ("lj75", "h2o2-flexible")
 COUNTS = {"lj75": 1, "h2o2-flexible": 1}
+
+
+def test_default_contract_requires_24_ensembles_for_every_variant() -> None:
+    assert set(ENSEMBLE_COUNTS.values()) == {24}
+
+
+def test_cli_uses_the_24_ensemble_production_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observed: dict[str, int] = {}
+
+    def capture_counts(
+        _root: Path,
+        *,
+        systems: tuple[str, ...],
+        ensemble_counts: dict[str, int],
+    ) -> tuple[Path, Path]:
+        assert systems
+        observed.update(ensemble_counts)
+        return tmp_path / "TERMINAL_OK", tmp_path / "SHA256SUMS"
+
+    monkeypatch.setattr(
+        "workflow.jcc.finalize_production.seal_production", capture_counts
+    )
+
+    assert main([str(tmp_path)]) == 0
+    assert set(observed.values()) == {24}
 
 
 def _capsules(tmp_path: Path) -> Path:
