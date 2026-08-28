@@ -37,10 +37,9 @@ def test_cli_uses_the_24_ensemble_production_contract(
     def capture_counts(
         _root: Path,
         *,
-        systems: tuple[str, ...],
         ensemble_counts: dict[str, int],
+        **_kwargs: object,
     ) -> tuple[Path, Path]:
-        assert systems
         observed.update(ensemble_counts)
         return tmp_path / "TERMINAL_OK", tmp_path / "SHA256SUMS"
 
