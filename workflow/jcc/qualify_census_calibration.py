@@ -29,6 +29,9 @@ def main() -> int:
     signature = root / f"development/jcc/signatures/lj{size}.json"
     output = root / f"results_jcc/calibration/lj{size}.json"
     config = root / f"config/jcc/census_calibration_lj{size}.json"
+    relative_pairs = f"../../development/jcc/census_pairs/lj{size}.jsonl"
+    relative_signature = f"../../development/jcc/signatures/lj{size}.json"
+    relative_output = f"../../results_jcc/calibration/lj{size}.json"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(
         json.dumps(
@@ -40,9 +43,9 @@ def main() -> int:
                 "systems": [
                     {
                         "name": f"lj{size}",
-                        "signature_manifest": str(signature),
-                        "input": str(pairs),
-                        "output": str(output),
+                        "signature_manifest": relative_signature,
+                        "input": relative_pairs,
+                        "output": relative_output,
                     }
                 ],
             },
@@ -53,7 +56,7 @@ def main() -> int:
         encoding="utf-8",
     )
     written = run_config(config)
-    if written != [output]:
+    if [path.resolve() for path in written] != [output]:
         raise SystemExit(f"unexpected calibration outputs: {written}")
     artifact = json.loads(output.read_text(encoding="utf-8"))
     radius = validated_radius(artifact)
