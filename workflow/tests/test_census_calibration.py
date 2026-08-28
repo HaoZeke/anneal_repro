@@ -7,6 +7,7 @@ import yaml
 
 from workflow.jcc.analyze_hard_lj import REFERENCES
 from workflow.jcc.calibrate_census import CalibrationFailure, calibrate_records, run_config
+from workflow.jcc.qualify_census_calibration import main as qualify_calibration
 from workflow.jcc.read_census_radius import validated_radius
 
 
@@ -154,6 +155,50 @@ def test_config_materializes_one_artifact_per_declared_signature(tmp_path: Path)
     assert artifact["census_radius"] == 99.0
     assert artifact["source"] == pool.name
     assert artifact["source_sha256"] == hashlib.sha256(pool.read_bytes()).hexdigest()
+
+
+def test_qualification_writes_portable_calibration_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pairs = tmp_path / "development/jcc/census_pairs/lj75.jsonl"
+    signature = tmp_path / "development/jcc/signatures/lj75.json"
+    pairs.parent.mkdir(parents=True)
+    signature.parent.mkdir(parents=True)
+    pairs.write_text(
+        "".join(json.dumps(row, sort_keys=True) + "\n" for row in records()),
+        encoding="utf-8",
+    )
+    signature.write_text(
+        json.dumps(
+            {
+                "signature_digest": SIGNATURE,
+                "descriptor_schema": SCHEMA,
+                "source_policy": "seeded-random-cluster-quench-v1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "sys.argv", ["qualify_census_calibration.py", str(tmp_path), "75"]
+    )
+
+    assert qualify_calibration() == 0
+
+    config = json.loads(
+        (tmp_path / "config/jcc/census_calibration_lj75.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    system = config["systems"][0]
+    assert system["signature_manifest"] == (
+        "../../development/jcc/signatures/lj75.json"
+    )
+    assert system["input"] == "../../development/jcc/census_pairs/lj75.jsonl"
+    assert system["output"] == "../../results_jcc/calibration/lj75.json"
+    artifact = json.loads(
+        (tmp_path / "results_jcc/calibration/lj75.json").read_text(encoding="utf-8")
+    )
+    assert artifact["source"] == "../../development/jcc/census_pairs/lj75.jsonl"
 
 
 def test_submission_radius_requires_a_complete_calibration_artifact() -> None:
