@@ -1,6 +1,11 @@
 version: 7
 platforms:
 - name: linux-64
+  virtual-packages:
+  - __unix=0=0
+  - __linux=4.18
+  - __glibc=2.28
+  - __archspec=0=x86_64
 environments:
   default:
     channels:
@@ -290,7 +295,10 @@ environments:
       - pypi: https://files.pythonhosted.org/packages/27/cd/c883e1a7c447479d6e13985565080e3fea88ab5a107c21684c813dba1875/flexcache-0.3-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/2c/af/478deae10abb1cc1034993064b41dbc6015734b4f8cafa2c3d1a05861f75/bayesian_optimization-1.4.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/56/1e/be4ecb8f1f5d5fe35668550aabd2095d78b155e578082d3a7028b57abb00/pycutest-1.8.2-py3-none-any.whl
+      - pypi: https://files.pythonhosted.org/packages/58/50/6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3/click-8.5.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/5a/13/8267afdb84a890d7fc3e6f0eef170b0323915c28879e79e8184f7257cf8a/nevergrad-1.0.12-py3-none-any.whl
+      - pypi: https://files.pythonhosted.org/packages/62/2c/d5828306f795e8d34676d266823b74e2101e0ad3760d12083de3e02abbb2/pyzmq-27.2.0-cp312-abi3-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl
+      - pypi: https://files.pythonhosted.org/packages/65/63/360930c525b44df81cc9bdb1668b24172ec0dfec5f3108440c2818eb8466/qcg_pilotjob-0.14.2-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/7a/37/10e148e75db47fc0ae98cedbca9778f394c5c85788664b0da897ddf09b2b/chemparseplot-1.7.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/c1/85/427899dc8c97e1ff89e760001d2782bbff1e1b5407daa2348210f7666a0d/coco_experiment-2.8.2-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl
       - pypi: https://files.pythonhosted.org/packages/cf/e2/edfd64dcd42e96187b20e4d92ee75f090c4b4035b56531a39cd2b227d896/pdfo-2.2.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
@@ -4913,6 +4921,11 @@ packages:
   - numpy
   - scipy
   requires_python: '>=3.8'
+- pypi: https://files.pythonhosted.org/packages/58/50/6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3/click-8.5.0-py3-none-any.whl
+  name: click
+  version: 8.5.0
+  sha256: 255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360
+  requires_python: '>=3.10'
 - pypi: https://files.pythonhosted.org/packages/5a/13/8267afdb84a890d7fc3e6f0eef170b0323915c28879e79e8184f7257cf8a/nevergrad-1.0.12-py3-none-any.whl
   name: nevergrad
   version: 1.0.12
@@ -5058,6 +5071,21 @@ packages:
   - pyparsing>=2.2.1 ; extra == 'dev'
   - docutils==0.17.1 ; extra == 'dev'
   requires_python: '>=3.6'
+- pypi: https://files.pythonhosted.org/packages/62/2c/d5828306f795e8d34676d266823b74e2101e0ad3760d12083de3e02abbb2/pyzmq-27.2.0-cp312-abi3-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl
+  name: pyzmq
+  version: 27.2.0
+  sha256: dea74fd65f1fc5f7fe167916a473ebe6ed6174e5e5d9de11ea6583661be6cf43
+  requires_dist:
+  - cffi ; implementation_name == 'pypy'
+  requires_python: '>=3.9'
+- pypi: https://files.pythonhosted.org/packages/65/63/360930c525b44df81cc9bdb1668b24172ec0dfec5f3108440c2818eb8466/qcg_pilotjob-0.14.2-py3-none-any.whl
+  name: qcg-pilotjob
+  version: 0.14.2
+  sha256: 83e516c34ec27b2becac9dba96074062119bdc4b119bb5ebefe224c4e1259e6a
+  requires_dist:
+  - pyzmq
+  - click
+  - psutil
 - pypi: https://files.pythonhosted.org/packages/7a/37/10e148e75db47fc0ae98cedbca9778f394c5c85788664b0da897ddf09b2b/chemparseplot-1.7.0-py3-none-any.whl
   name: chemparseplot
   version: 1.7.0
