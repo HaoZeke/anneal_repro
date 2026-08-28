@@ -12,11 +12,14 @@
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
 use anneal_core::bias::BasinBias;
-use anneal_core::catalog::euclidean_gradient_norm;
 #[cfg(feature = "bank-rpc")]
 use anneal_core::catalog::{
-    LeavePath, OccupancyLeaveTarget, occupancy_complete_at, occupancy_leave_target,
-    occupancy_retire_at, published_energy_score,
+    ACTION_EXPLORE, ACTION_LEAVE, ACTION_LOCAL, LEAVE_REFUSAL_DWELL, LeavePath,
+    OccupancyLeaveTarget, credit_action, leftover_birth_probability, occupancy_complete_at,
+    occupancy_is_cluster, occupancy_leave_by_birth, occupancy_retire_at, published_energy_score,
+};
+use anneal_core::catalog::{
+    euclidean_gradient_norm, hops_per_core_hour, leave_crossing_slices, leave_defers,
 };
 use anneal_core::methods::cluster_hopping::{
     AcceptedTransition, ChainCheckpoint, CheckpointAction, ClusterFingerprint, Config, Keying,
@@ -28,6 +31,7 @@ use anneal_core::methods::warm_lbfgs::WarmLbfgs;
 use anneal_core::terminate::Terminator;
 use ndarray::{Array1, ArrayView1};
 use std::io::{self, Write};
+use std::time::Instant;
 
 #[cfg(all(feature = "ira", not(feature = "featomic")))]
 use anneal_core::shape::IraMetric;
@@ -147,6 +151,41 @@ mod option_tests {
 
         assert_eq!(state, transported);
         assert_eq!(energy, -9.25);
+    }
+
+    #[cfg(feature = "bank-rpc")]
+    #[test]
+    fn local_checkpoint_early_return_emits_one_analyzer_slice() {
+        use anneal_core::cooperative_search::CooperativeRun;
+        use anneal_core::cooperative_search::ledger::ChargeKind;
+
+        let mut cooperative = CooperativeRun::new([0], 100).unwrap();
+        cooperative
+            .record_work(0, ChargeKind::AcceptedQuench, 7)
+            .unwrap();
+        let mut slice_sequence = 0;
+
+        let action = complete_checkpoint_trace(
+            &mut cooperative,
+            0,
+            &mut slice_sequence,
+            7,
+            -3.25,
+            |_cooperative, _slice_sequence| CheckpointAction::Continue,
+        );
+
+        assert!(matches!(action, CheckpointAction::Continue));
+        assert_eq!(slice_sequence, 1);
+        let slices = cooperative
+            .events()
+            .iter()
+            .filter_map(|event| event.slice)
+            .collect::<Vec<_>>();
+        assert_eq!(slices.len(), 1);
+        assert_eq!(slices[0].slice, 1);
+        assert_eq!(slices[0].policy_reason, "local_checkpoint");
+        assert_eq!(slices[0].energy, Some(-3.25));
+        assert_eq!(slices[0].charged_work, 7);
     }
 
     #[cfg(feature = "bank-rpc")]
@@ -522,7 +561,8 @@ fn charged(led: &mut Ledger, x: ArrayView1<f64>) -> Option<(f64, Array1<f64>)> {
     if !led.charge() {
         return None;
     }
-    Some(lj(x))
+    let (energy, grad) = lj(x);
+    Some(anneal_core::known_basin::effective(x, energy, grad))
 }
 
 /// The objective with isotropic noise on the gradient, for the screening pass.
@@ -614,6 +654,17 @@ fn reference(n: usize) -> Option<f64> {
 }
 
 fn main() {
+    // Campaign file first, before any thread exists: the TOML is the
+    // single written source of the CATALOG_* environment, and a dark
+    // channel is a parse error there, not a silent default here.
+    match anneal_core::campaign::CampaignConfig::bootstrap() {
+        Ok(Some(cfg)) => print!("{}", cfg.banner()),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    }
     let args: Vec<String> = std::env::args().collect();
     let n: usize = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(38);
     let budget: usize = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(400_000);
@@ -1112,6 +1163,21 @@ fn main() {
         // against a single chain at the same total cost.
         cfg.replicas = 4;
         cfg.bias_by_rung = opts.contains(&"rungbias");
+        // The top is a knob with a ceiling, not a free win: the ladder
+        // pays exactly while the hot rung still crosses more often than
+        // the cold one, and past the melt it stops being a solid at all.
+        // Measured on LJ75, the crossing is an accepted excursion three
+        // to four eps above the floor, so the useful top sits where that
+        // acceptance has grown tenfold and the rung still freezes back;
+        // at the default 4.0 the two upper rungs of a 0.8 chain run at
+        // 2.0 and 3.2, which is liquid.
+        if let Some(top) = std::env::var("PT_LADDER_TOP")
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value > 1.0)
+        {
+            cfg.ladder_top = top;
+        }
         println!(
             "  replica exchange: {} chains, swap every {} hops, top x{}",
             cfg.replicas, cfg.swap_period, cfg.ladder_top
@@ -1283,7 +1349,11 @@ fn main() {
                 led.record_quench_boundary(charged_before, f, cur.clone(), None);
                 return (f, cur);
             }
-            let (f, xr, _) = if noise_eta > 0.0 && iters <= screen_steps {
+            let (f, xr, _) = if anneal_core::known_basin::is_armed() {
+                let (f, xr) =
+                    anneal_core::known_basin::step_rgmin(&mut opt, x, iters, |v| charged(led, v));
+                (f, xr, 0)
+            } else if noise_eta > 0.0 && iters <= screen_steps {
                 opt.minimize(x, iters, |v| charged_noisy(led, v, noise_eta, &mut qrng))
             } else {
                 opt.minimize(x, iters, |v| charged(led, v))
@@ -1813,6 +1883,12 @@ fn remember_packing_well(
     species: Option<&[u32]>,
     wells: &mut Vec<Array1<f64>>,
 ) {
+    // The leftover archive holds cloud means, which are the wrong length to
+    // be structures. The packing invert and the Leave accept both need the
+    // structure, so it is remembered beside the mean.
+    if let Some(coordinates) = x.as_slice() {
+        anneal_core::catalog::remember_packing_reference(coordinates);
+    }
     #[cfg(feature = "featomic")]
     {
         let well = anneal_core::featomic_hop::soap_cloud_mean(x, rcut, species, None);
@@ -1840,34 +1916,56 @@ fn remember_packing_well(
     }
 }
 
+/// First rung of the Leave ladder: a packing-map step along one covering
+/// direction, pointed away from the packings on file.
+///
+/// A Cartesian covering point at a fixed size is a rattle of the occupied
+/// packing, and the quench that follows is a projector back onto it. The
+/// step is taken in the DECAF mean instead, and its size is the one that
+/// reaches the first rung's barrier at the measured curvature of this
+/// structure, not a length. When the quench still lands in the same packing
+/// the hop loop walks the rest of the ladder rather than drawing another
+/// hole of the same size.
 fn leave_packing_state<R: rand::Rng + ?Sized>(
     x: ArrayView1<f64>,
-    rmsd: f64,
+    energy: f64,
     wells: &[Array1<f64>],
     rcut: f64,
     species: Option<&[u32]>,
+    cover_index: usize,
     rng: &mut R,
 ) -> Array1<f64> {
-    #[cfg(feature = "featomic")]
-    {
-        if !wells.is_empty() {
-            return anneal_core::featomic_hop::step_into_hole(
-                x,
-                wells,
-                anneal_core::featomic_hop::SOAP_PACK_MERGE,
-                rcut,
-                species,
-                None,
-                rng,
-            );
-        }
-        let _ = (rcut, species);
-    }
-    #[cfg(not(feature = "featomic"))]
-    {
-        let _ = (wells, rcut, species, rng);
-    }
-    anneal_core::soap::step_away_fivefold_measured(x, rmsd)
+    let _ = (wells, rcut, rng);
+    let atoms = x.len() / 3;
+    let depth = energy.abs() / atoms.max(1) as f64;
+    // Two gradients: the curvature of the step this rung is about to take.
+    // They are not charged, because the checkpoint path holds no ledger, and
+    // they are the price of a step sized by the structure instead of by a
+    // length that suits one cluster and melts another.
+    anneal_core::known_basin::leave_packing_rung_to(
+        x,
+        cover_index,
+        anneal_core::known_basin::rung_barrier(depth, 0),
+        &anneal_core::catalog::packing_references(),
+        species,
+        None,
+        |v: ArrayView1<f64>| Some(lj(v).0),
+    )
+}
+
+/// Covering index for ArchiveHole: replica, then later Leaves of the
+/// same extra. Plasencia Gutiérrez, Argáez, Jónsson, *J. Chem. Theory
+/// Comput.* **2017**, *13* (1), 125-134.
+/// <https://doi.org/10.1021/acs.jctc.5b01216>
+fn archive_cover_index(replica: u32, leave: usize) -> usize {
+    use anneal_core::catalog::{cover_arm_count, pick_leave_cover};
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    let n = cover_arm_count();
+    let mut rng = StdRng::seed_from_u64(
+        (u64::from(replica).wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ leave as u64,
+    );
+    pick_leave_cover(n, &mut rng)
 }
 
 /// Walk coordinates so leftover-SOAP / ACE follows the coordinator hole
@@ -2247,6 +2345,77 @@ where
     outcome
 }
 
+#[cfg(feature = "bank-rpc")]
+fn complete_checkpoint_trace<T>(
+    cooperative: &mut anneal_core::cooperative_search::CooperativeRun,
+    replica: u32,
+    slice_sequence: &mut u64,
+    charged_work: usize,
+    energy: f64,
+    body: impl FnOnce(&mut anneal_core::cooperative_search::CooperativeRun, &mut u64) -> T,
+) -> T {
+    use anneal_core::cooperative_search::{
+        PolicyRole, ProposalFamily, SliceAdoption, SliceQuench, SliceTrace, SliceValidation,
+    };
+
+    let slices_before = cooperative
+        .events()
+        .iter()
+        .filter(|event| event.slice.is_some())
+        .count();
+    let sequence_before = *slice_sequence;
+    let result = body(cooperative, slice_sequence);
+    let slices_after = cooperative
+        .events()
+        .iter()
+        .filter(|event| event.slice.is_some())
+        .count();
+    match slices_after.saturating_sub(slices_before) {
+        0 => {
+            assert_eq!(
+                *slice_sequence, sequence_before,
+                "slice sequence cannot advance without a diagnostic"
+            );
+            let slice = sequence_before
+                .checked_add(1)
+                .expect("slice sequence must fit u64");
+            cooperative
+                .record_slice(
+                    replica,
+                    SliceTrace {
+                        slice,
+                        current_basin: None,
+                        active_relation: None,
+                        policy_role: PolicyRole::Local,
+                        policy_reason: "local_checkpoint",
+                        proposal_family: ProposalFamily::Local,
+                        sampled_basin: None,
+                        descriptor_step_norm: None,
+                        cartesian_step_norm: None,
+                        validation: SliceValidation::NotAttempted,
+                        quench: SliceQuench::NotAttempted,
+                        adoption: SliceAdoption::NotAttempted,
+                        novelty: None,
+                        energy: Some(energy),
+                        charged_work: u64::try_from(charged_work)
+                            .expect("checkpoint charge must fit u64"),
+                    },
+                )
+                .expect("local checkpoint trace must remain complete");
+            *slice_sequence = slice;
+        }
+        1 => assert_eq!(
+            *slice_sequence,
+            sequence_before
+                .checked_add(1)
+                .expect("slice sequence must fit u64"),
+            "one checkpoint diagnostic must advance one slice"
+        ),
+        count => panic!("one checkpoint emitted {count} slice diagnostics"),
+    }
+    result
+}
+
 /// One independently budgeted LJ replica against an isolated descriptor catalog.
 #[cfg(feature = "bank-rpc")]
 fn run_capnp_catalog(
@@ -2267,9 +2436,9 @@ fn run_capnp_catalog(
     use anneal_core::cooperative_search::ledger::ChargeKind;
     use anneal_core::cooperative_search::{
         CatalogBoundaryOutcome, CatalogBridgeOutcome, CatalogHoleOutcome, CatalogSampleOutcome,
-        CooperativeRun, PolicyEvidenceOutcome, PolicyRole, PopulationSynchronizationOutcome,
-        ProposalFamily, RunManifest, SliceAdoption, SliceQuench, SliceTrace, SliceValidation,
-        TransitionRecordOutcome,
+        CatalogSamplesOutcome, CooperativeRun, PolicyEvidenceOutcome, PolicyRole,
+        PopulationSynchronizationOutcome, ProposalFamily, RunManifest, SliceAdoption, SliceQuench,
+        SliceTrace, SliceValidation, TransitionRecordOutcome,
     };
     use anneal_core::methods::feynman_kac::{
         population_family_position, population_rejuvenation_draw,
@@ -2278,6 +2447,12 @@ fn run_capnp_catalog(
 
     let campaign = required_catalog_env("CATALOG_CAMPAIGN");
     let ensemble = required_catalog_env("CATALOG_ENSEMBLE");
+    let sharing_mode = std::env::var("CATALOG_SHARING").ok();
+    let sharing = anneal_core::campaign::catalog_transport_is_shared(
+        sharing_mode.as_deref(),
+        endpoint.is_some(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
     let replica = required_catalog_env("CATALOG_REPLICA")
         .parse::<u32>()
         .expect("CATALOG_REPLICA must be an unsigned integer");
@@ -2347,7 +2522,7 @@ fn run_capnp_catalog(
         let brain_endpoint = endpoint.map(str::to_owned);
         let brain_campaign = campaign.clone();
         let brain_ensemble = ensemble.clone();
-        let replica_count = peer_ids.len() + 1;
+        let decree_members = anneal_core::raft::decree_members(replica, &peer_ids);
         let brain_publish = std::env::var("CATALOG_BRAIN_PUBLISH").ok();
         Some(std::thread::spawn(move || {
             let bus = anneal_core::decree_bus::DecreeBus::new(replica, &listen, &peers)
@@ -2413,7 +2588,9 @@ fn run_capnp_catalog(
                                 *sequence += 1;
                                 if let Some(seam) = status.seam {
                                     decree_sequence += 1;
-                                    let assignments = (0..replica_count as u32)
+                                    let assignments = decree_members
+                                        .iter()
+                                        .copied()
                                         .map(|member| DecreeAssignment {
                                             replica: member,
                                             right_side: false,
@@ -2447,7 +2624,21 @@ fn run_capnp_catalog(
     };
 
     let mut run_cfg = cfg.clone();
-    run_cfg.budget_window = true;
+    // The checkpoint path forced budget_window on, so every coordinated
+    // chain ran an adaptive-temperature acceptance the serial baseline
+    // runs without. The measured crossing is an excursion of about
+    // thirty-five accepted steps, and Hop.shave_convicts puts the cost
+    // of any per-step acceptance shave at its k-th power: six percent a
+    // step is an order of magnitude at that length, which is the
+    // suppression the coordinated runs show against the serial rate --
+    // zero crossings in seven hundred thousand hops where the serial
+    // rate predicts nine. Hop.alone_mul_split exonerates checkpoint
+    // interruptions at the same stroke: one reset per five hundred hops
+    // costs seven percent of the crossings, not ninety.
+    //
+    // The acceptance law of a coordinated chain is now byte-identical
+    // to the serial baseline unless the caller's config says otherwise.
+    run_cfg.budget_window = cfg.budget_window;
     // An ensemble at one temperature is one search repeated. Spreading
     // replicas across a geometric ladder is the reference answer to the
     // funnel problem, so it is available here, opt-in: the recommended
@@ -2484,6 +2675,8 @@ fn run_capnp_catalog(
         println!("  leftover-SOAP TIS seats");
         println!("  occupancy min families spectral");
         println!("  occupancy leave archive hole");
+        println!("  packing invert nu3 pullback");
+        println!("  leave ridge climb");
         println!(
             "  gt stop packing  n>={}  p0<{}  families>=spectral  (coordinator occupancy_gt)",
             anneal_core::catalog::PRODUCTION_MINIMUM_VISITS,
@@ -2501,6 +2694,11 @@ fn run_capnp_catalog(
     // feels what the ensemble has visited continuously rather than only
     // at steering decisions. Gated until the paired smoke measures it.
     let shared_bias_enabled = std::env::var("CATALOG_SHARED_BIAS").is_ok_and(|v| v == "1");
+    // The ensemble frontier ladder ships raw doorway states through the
+    // coordinator at checkpoint cadence; the hop loop queues and folds,
+    // this layer only moves the mail.
+    let frontier_exchange_enabled =
+        std::env::var("CATALOG_FRONTIER_EXCHANGE").is_ok_and(|v| v == "1");
     // Bridge segments: when the coordinator has commissioned a bridge
     // across the referee's seam, this replica takes a region assignment,
     // jumps to a stored entry state when one exists, and reports every
@@ -2695,44 +2893,90 @@ fn run_capnp_catalog(
     let mut stall = 0u32;
     #[cfg(feature = "bank-rpc")]
     let mut leave_path = LeavePath::default();
+    let mut archive_hole_count = 0usize;
+    // A Leave restarts the walk, and the walk is what crosses. Measured on
+    // LJ75 with this binary in serial recommended mode: of 39 independent
+    // seeds at 400k evaluations, the three that reached the Marks minimum
+    // -397.492331 crossed at hops 4160, 6226 and 4411 of about 11000, while
+    // a checkpoint slice is 500 hops. A replica whose own floor is still
+    // falling is on that trajectory.
+    //
+    // The dwell is not a constant. It is the longest run of quiet
+    // checkpoints this replica has itself come back from: while it has
+    // improved after n quiet slices before, n quiet slices are not evidence
+    // that it is done.
+    let mut leave_best = f64::INFINITY;
+    let mut leave_quiet = 0usize;
+    let mut leave_patience = 0usize;
+    let leave_crossing = leave_crossing_slices(checkpoint_interval);
+    let occupancy_started = Instant::now();
+    // The packing this replica stood on when it last decided to Leave,
+    // and how many consecutive Leaves have failed to move it off one.
+    //
+    // Extras keep drawing holes while the book shows fewer than two
+    // communities, and on LJ75 the book shows one for the whole run, so
+    // every checkpoint spends its budget covering and quenching the same
+    // packing. Measured on the sealed icosahedral minimum, no walk of any
+    // kind leaves it: twenty-four raw quenches dropped along a
+    // transformed trajectory reaching four times the distance to Marks
+    // all return to the floor. A mechanism that never installs a packing
+    // should not keep being asked, so a run of refusals hands the
+    // checkpoint back to plain hopping, which is what finds Marks.
+    let mut leave_anchor: Option<Vec<f64>> = None;
+    let mut leave_refused = 0usize;
+    // Selection-level talking, counted so the coordinated layer is
+    // measurable from a worker log instead of inferred from silence:
+    // Leaves decided, exchanges adopted, walks kept, holes drawn.
+    let mut count_leave = 0usize;
+    let mut count_other_family = 0usize;
+    let mut count_walk = 0usize;
+    let mut count_hole = 0usize;
+    let mut last_policy_action = ACTION_LOCAL;
     let mut checkpoint = |snapshot: ChainCheckpoint<'_>| {
         checkpoint_sequence = checkpoint_sequence
             .checked_add(1)
             .expect("checkpoint sequence must fit u64");
+        // Quiet-stretch bookkeeping for the Leave gate: an improvement ends
+        // the stretch and records how long the replica took to come back.
+        if snapshot.best_energy() < leave_best - 1e-10 {
+            credit_action(last_policy_action, true);
+            leave_best = snapshot.best_energy();
+            leave_patience = leave_patience.max(leave_quiet);
+            leave_quiet = 0;
+        } else {
+            credit_action(last_policy_action, false);
+            leave_quiet += 1;
+        }
         let boundary_charged = snapshot
             .quench_boundaries()
             .iter()
             .map(|boundary| boundary.charged_calls())
             .sum::<usize>();
+        let mut checkpoint_work = Vec::with_capacity(snapshot.quench_boundaries().len() + 1);
         for boundary in snapshot.quench_boundaries() {
-            cooperative
-                .record_work(
-                    replica,
-                    match boundary.status() {
-                        QuenchStatus::Validated => ChargeKind::AcceptedQuench,
-                        QuenchStatus::Rejected => ChargeKind::RejectedQuench,
-                    },
-                    u64::try_from(boundary.charged_calls()).expect("quench charge must fit u64"),
-                )
-                .expect("checkpoint quench work must enter the cooperative ledger");
+            checkpoint_work.push((
+                match boundary.status() {
+                    QuenchStatus::Validated => ChargeKind::AcceptedQuench,
+                    QuenchStatus::Rejected => ChargeKind::RejectedQuench,
+                },
+                u64::try_from(boundary.charged_calls()).expect("quench charge must fit u64"),
+            ));
         }
         let checkpoint_charged = snapshot.charged().saturating_sub(last_charged);
         let auxiliary_charged = checkpoint_charged
             .checked_sub(boundary_charged)
             .expect("quench boundaries cannot exceed checkpoint work");
         if auxiliary_charged > 0 {
-            cooperative
-                .record_work(
-                    replica,
-                    ChargeKind::AuxiliaryEvaluation,
-                    u64::try_from(auxiliary_charged).expect("auxiliary charge must fit u64"),
-                )
-                .expect("checkpoint auxiliary work must enter the cooperative ledger");
+            checkpoint_work.push((
+                ChargeKind::AuxiliaryEvaluation,
+                u64::try_from(auxiliary_charged).expect("auxiliary charge must fit u64"),
+            ));
         } else if checkpoint_charged == 0 {
-            cooperative
-                .record_work(replica, ChargeKind::LocalProposal, 0)
-                .expect("uncharged checkpoint must enter the cooperative ledger");
+            checkpoint_work.push((ChargeKind::LocalProposal, 0));
         }
+        cooperative
+            .record_work_batch(replica, checkpoint_work)
+            .expect("checkpoint work batch must enter the cooperative ledger");
         last_charged = snapshot.charged();
 
         for transition in snapshot.accepted_transitions() {
@@ -2791,7 +3035,8 @@ fn run_capnp_catalog(
             }
         }
 
-        let mut freshest_boundary = None;
+        let mut boundary_candidates = Vec::new();
+        let mut descriptor_work = Vec::new();
         for boundary in snapshot
             .quench_boundaries()
             .iter()
@@ -2803,9 +3048,7 @@ fn run_capnp_catalog(
             candidate_sequence = candidate_sequence
                 .checked_add(1)
                 .expect("candidate sequence must fit u64");
-            cooperative
-                .record_work(replica, ChargeKind::DescriptorEvaluation, 0)
-                .expect("quench descriptor work must enter the cooperative ledger");
+            descriptor_work.push((ChargeKind::DescriptorEvaluation, 0));
             if let Some(candidate) = lj_catalog_candidate(
                 &descriptor_space,
                 &signature.atomic_numbers,
@@ -2817,9 +3060,16 @@ fn run_capnp_catalog(
                 boundary.state(),
                 gradient,
             ) {
-                let _ = cooperative.post_offer_candidate(replica, candidate.clone());
-                freshest_boundary = Some(candidate);
+                boundary_candidates.push(candidate);
             }
+        }
+        cooperative
+            .record_work_batch(replica, descriptor_work)
+            .expect("quench descriptor batch must enter the cooperative ledger");
+        let mut freshest_boundary = None;
+        for candidate in boundary_candidates {
+            let _ = cooperative.post_offer_candidate(replica, candidate.clone());
+            freshest_boundary = Some(candidate);
         }
 
         let local_deepened = snapshot.best_energy() < best_at_checkpoint - 1e-10;
@@ -2830,9 +3080,19 @@ fn run_capnp_catalog(
                 announced_personal.is_none_or(|previous| snapshot.best_energy() < previous - 1e-3);
             if jump {
                 println!(
-                    "  personal best {:.6}  hops {}",
+                    "  personal best {:.6}  hops {}  refs {}  leaves {} other {} walk {} hole {}",
                     snapshot.best_energy(),
-                    snapshot.hops()
+                    snapshot.hops(),
+                    // Packings this chain's quench is repelled from. Own
+                    // history plus every structure the coordinator has
+                    // handed over, which is the interaction at the
+                    // minimisation level and the thing chain count is
+                    // supposed to scale.
+                    anneal_core::catalog::packing_references().len(),
+                    count_leave,
+                    count_other_family,
+                    count_walk,
+                    count_hole
                 );
                 let _ = std::io::stdout().flush();
                 announced_personal = Some(snapshot.best_energy());
@@ -2946,7 +3206,7 @@ fn run_capnp_catalog(
                     && same_packing_coordinates(live, &candidate.coordinates)
             });
             if parent.producer_replica == replica && extra_of_occupied_packing {
-                let left = {
+                let left: Option<Array1<f64>> = {
                     #[cfg(feature = "featomic")]
                     {
                         anneal_core::featomic_hop::surplus_reseed(
@@ -2984,7 +3244,7 @@ fn run_capnp_catalog(
                         quench: SliceQuench::Converged,
                         adoption: SliceAdoption::Adopted,
                         novelty: None,
-                        energy: Some(snapshot.current_energy()),
+                        energy: Some(snapshot.best_energy()),
                         charged_work: u64::try_from(checkpoint_charged)
                             .expect("checkpoint charge must fit u64"),
                     };
@@ -3046,7 +3306,7 @@ fn run_capnp_catalog(
                             quench: SliceQuench::Converged,
                             adoption: SliceAdoption::Adopted,
                             novelty: None,
-                            energy: Some(parent.energy),
+                            energy: Some(snapshot.best_energy()),
                             charged_work: u64::try_from(checkpoint_charged)
                                 .expect("checkpoint charge must fit u64"),
                         };
@@ -3104,7 +3364,7 @@ fn run_capnp_catalog(
                         quench: SliceQuench::Converged,
                         adoption: SliceAdoption::Adopted,
                         novelty: None,
-                        energy: Some(snapshot.current_energy()),
+                        energy: Some(snapshot.best_energy()),
                         charged_work: u64::try_from(checkpoint_charged)
                             .expect("checkpoint charge must fit u64"),
                     };
@@ -3131,24 +3391,30 @@ fn run_capnp_catalog(
                             &mut transport_rng,
                         )
                         .unwrap_or_else(|| {
+                            let index = archive_cover_index(replica, archive_hole_count);
+                            archive_hole_count += 1;
                             leave_packing_state(
                                 live,
-                                0.35,
+                                snapshot.current_energy(),
                                 &shared_wells,
                                 coop_rcut,
                                 coop_species.as_deref(),
+                                index,
                                 &mut transport_rng,
                             )
                         })
                     }
                     #[cfg(not(feature = "featomic"))]
                     {
+                        let index = archive_cover_index(replica, archive_hole_count);
+                        archive_hole_count += 1;
                         leave_packing_state(
                             live,
-                            0.35,
+                            snapshot.current_energy(),
                             &shared_wells,
                             coop_rcut,
                             coop_species.as_deref(),
+                            index,
                             &mut transport_rng,
                         )
                     }
@@ -3158,7 +3424,14 @@ fn run_capnp_catalog(
                     .zip(live.iter())
                     .all(|(a, b)| (a - b).abs() <= 1e-12)
                 {
-                    return CheckpointAction::Continue;
+                    return complete_checkpoint_trace(
+                        &mut cooperative,
+                        replica,
+                        &mut slice_sequence,
+                        checkpoint_charged,
+                        snapshot.best_energy(),
+                        |_cooperative, _slice_sequence| CheckpointAction::Continue,
+                    );
                 }
                 slice_sequence = slice_sequence
                     .checked_add(1)
@@ -3183,7 +3456,7 @@ fn run_capnp_catalog(
                     quench: SliceQuench::Converged,
                     adoption: SliceAdoption::Adopted,
                     novelty: None,
-                    energy: Some(snapshot.current_energy()),
+                    energy: Some(snapshot.best_energy()),
                     charged_work: u64::try_from(checkpoint_charged)
                         .expect("checkpoint charge must fit u64"),
                 };
@@ -3213,7 +3486,14 @@ fn run_capnp_catalog(
         let Ok(position) =
             descriptor_space.describe(snapshot.current_state(), Some(&signature.atomic_numbers))
         else {
-            return CheckpointAction::Continue;
+            return complete_checkpoint_trace(
+                &mut cooperative,
+                replica,
+                &mut slice_sequence,
+                checkpoint_charged,
+                snapshot.best_energy(),
+                |_cooperative, _slice_sequence| CheckpointAction::Continue,
+            );
         };
         let descriptor = position.values().to_vec();
         #[cfg(feature = "bank-rpc")]
@@ -3275,6 +3555,20 @@ fn run_capnp_catalog(
             snapshot.best_energy(),
             reference(cfg.n_points),
         ));
+        if leave_defers(leave_quiet, leave_patience, leave_crossing) {
+            // Still inside the recovered quiet stretch or the
+            // measured crossing floor (LEAVE_CROSSING_HOPS). Policy
+            // RPC is the measured hop-cost gap; census still sees
+            // posted minima.
+            return complete_checkpoint_trace(
+                &mut cooperative,
+                replica,
+                &mut slice_sequence,
+                checkpoint_charged,
+                snapshot.best_energy(),
+                |_cooperative, _slice_sequence| CheckpointAction::Continue,
+            );
+        }
         let policy = match cooperative
             .try_policy_input_with_lambda(
                 replica,
@@ -3289,7 +3583,16 @@ fn run_capnp_catalog(
             PolicyEvidenceOutcome::Remote(input) => input,
             PolicyEvidenceOutcome::Rejected
             | PolicyEvidenceOutcome::LocalFallback
-            | PolicyEvidenceOutcome::SharingDisabled => return CheckpointAction::Continue,
+            | PolicyEvidenceOutcome::SharingDisabled => {
+                return complete_checkpoint_trace(
+                    &mut cooperative,
+                    replica,
+                    &mut slice_sequence,
+                    checkpoint_charged,
+                    snapshot.best_energy(),
+                    |_cooperative, _slice_sequence| CheckpointAction::Continue,
+                );
+            }
         };
         leave_path.push(
             snapshot.current_state().to_vec(),
@@ -3300,10 +3603,15 @@ fn run_capnp_catalog(
         if let Some(certificate) = occupancy_complete_at(
             policy.mixing.certified_attractor,
             policy.packing_saturated,
+            policy.leftover_dwell,
             n_occupied_families,
             policy.min_families,
         ) {
             let saturated = policy.packing_saturated;
+            let putative = snapshot
+                .best_state()
+                .map(|state| state.to_vec())
+                .unwrap_or_else(|| snapshot.current_state().to_vec());
             if occupancy_retire_at(
                 certificate,
                 saturated,
@@ -3311,7 +3619,8 @@ fn run_capnp_catalog(
                 policy.ei_exhausted,
                 n_occupied_families,
                 policy.min_families,
-            ) {
+            ) && occupancy_is_cluster(&putative)
+            {
                 if !announced_done {
                     println!(
                         "  done {}  hops {}  best {:.6}",
@@ -3322,9 +3631,18 @@ fn run_capnp_catalog(
                     let _ = std::io::stdout().flush();
                     announced_done = true;
                 }
-                return CheckpointAction::Retire {
-                    reason: certificate.as_str().to_owned(),
-                };
+                return complete_checkpoint_trace(
+                    &mut cooperative,
+                    replica,
+                    &mut slice_sequence,
+                    checkpoint_charged,
+                    snapshot.best_energy(),
+                    |_cooperative, _slice_sequence| {
+                        return CheckpointAction::Retire {
+                            reason: certificate.as_str().to_owned(),
+                        };
+                    },
+                );
             }
             if !announced_putative {
                 println!(
@@ -3363,6 +3681,11 @@ fn run_capnp_catalog(
         let decision = cooperative
             .decide(replica, policy)
             .expect("policy decision must name the configured replica");
+        last_policy_action = match decision.action {
+            PolicyAction::ContinueLocal | PolicyAction::Exploit { .. } => ACTION_LOCAL,
+            PolicyAction::Explore => ACTION_EXPLORE,
+            PolicyAction::Leave => ACTION_LEAVE,
+        };
         slice_sequence = slice_sequence
             .checked_add(1)
             .expect("slice sequence must fit u64");
@@ -3380,7 +3703,7 @@ fn run_capnp_catalog(
             quench: SliceQuench::Converged,
             adoption: SliceAdoption::NotAttempted,
             novelty: Some(policy_trace.novelty),
-            energy: Some(snapshot.current_energy()),
+            energy: Some(snapshot.best_energy()),
             charged_work: u64::try_from(checkpoint_charged)
                 .expect("checkpoint charge must fit u64"),
         };
@@ -3513,6 +3836,30 @@ fn run_capnp_catalog(
                 };
             }
         }
+        if frontier_exchange_enabled {
+            for (gap, energy, coordinates) in anneal_core::catalog::take_frontier_posts() {
+                let post = anneal_core::catalog_rpc::CatalogFrontierPost {
+                    gap,
+                    energy,
+                    coordinates,
+                    producer_replica: replica,
+                    posted_sequence: checkpoint_sequence,
+                };
+                let _ = cooperative.offer_frontier(replica, post);
+            }
+            // A deterministic draw untangled from every sampling stream:
+            // the checkpoint index hashed with the replica identity.
+            let draw = checkpoint_sequence.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(replica);
+            if let Ok(Some(post)) = cooperative.draw_frontier(replica, draw)
+                && post.producer_replica != replica
+            {
+                anneal_core::catalog::deliver_frontier_post(
+                    post.gap,
+                    post.energy,
+                    post.coordinates,
+                );
+            }
+        }
         if checkpoint_sequence.is_multiple_of(probe_interval)
             && snapshot.remaining() > run_cfg.relax_steps.saturating_add(2)
             && let Some(state) = fixed_probe_trial(
@@ -3538,12 +3885,24 @@ fn run_capnp_catalog(
                     .try_sample_candidate(replica, INCUMBENT_SAMPLE_DRAW)
                     .expect("incumbent sample must preserve local execution")
                 {
+                    // Every structure the catalog hands over is another
+                    // chain's packing. The invert repels this chain's quench
+                    // from the packings it holds, so a sample is worth
+                    // keeping whether or not this arm adopts it: that is the
+                    // interaction at the minimisation level, and without it
+                    // the reference cloud is only ever this chain's own
+                    // history and the chains do not talk during the quench.
+                    anneal_core::catalog::include_packing_reference(&candidate.coordinates);
+                    anneal_core::catalog::offer_known_minimum(
+                        candidate.energy,
+                        &candidate.coordinates,
+                    );
                     let improves = candidate.energy < snapshot.current_energy() - 1e-10;
                     if candidate.coordinates.len() == snapshot.current_state().len()
                         && (!win_only || improves)
                     {
                         trace.sampled_basin = candidate.census_basin;
-                        trace.energy = Some(candidate.energy);
+                        trace.energy = Some(snapshot.best_energy());
                         trace.adoption = SliceAdoption::Adopted;
                         cooperative
                             .record_slice(replica, trace)
@@ -3564,6 +3923,75 @@ fn run_capnp_catalog(
             }
             PolicyAction::Leave => {
                 trace.policy_role = PolicyRole::Leave;
+                if leave_defers(leave_quiet, leave_patience, leave_crossing) {
+                    // Still inside the recovered quiet stretch or the
+                    // measured crossing floor. Keep walking.
+                    trace.adoption = SliceAdoption::Rejected;
+                    cooperative
+                        .record_slice(replica, trace)
+                        .expect("checkpoint trace must remain complete");
+                    return CheckpointAction::Continue;
+                }
+                // Did the last Leave install anything? The anchor is the
+                // packing this replica stood on when it last decided to
+                // Leave, so standing in the same one now is a refusal
+                // whatever the Leave reported at the time.
+                if let Some(here) = snapshot.current_state().as_slice() {
+                    match leave_anchor.as_deref() {
+                        Some(anchor)
+                            if !anneal_core::catalog::different_packing_family(anchor, here) =>
+                        {
+                            leave_refused += 1;
+                        }
+                        _ => leave_refused = 0,
+                    }
+                    leave_anchor = Some(here.to_vec());
+                }
+                if leave_refused >= LEAVE_REFUSAL_DWELL {
+                    // This replica has asked for a packing it did not get,
+                    // this many times running. Plain hopping is what found
+                    // Marks in the serial runs, and it is what the
+                    // checkpoint spends its budget on instead of drawing
+                    // another hole in the packing it is already in.
+                    trace.adoption = SliceAdoption::Rejected;
+                    cooperative
+                        .record_slice(replica, trace)
+                        .expect("checkpoint trace must remain complete");
+                    return CheckpointAction::Continue;
+                }
+                // Chains interact during minimisation only through the
+                // reference cloud the packing invert repels the quench
+                // from, and the cloud was fed one catalog structure per
+                // checkpoint. That rate is the same whatever the ensemble
+                // size, so forty-eight chains pushed on each other exactly
+                // as hard as one did and "more chains reach Marks sooner"
+                // had no mechanism under it. What the others are standing
+                // on is already in the shared catalog, whose size does
+                // grow with the ensemble, so the arm reads several entries
+                // at once.
+                let reference_draws =
+                    (0..anneal_core::catalog::PACKING_REFERENCE_DRAWS).map(|step| {
+                        // Any draw that is neither sentinel indexes an entry
+                        // modulo the catalog length; masking the top bits
+                        // keeps it off INCUMBENT_SAMPLE_DRAW and
+                        // SPARSE_SAMPLE_DRAW, which mean a policy rather than
+                        // a slot.
+                        ((u64::from(replica) << 40)
+                            ^ (checkpoint_sequence as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                            ^ (step as u64).wrapping_mul(0x85EB_CA6B))
+                            & (u64::MAX >> 2)
+                    });
+                if let Ok(CatalogSamplesOutcome::Candidates(held)) =
+                    cooperative.try_sample_candidates(replica, reference_draws)
+                {
+                    for held in held {
+                        if held.coordinates.len() != snapshot.current_state().len() {
+                            continue;
+                        }
+                        anneal_core::catalog::include_packing_reference(&held.coordinates);
+                        anneal_core::catalog::offer_known_minimum(held.energy, &held.coordinates);
+                    }
+                }
                 // Energy landscape paving, with occupancy for the
                 // histogram. Standing on a packing another replica owns
                 // deposits under the replica's own feet, so the funnel
@@ -3615,41 +4043,80 @@ fn run_capnp_catalog(
                         };
                     }
                 }
-                // Funnel exchange first: a representative of the
-                // packing the fewest replicas stand on. That is how
-                // Leave includes Oh once Oh is on file. Otherwise a
-                // hole of the shared occupied-packing archive, or the
-                // fivefold residual if the archive is empty. Occupancy
-                // extras do not draw a random cluster.
+                // Funnel exchange first when Fiedler F>=2: a
+                // representative of another packing community. F=1
+                // leftover wells are the champion walk. Extra
+                // ArchiveHole is leftover-orthogonal to the occupied
+                // packing and archive. Occupancy extras do not draw a
+                // random cluster.
                 let other_family = {
                     if let CatalogSampleOutcome::Candidate(sparse) = cooperative
                         .try_sample_candidate(replica, SPARSE_SAMPLE_DRAW)
                         .expect("catalog sample access must preserve local execution")
                         && sparse.coordinates.len() == snapshot.current_state().len()
                     {
-                        let elsewhere = {
-                            #[cfg(feature = "featomic")]
-                            {
-                                snapshot.current_state().as_slice().is_none_or(|here| {
-                                    anneal_core::catalog::different_decaf_family(
-                                        here,
-                                        &sparse.coordinates,
-                                    )
-                                })
-                            }
-                            #[cfg(not(feature = "featomic"))]
-                            {
-                                true
-                            }
-                        };
+                        // Another packing, not another book cell: a draw
+                        // that only clears the cell grain hands the extra
+                        // an isomer of the packing it is trying to leave.
+                        anneal_core::catalog::include_packing_reference(&sparse.coordinates);
+                        anneal_core::catalog::offer_known_minimum(
+                            sparse.energy,
+                            &sparse.coordinates,
+                        );
+                        let elsewhere = snapshot.current_state().as_slice().is_none_or(|here| {
+                            anneal_core::catalog::different_packing_family(
+                                here,
+                                &sparse.coordinates,
+                            )
+                        });
                         elsewhere.then_some(sparse)
                     } else {
                         None
                     }
                 };
-                match occupancy_leave_target(other_family.is_some(), policy.packing_saturated) {
+                let p_new = leftover_birth_probability(
+                    policy.census.total_visits(),
+                    policy.census.singleton_basins().max(1),
+                );
+                let birth_draw = {
+                    // leave_quiet stands where the cloud-feed loop's step
+                    // index cannot reach: it counts checkpoints this
+                    // replica has spent without improving, so it advances
+                    // once per Leave decision and gives the draw a stream
+                    // that varies between consecutive Leaves from one
+                    // replica rather than only between replicas.
+                    let bits = (u64::from(replica) << 17)
+                        ^ (checkpoint_sequence as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+                        ^ (leave_quiet as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    (bits as f64) / (u64::MAX as f64)
+                };
+                count_leave += 1;
+                match occupancy_leave_by_birth(
+                    other_family.is_some(),
+                    policy.packing_saturated,
+                    policy.occupied_family_count as usize,
+                    policy.ei_exhausted,
+                    p_new,
+                    birth_draw,
+                    policy.leftover_dwell,
+                ) {
+                    OccupancyLeaveTarget::Walk => {
+                        count_walk += 1;
+                        // Nothing on the book to divide. The extra keeps
+                        // walking and the shared bias, deposited above,
+                        // holds it off the basins the others are on. That
+                        // is what coordination buys here; standing still
+                        // against one funnel is not.
+                        trace.adoption = SliceAdoption::Rejected;
+                        cooperative
+                            .record_slice(replica, trace)
+                            .expect("checkpoint trace must remain complete");
+                        return CheckpointAction::Continue;
+                    }
                     OccupancyLeaveTarget::OtherFamily => {
+                        count_other_family += 1;
                         let sparse = other_family.expect("other family is on file");
+                        anneal_core::catalog::include_packing_reference(&sparse.coordinates);
                         trace.proposal_family = ProposalFamily::CatalogSample;
                         trace.adoption = SliceAdoption::Adopted;
                         leave_path.clear();
@@ -3662,6 +4129,7 @@ fn run_capnp_catalog(
                         };
                     }
                     OccupancyLeaveTarget::ArchiveHole => {
+                        count_hole += 1;
                         trace.proposal_family = ProposalFamily::DescriptorHole;
                         if coop_wells_enabled {
                             remember_packing_well(
@@ -3674,35 +4142,23 @@ fn run_capnp_catalog(
                         let live = snapshot.current_state();
                         let live_slice = live.as_slice().unwrap_or(&[]);
                         let shoot_coords = leave_path.shoot_coordinates().unwrap_or(live_slice);
-                        let shoot_leftover =
-                            leave_path.shoot_leftover().unwrap_or(descriptor.as_slice());
-                        let hole = cooperative
-                            .try_descriptor_hole(
-                                replica,
-                                shoot_leftover.to_vec(),
-                                128,
-                                transport_rng.random(),
-                            )
-                            .expect("catalog hole access must preserve local execution");
-                        let local = leave_packing_state(
+                        // Leftover holes of the occupied packing are the
+                        // champion walk. Extra ArchiveHole is the first rung
+                        // of the packing ladder: a covering direction of the
+                        // DECAF feature pointed away from the packings on
+                        // file. The hop loop walks the rest of the ladder
+                        // when the quench lands back in the same packing.
+                        let index = archive_cover_index(replica, archive_hole_count);
+                        archive_hole_count += 1;
+                        let left = leave_packing_state(
                             ArrayView1::from(shoot_coords),
-                            0.35,
+                            snapshot.current_energy(),
                             &shared_wells,
                             coop_rcut,
                             coop_species.as_deref(),
+                            index,
                             &mut transport_rng,
                         );
-                        let left = match hole {
-                            CatalogHoleOutcome::Proposal(proposal) => step_toward_catalog_hole(
-                                ArrayView1::from(shoot_coords),
-                                &proposal.target,
-                                &descriptor_space,
-                                coop_species.as_deref(),
-                                run_cfg.length_scale,
-                            )
-                            .unwrap_or(local),
-                            _ => local,
-                        };
                         if left
                             .iter()
                             .zip(snapshot.current_state().iter())
@@ -3729,6 +4185,9 @@ fn run_capnp_catalog(
                     .try_boundary_crossing(replica, descriptor.clone(), transport_rng.random())
                     .expect("boundary-crossing access must preserve local execution")
                 {
+                    // A boundary crossing carries another chain's structure
+                    // too, so the invert learns the packing it sits in.
+                    anneal_core::catalog::include_packing_reference(&crossing.to);
                     if shared_bias_enabled {
                         pending_deposits.push(Array1::from(crossing.to.clone()));
                     }
@@ -3844,6 +4303,20 @@ fn run_capnp_catalog(
         checkpoint_interval,
         &mut checkpoint,
     );
+    // The policy layer's own tally, printed where the run ends rather
+    // than only on improvement lines: Leaves fire mostly in the quiet
+    // stretches after the last improvement, so a count carried on the
+    // personal-best line systematically misses the tail.
+    println!(
+        "  policy: leaves {count_leave} other {count_other_family} walk {count_walk} hole {count_hole} refused {leave_refused}"
+    );
+    let wall = occupancy_started.elapsed().as_secs_f64();
+    if let Some(rate) = hops_per_core_hour(outcome.hops as u64, wall, 1) {
+        println!(
+            "  hops-per-core-hour {rate:.1}  hops {}  wall {wall:.3}s",
+            outcome.hops
+        );
+    }
     let open_epoch = population_progress.epoch();
     let _ = population_call(cooperative.abstain_population(replica, open_epoch));
     if open_epoch != 0 {
@@ -3859,7 +4332,7 @@ fn run_capnp_catalog(
     let trace = cooperative.json_lines(&RunManifest {
         campaign,
         ensemble,
-        sharing: endpoint.is_some(),
+        sharing,
         engine: anneal_core::compatibility::EngineDescriptor::default(),
     });
     if let Ok(path) = std::env::var("CATALOG_TRACE") {

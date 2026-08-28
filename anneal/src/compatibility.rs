@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use eindir_core::ffi::{EINDIR_ABI_FEATURE_BATCH, EINDIR_ABI_FEATURE_GRADIENT, eindir_objective_t};
+
 /// Protocol family used by the anneal objective boundary.
 pub const PROTOCOL_FAMILY: &str = "anneal.objective";
 
@@ -11,7 +13,7 @@ pub const PROTOCOL_FAMILY: &str = "anneal.objective";
 pub struct ProtocolVersion {
     /// Wire-incompatible revision.
     pub major: u16,
-    /// Additive revision.
+    /// Additive revision bounded by the consumer's supported maximum.
     pub minor: u16,
 }
 
@@ -25,6 +27,10 @@ impl ProtocolVersion {
 /// Native objective bridge metadata shared by eindir-compatible consumers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AbiStamp {
+    /// Major ABI revision for the embedded eindir objective handle.
+    pub abi_major: u16,
+    /// Additive ABI revision for the embedded eindir objective handle.
+    pub abi_minor: u16,
     /// ABI layout revision for the embedded objective handle.
     pub layout_revision: u32,
     /// Major DLPack callback revision.
@@ -39,10 +45,12 @@ impl AbiStamp {
     /// The stamp required by the anneal-side bridge.
     pub const fn anneal_default() -> Self {
         Self {
+            abi_major: 1,
+            abi_minor: 0,
             layout_revision: 1,
             dlpack_major: 1,
             dlpack_minor: 0,
-            features: 0,
+            features: EINDIR_ABI_FEATURE_GRADIENT | EINDIR_ABI_FEATURE_BATCH,
         }
     }
 }
@@ -109,7 +117,7 @@ impl EngineDescriptor {
                 received: self.protocol.major,
             });
         }
-        if self.protocol.minor < expected_protocol.minor {
+        if self.protocol.minor > expected_protocol.minor {
             return Err(CompatibilityError::ProtocolMinor {
                 expected: expected_protocol.minor,
                 received: self.protocol.minor,
@@ -121,13 +129,25 @@ impl EngineDescriptor {
                 received: self.abi.layout_revision,
             });
         }
+        if self.abi.abi_major != expected_abi.abi_major {
+            return Err(CompatibilityError::AbiMajor {
+                expected: expected_abi.abi_major,
+                received: self.abi.abi_major,
+            });
+        }
+        if self.abi.abi_minor > expected_abi.abi_minor {
+            return Err(CompatibilityError::AbiMinor {
+                expected: expected_abi.abi_minor,
+                received: self.abi.abi_minor,
+            });
+        }
         if self.abi.dlpack_major != expected_abi.dlpack_major {
             return Err(CompatibilityError::DlpackMajor {
                 expected: expected_abi.dlpack_major,
                 received: self.abi.dlpack_major,
             });
         }
-        if self.abi.dlpack_minor < expected_abi.dlpack_minor {
+        if self.abi.dlpack_minor > expected_abi.dlpack_minor {
             return Err(CompatibilityError::DlpackMinor {
                 expected: expected_abi.dlpack_minor,
                 received: self.abi.dlpack_minor,
@@ -143,13 +163,113 @@ impl EngineDescriptor {
 
 impl Default for EngineDescriptor {
     fn default() -> Self {
-        Self::new(PROTOCOL_FAMILY, ProtocolVersion::new(1, 0), AbiStamp::anneal_default())
+        Self::new(
+            PROTOCOL_FAMILY,
+            ProtocolVersion::new(1, 0),
+            AbiStamp::anneal_default(),
+        )
     }
+}
+
+/// Validate the memory and numerical shape invariants required by an eindir
+/// objective before adapting it to an [`eindir_core::Objective`].
+///
+/// The handle is borrowed and no callback is invoked. Semantic metadata such
+/// as units and force sign requires the versioned objective descriptor tracked
+/// separately from the embedded binary handle.
+///
+/// # Safety
+///
+/// `objective` must point to a readable `eindir_objective_t` whose bound
+/// pointers reference `objective.dim` readable `f64` values.
+pub unsafe fn validate_eindir_objective(
+    objective: *const eindir_objective_t,
+    expected_dim: usize,
+) -> Result<(), CompatibilityError> {
+    if objective.is_null() {
+        return Err(CompatibilityError::ObjectiveNull);
+    }
+    if expected_dim == 0 {
+        return Err(CompatibilityError::ObjectiveDimension {
+            expected: 1,
+            received: 0,
+        });
+    }
+
+    let objective = unsafe { &*objective };
+    if objective.dim != expected_dim {
+        return Err(CompatibilityError::ObjectiveDimension {
+            expected: expected_dim,
+            received: objective.dim,
+        });
+    }
+    if objective.low.is_null() {
+        return Err(CompatibilityError::ObjectiveBoundsNull { bound: "low" });
+    }
+    if objective.high.is_null() {
+        return Err(CompatibilityError::ObjectiveBoundsNull { bound: "high" });
+    }
+
+    let low = unsafe { std::slice::from_raw_parts(objective.low, objective.dim) };
+    let high = unsafe { std::slice::from_raw_parts(objective.high, objective.dim) };
+    for (index, (&lower, &upper)) in low.iter().zip(high.iter()).enumerate() {
+        if !lower.is_finite() || !upper.is_finite() || lower > upper {
+            return Err(CompatibilityError::ObjectiveBoundsInvalid {
+                index,
+                lower: lower.to_string(),
+                upper: upper.to_string(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Reason an engine descriptor cannot be consumed.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CompatibilityError {
+    /// The supplied objective handle is null.
+    #[error("eindir objective handle is NULL")]
+    ObjectiveNull,
+    /// The objective dimension does not match the consumer's request.
+    #[error("objective dimension mismatch: expected {expected}, received {received}")]
+    ObjectiveDimension {
+        /// Dimension requested by the consumer.
+        expected: usize,
+        /// Dimension reported by the handle.
+        received: usize,
+    },
+    /// A required objective bound pointer is null.
+    #[error("eindir objective {bound} bounds are NULL")]
+    ObjectiveBoundsNull {
+        /// Bound pointer that is absent.
+        bound: &'static str,
+    },
+    /// An objective bound is non-finite or inverted.
+    #[error("invalid objective bounds at index {index}: lower={lower}, upper={upper}")]
+    ObjectiveBoundsInvalid {
+        /// Coordinate containing the invalid interval.
+        index: usize,
+        /// Lower bound rendered for a stable diagnostic.
+        lower: String,
+        /// Upper bound rendered for a stable diagnostic.
+        upper: String,
+    },
+    /// The embedded objective ABI major differs.
+    #[error("ABI major mismatch: expected {expected}, received {received}")]
+    AbiMajor {
+        /// Consumer-required ABI major revision.
+        expected: u16,
+        /// Producer-reported ABI major revision.
+        received: u16,
+    },
+    /// The producer is older than the requested additive ABI revision.
+    #[error("ABI minor too old: expected at least {expected}, received {received}")]
+    AbiMinor {
+        /// Consumer-required ABI minor revision.
+        expected: u16,
+        /// Producer-reported ABI minor revision.
+        received: u16,
+    },
     /// The producer belongs to another protocol family.
     #[error("protocol family mismatch: expected {expected}, received {received}")]
     ProtocolFamily {

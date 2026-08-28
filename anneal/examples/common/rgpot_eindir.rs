@@ -6,10 +6,11 @@
 
 #![allow(dead_code)]
 
-use eindir_core::ffi::{
-    eindir_core_abi_compatible, EindirObjectiveWrapper, eindir_objective_t,
-};
 use anneal_core::compatibility::{AbiStamp, EngineDescriptor, ProtocolVersion};
+use eindir_core::ffi::{
+    EindirObjectiveWrapper, eindir_core_abi_compatible, eindir_objective_descriptor,
+    eindir_objective_t,
+};
 use libloading::{Library, Symbol};
 use rgpot_core::eindir::{
     rgpot_eindir_abi_stamp, rgpot_potential_free_eindir, rgpot_potential_new_eindir,
@@ -111,6 +112,10 @@ fn descriptor_from_stamp(
         "rgpot.potentials",
         ProtocolVersion::new(1, 0),
         AbiStamp {
+            abi_major: u16::try_from(stamp.abi_major)
+                .expect("eindir ABI major fits the manifest type"),
+            abi_minor: u16::try_from(stamp.abi_minor)
+                .expect("eindir ABI minor fits the manifest type"),
             layout_revision: stamp.objective_layout,
             dlpack_major: u16::try_from(stamp.dlpack_major)
                 .expect("eindir DLPack major fits the manifest type"),
@@ -269,6 +274,8 @@ impl RgpotObjective {
             "rgpot/eindir ABI stamp is incompatible with anneal's eindir boundary"
         );
         let obj = unsafe { &*(self.pot as *const eindir_objective_t) };
+        let semantic_descriptor = unsafe { eindir_objective_descriptor(obj) };
+        assert!(!semantic_descriptor.is_null());
         unsafe { EindirObjectiveWrapper::new(obj) }
     }
 

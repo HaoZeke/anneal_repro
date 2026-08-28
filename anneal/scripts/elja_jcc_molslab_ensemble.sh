@@ -31,18 +31,22 @@ case $SOAP_MODE in
 esac
 
 ROOT=${LJ_ROOT:-$HOME/anneal-build}
+SOURCE_ROOT=${JCC_SOURCE_ROOT:-$ROOT}
 RGPOT=${RGPOT_ROOT:-$HOME/rgpot}
 CAMPAIGN=${MOLSLAB_CAMPAIGN:-jcc-2026-development}
 OUT_ROOT=${MOLSLAB_OUT:-$HOME/ljwork/jcc}
 CAPACITY=${BANK_CAPACITY:-30}
 SLICE=${BANK_SLICE:-500}
 SYNC_INTERVAL=${BANK_SYNC:-1}
+TARGET_TOLERANCE=1e-3
 REPLICAS=4
 TOTAL_BUDGET=$((PER_REPLICA_BUDGET * REPLICAS))
 SEED_BASE=$((${SEED_OFFSET_BASE:-0} + ENSEMBLE_INDEX * REPLICAS))
 ENSEMBLE="${SYSTEM}-${SOAP_MODE}-${ARM}-$(printf '%04d' "$ENSEMBLE_INDEX")"
 OUT="$OUT_ROOT/$CAMPAIGN/$SYSTEM/$ARM/$ENSEMBLE"
 SOURCE_COMMIT_FILE=${JCC_SOURCE_COMMIT_FILE:-$ROOT/SOURCE_COMMIT}
+RGPOT_SOURCE_COMMIT_FILE=${JCC_RGPOT_SOURCE_COMMIT_FILE:-$ROOT/RGPOT_SOURCE_COMMIT}
+RGPOT_PIXI_LOCK_SHA256_FILE=${JCC_RGPOT_PIXI_LOCK_SHA256_FILE:-$ROOT/RGPOT_PIXI_LOCK_SHA256}
 SERVER=$ROOT/target/release/examples/bank_server
 PEEK=$ROOT/target/release/examples/bank_peek
 CON=$ROOT/examples/fixtures/cuh2_fcc_slab.con
@@ -108,7 +112,52 @@ if [[ ! $SOURCE_COMMIT =~ ^[0-9a-f]{40}$ ]]; then
   echo "source commit record must contain one full Git object ID" >&2
   exit 1
 fi
+HEAD=$(git -C "$SOURCE_ROOT" rev-parse HEAD)
+if [[ $SOURCE_COMMIT != "$HEAD" ]]; then
+  echo "SOURCE_COMMIT=$SOURCE_COMMIT does not match HEAD=$HEAD" >&2
+  exit 2
+fi
+if ! (cd "$SOURCE_ROOT" && git diff --quiet HEAD --); then
+  echo "tracked source differs from HEAD=$HEAD" >&2
+  (cd "$SOURCE_ROOT" && git status --short >&2)
+  exit 2
+fi
+if [[ ! -s $ROOT/MOLSLAB_BUILD_SHA256SUMS ]]; then
+  echo "missing molecular build artifact seal: $ROOT/MOLSLAB_BUILD_SHA256SUMS" >&2
+  exit 2
+fi
+(cd "$ROOT" && sha256sum -c MOLSLAB_BUILD_SHA256SUMS)
+if [[ ! -s $RGPOT_SOURCE_COMMIT_FILE || ! -s $RGPOT_PIXI_LOCK_SHA256_FILE ]]; then
+  echo "missing rgpot source provenance below $ROOT" >&2
+  exit 2
+fi
+IFS= read -r RGPOT_SOURCE_COMMIT <"$RGPOT_SOURCE_COMMIT_FILE"
+IFS= read -r RGPOT_PIXI_LOCK_SHA256 <"$RGPOT_PIXI_LOCK_SHA256_FILE"
+if [[ ! $RGPOT_SOURCE_COMMIT =~ ^[0-9a-f]{40}$ || ! $RGPOT_PIXI_LOCK_SHA256 =~ ^[0-9a-f]{64}$ ]]; then
+  echo "invalid rgpot source provenance below $ROOT" >&2
+  exit 2
+fi
+RGPOT_HEAD=$(git -C "$RGPOT" rev-parse HEAD)
+if [[ $RGPOT_SOURCE_COMMIT != "$RGPOT_HEAD" ]]; then
+  echo "RGPOT_SOURCE_COMMIT=$RGPOT_SOURCE_COMMIT does not match HEAD=$RGPOT_HEAD" >&2
+  exit 2
+fi
+if ! git -C "$RGPOT" diff --quiet HEAD --; then
+  echo "rgpot tracked source differs from HEAD=$RGPOT_HEAD" >&2
+  git -C "$RGPOT" status --short >&2
+  exit 2
+fi
+RGPOT_LOCK_ACTUAL=$(sha256sum "$RGPOT/pixi.lock" | awk '{print $1}')
+if [[ $RGPOT_PIXI_LOCK_SHA256 != "$RGPOT_LOCK_ACTUAL" ]]; then
+  echo "rgpot Pixi lock digest does not match $RGPOT/pixi.lock" >&2
+  exit 2
+fi
 export LD_LIBRARY_PATH="${XTBLIB}:${IRA_LIB_DIR}:${GCCLIB}:${LD_LIBRARY_PATH:-}"
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export BLIS_NUM_THREADS=1
+export RAYON_NUM_THREADS=1
 for executable in "$BIN" "$SERVER" "$PEEK"; do
   if ldd "$executable" | grep -q "not found"; then
     echo "unresolved libraries in $executable" >&2
@@ -172,7 +221,7 @@ if [[ $ARM == shared ]]; then
 else
   for replica in 0 1 2 3; do
     start_bank "$OUT/bank-private-$replica"
-    private_endpoints[$replica]=$last_started_endpoint
+    private_endpoints[replica]=$last_started_endpoint
   done
   bank_topology=private_per_replica
 fi
@@ -184,7 +233,7 @@ for replica in 0 1 2 3; do
   (
     export SEED_OFFSET=$seed
     export TARGET_ENERGY=$TARGET
-    export TARGET_TOL=1e-3
+    export TARGET_TOL=$TARGET_TOLERANCE
     export BANK_SLICE=$SLICE
     export BANK_SYNC=$SYNC_INTERVAL
     export BANK_SHARING=$ARM
@@ -240,6 +289,14 @@ for replica in 0 1 2 3; do
   output=$worker/stdout.log
   test -s "$output"
   test ! -s "$worker/stderr.log"
+  if ! grep -F -q "capnp bank " "$output"; then
+    echo "replica $replica did not connect to its bank" >&2
+    exit 1
+  fi
+  if grep -F -q " own walk" "$output"; then
+    echo "replica $replica fell back to an unbanked walk" >&2
+    exit 1
+  fi
   grep -q "charged ${PER_REPLICA_BUDGET}" "$output"
   grep -q "arm ${label}" "$output"
   grep -q "encounter target=" "$output"
@@ -279,12 +336,15 @@ peek_sha256=$(sha256sum "$PEEK" | awk '{print $1}')
   printf 'aggregate_budget=%s\n' "$TOTAL_BUDGET"
   printf 'seed_base=%s\n' "$SEED_BASE"
   printf 'target_energy=%s\n' "$TARGET"
+  printf 'target_tolerance=%s\n' "$TARGET_TOLERANCE"
   printf 'bank_capacity=%s\n' "$CAPACITY"
   printf 'bank_slice=%s\n' "$SLICE"
   printf 'bank_topology=%s\n' "$bank_topology"
   printf 'bank_sync=charged_slices\n'
   printf 'bank_sync_interval=%s\n' "$SYNC_INTERVAL"
   printf 'source_commit=%s\n' "$SOURCE_COMMIT"
+  printf 'rgpot_source_commit=%s\n' "$RGPOT_SOURCE_COMMIT"
+  printf 'rgpot_pixi_lock_sha256=%s\n' "$RGPOT_PIXI_LOCK_SHA256"
   printf 'resolved_config_sha256=%s\n' "$resolved_config_sha256"
   printf 'binary_sha256=%s\n' "$binary_sha256"
   printf 'engine_sha256=%s\n' "$engine_sha256"
@@ -299,7 +359,6 @@ peek_sha256=$(sha256sum "$PEEK" | awk '{print $1}')
 } >"$OUT/run.manifest"
 
 touch "$OUT/TERMINAL_OK"
-(cd "$OUT" && find . -type f ! -name SHA256SUMS -print0 \
-  | sort -z \
-  | xargs -0 sha256sum >SHA256SUMS)
+mapfile -d '' artifacts < <(cd "$OUT" && find . -type f ! -name SHA256SUMS -print0 | sort -z)
+(cd "$OUT" && sha256sum "${artifacts[@]}" >SHA256SUMS)
 printf '%s\n' "$OUT"

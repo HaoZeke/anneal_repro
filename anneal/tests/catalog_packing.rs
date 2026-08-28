@@ -1,10 +1,16 @@
 use anneal_core::catalog::{
-    OccupancyCertificate, PACKING_MERGE, PACKING_MOVE_EPS, PackingBook, different_decaf_family,
+    OccupancyCertificate, OccupancyFold, PACKING_LINK, PACKING_MERGE, PACKING_MOVE_EPS,
+    PackingBook, different_decaf_family, include_packing_reference, leaves_packing,
     lens_ring_displacement, occupancy_fes_delta, occupancy_fes_from_histograms,
-    occupancy_landfold_floor, occupancy_retire_at, occupancy_ring_census, occupancy_ring_floor,
-    occupancy_ring_profile, packing_distance, packing_fingerprint, ring_leave_weight, same_packing,
+    occupancy_landfold_floor, occupancy_leave_new_class, occupancy_leave_new_packing,
+    occupancy_map_fold, occupancy_retire_at, occupancy_ring_census, occupancy_ring_floor,
+    occupancy_ring_profile, occupancy_sparsify_packing, packing_community_count, packing_distance,
+    packing_fingerprint, packing_link_labels, packing_reference_book, remember_packing_reference,
+    ring_leave_weight, same_packing, set_packing_references,
 };
-use ndarray::Array1;
+use anneal_core::methods::warm_lbfgs::WarmLbfgs;
+use anneal_core::potentials::{PairKind, PairPotential};
+use ndarray::{Array1, ArrayView1};
 
 fn load_xyz(text: &str) -> Array1<f64> {
     let coordinates = text
@@ -61,6 +67,25 @@ fn different_decaf_family_is_ico_versus_marks_not_an_ico_isomer() {
 }
 
 #[test]
+fn catalog_reference_refresh_does_not_count_a_well_arrival() {
+    let ico = load_xyz(include_str!("fixtures/lj75_ico.xyz"));
+    let ico = ico.as_slice().unwrap();
+    set_packing_references(Vec::new());
+
+    include_packing_reference(ico);
+    include_packing_reference(ico);
+    let refreshed = packing_reference_book();
+    assert_eq!(refreshed.len(), 1);
+    assert_eq!(refreshed[0].visits, 1);
+
+    remember_packing_reference(ico);
+    let arrived = packing_reference_book();
+    assert_eq!(arrived.len(), 1);
+    assert_eq!(arrived[0].visits, 2);
+    set_packing_references(Vec::new());
+}
+
+#[test]
 fn decaf_histogram_separates_lj75_marks_from_the_icosahedral_floor() {
     let ico = load_xyz(include_str!("fixtures/lj75_ico.xyz"));
     let marks = load_xyz(include_str!("fixtures/lj75_marks.xyz"));
@@ -108,6 +133,36 @@ fn leftover_first_wave_arrivals_are_not_saturated() {
     assert_eq!(first.n1, 48);
     assert!((first.unseen().unwrap() - 1.0).abs() < 1e-12);
     assert!(!first.saturated());
+    assert!(!first.chao1_complete());
+}
+
+#[test]
+fn packing_chao1_needs_no_singletons() {
+    use anneal_core::catalog::GoodTuringSample;
+    // n=20, n1=3, n2=0: leftover p0=0.15 is under the ceiling,
+    // Chao1 is unbounded, packing is not complete.
+    let leftover_ok = GoodTuringSample {
+        n: 20,
+        n1: 3,
+        n2: 0,
+    };
+    assert!(leftover_ok.saturated());
+    assert!(leftover_ok.chao1_unseen().is_none());
+    assert!(!leftover_ok.chao1_complete());
+    let complete = GoodTuringSample {
+        n: 20,
+        n1: 0,
+        n2: 4,
+    };
+    assert!(complete.chao1_complete());
+    assert_eq!(complete.chao1_unseen(), Some(0.0));
+    let bounded = GoodTuringSample {
+        n: 20,
+        n1: 4,
+        n2: 2,
+    };
+    assert!((bounded.chao1_unseen().unwrap() - 4.0).abs() < 1e-12);
+    assert!(!bounded.chao1_complete());
 }
 
 #[test]
@@ -146,6 +201,7 @@ fn packing_good_turing_uses_the_census_production_floor() {
     }
     let live = [ico.as_slice().unwrap(), oh.as_slice().unwrap()];
     assert!(book.families_saturated());
+    assert_eq!(book.well_sample().n1, 0);
     assert_eq!(book.certificate_family_count(live), 2);
     assert_eq!(
         book.occupied_among([ico.as_slice().unwrap(), ico.as_slice().unwrap()]),
@@ -270,6 +326,50 @@ fn landfold_floor_does_not_split_leftover_ico() {
     );
 }
 
+#[test]
+fn landfold_sparsify_collapses_leftover_ico_and_keeps_oh_as_a_hole() {
+    use anneal_core::catalog::PRODUCTION_MINIMUM_VISITS;
+    let ico = load_xyz(include_str!("fixtures/lj38_ico.xyz"));
+    let oh = load_xyz(include_str!("fixtures/lj38_fcc.xyz"));
+    let mut leftover = PackingBook::default();
+    leftover.observe(ico.as_slice().unwrap()).unwrap();
+    let ico_family = leftover
+        .family_of(&leftover.histogram(ico.as_slice().unwrap()).unwrap())
+        .unwrap();
+    for _ in 0..PRODUCTION_MINIMUM_VISITS {
+        leftover.credit_well(ico_family);
+    }
+    let leftover_map = occupancy_sparsify_packing(&leftover);
+    assert_eq!(leftover_map.communities, 1);
+    assert!(
+        !leftover_map.holes,
+        "a one-packing book with Chao1 well credits has no holes"
+    );
+
+    let mut book = PackingBook::default();
+    let ico_family = book.observe(ico.as_slice().unwrap()).unwrap();
+    book.observe(oh.as_slice().unwrap()).unwrap();
+    for _ in 0..PRODUCTION_MINIMUM_VISITS {
+        book.credit_well(ico_family);
+    }
+    let open = occupancy_sparsify_packing(&book);
+    assert_eq!(open.floor, 2);
+    assert_eq!(open.communities, 2);
+    assert!(
+        open.holes,
+        "Oh on the book with no well arrivals is a hole extras Leave into"
+    );
+
+    let oh_family = book
+        .family_of(&book.histogram(oh.as_slice().unwrap()).unwrap())
+        .unwrap();
+    for _ in 0..PRODUCTION_MINIMUM_VISITS {
+        book.credit_well(oh_family);
+    }
+    let closed = occupancy_sparsify_packing(&book);
+    assert!(!closed.holes, "both book packings credited closes holes");
+}
+
 fn rings(x: &Array1<f64>) -> (usize, usize, usize) {
     occupancy_ring_profile(x.as_slice().unwrap()).expect("cluster has three atoms")
 }
@@ -391,6 +491,17 @@ fn leftover_waiver_uses_book_families_not_live_rematch() {
         ),
         "Oh on the book is a second Boender cell; extras Leaving it must not waive leftover SOAP"
     );
+    assert!(
+        occupancy_retire_at(
+            OccupancyCertificate::MixingCertified,
+            true,
+            false,
+            true,
+            book.occupied_among([ico.as_slice().unwrap()]),
+            1
+        ),
+        "live rematch of last extras is not the book count; passing it would waive leftover"
+    );
 }
 
 #[test]
@@ -467,4 +578,163 @@ fn a_query_histogram_does_not_change_what_the_book_learns() {
     );
     assert_eq!(queried.visits(direct_family), direct.visits(direct_family));
     assert_eq!(queried.occupied_family_count(), 2);
+}
+
+#[test]
+fn switch_saturates_far_l1_asinh_does_not() {
+    let a = vec![1.0, 0.0, 0.0, 0.0];
+    let b = vec![0.0, 1.0, 0.0, 0.0];
+    let c = vec![0.0, 0.0, 0.0, 1.0];
+    let d_ab = packing_distance(&a, &b);
+    let d_ac = packing_distance(&a, &c);
+    assert!(d_ab > 0.0 && (d_ab - d_ac).abs() < 1e-12);
+    let far = vec![0.0, 0.0, 1.0, 0.0];
+    let d_near = packing_distance(&a, &b);
+    let d_far = packing_distance(&a, &far) + packing_distance(&b, &c);
+    assert!(d_far > d_near);
+    let sigma = d_near;
+    let sw_near = 1.0 - 1.0 / (1.0 + (d_near / sigma).powi(2));
+    let sw_far = 1.0 - 1.0 / (1.0 + ((10.0 * d_near) / sigma).powi(2));
+    let sw_farer = 1.0 - 1.0 / (1.0 + ((20.0 * d_near) / sigma).powi(2));
+    assert!(
+        (sw_farer - sw_far).abs() < 0.05,
+        "switch must flatten the far tail ({sw_far} vs {sw_farer})"
+    );
+    let as_far = (10.0_f64).asinh() / (2.0 * 1.0_f64.asinh());
+    let as_farer = (20.0_f64).asinh() / (2.0 * 1.0_f64.asinh());
+    assert!(
+        as_farer - as_far > 0.05,
+        "asinh must keep 10σ and 20σ ordered ({as_far} vs {as_farer})"
+    );
+}
+
+/// A quenched icosahedral isomer: a distinct minimum on the ico shelf.
+///
+/// One surface atom is moved and the structure relaxed, which is the move
+/// that isomerises a shell without unbuilding it. The search over sites and
+/// amplitudes is deterministic, and the result is checked to be a different
+/// minimum from the sealed floor and still on the shelf, so a test using this
+/// is never quietly comparing the floor with itself.
+fn lj75_ico_isomer() -> Array1<f64> {
+    let ico = load_xyz(include_str!("fixtures/lj75_ico.xyz"));
+    let potential = PairPotential::new(75, PairKind::LennardJones, 40.0);
+    let floor = potential.value_and_gradient(ico.view()).0;
+    let atoms = ico.len() / 3;
+    let mut centre = [0.0; 3];
+    for atom in 0..atoms {
+        for axis in 0..3 {
+            centre[axis] += ico[3 * atom + axis] / atoms as f64;
+        }
+    }
+    let mut surface: Vec<(usize, f64)> = (0..atoms)
+        .map(|atom| {
+            let radius = (0..3)
+                .map(|axis| (ico[3 * atom + axis] - centre[axis]).powi(2))
+                .sum::<f64>();
+            (atom, radius)
+        })
+        .collect();
+    surface.sort_by(|left, right| right.1.total_cmp(&left.1));
+    for &(atom, _) in surface.iter().take(8) {
+        for axis in 0..3 {
+            for step in 1..=6 {
+                let shift = 0.4 * f64::from(step);
+                for sign in [1.0, -1.0] {
+                    let mut start = ico.clone();
+                    start[3 * atom + axis] += sign * shift;
+                    let mut opt = WarmLbfgs::default();
+                    let (energy, relaxed, _) =
+                        opt.minimize(start.view(), 2000, |v: ArrayView1<f64>| {
+                            Some(potential.value_and_gradient(v))
+                        });
+                    if energy > floor + 1e-6 && energy < floor + 8.0 {
+                        return relaxed;
+                    }
+                }
+            }
+        }
+    }
+    panic!("no icosahedral isomer on the shelf under the surface-atom search");
+}
+
+#[test]
+fn a_packing_is_what_its_cells_chain_into_not_a_radius() {
+    let ico = load_xyz(include_str!("fixtures/lj75_ico.xyz"));
+    let marks = load_xyz(include_str!("fixtures/lj75_marks.xyz"));
+    let isomer = lj75_ico_isomer();
+    let mut book = PackingBook::default();
+    for state in [&ico, &marks, &isomer] {
+        book.observe(state.as_slice().unwrap());
+    }
+    let histograms: Vec<Vec<f64>> = [&ico, &marks, &isomer]
+        .into_iter()
+        .map(|state| book.histogram(state.as_slice().unwrap()).unwrap())
+        .collect();
+    let to_marks = packing_distance(&histograms[0], &histograms[1]);
+    let to_isomer = packing_distance(&histograms[0], &histograms[2]);
+    let funnel = anneal_core::funnel_bo::FunnelModel::new(0.15, 20.0, 1e-2);
+    let k_iso = funnel.similarity(
+        ndarray::Array1::from(histograms[0].clone()).view(),
+        ndarray::Array1::from(histograms[2].clone()).view(),
+    );
+    let k_marks = funnel.similarity(
+        ndarray::Array1::from(histograms[0].clone()).view(),
+        ndarray::Array1::from(histograms[1].clone()).view(),
+    );
+    assert!(
+        k_iso > k_marks,
+        "Hellinger kernel must rank ico-isomer {k_iso} closer than ico-Marks {k_marks}"
+    );
+    assert!(
+        to_marks > PACKING_MERGE,
+        "ico-Marks {to_marks} must clear the cell grain"
+    );
+    let labels = packing_link_labels(&histograms, PACKING_LINK);
+    assert_eq!(
+        labels[0], labels[2],
+        "a quenched ico isomer chains to ico: cell L1 {to_isomer}, ico-Marks {to_marks}"
+    );
+    assert_ne!(labels[0], labels[1], "Marks chains to neither");
+    assert_eq!(packing_community_count(&histograms), 2);
+}
+
+#[test]
+fn leave_accepts_marks_and_refuses_an_ico_isomer() {
+    let ico = load_xyz(include_str!("fixtures/lj75_ico.xyz"));
+    let marks = load_xyz(include_str!("fixtures/lj75_marks.xyz"));
+    let isomer = lj75_ico_isomer();
+    let ico = ico.as_slice().unwrap();
+    let references = vec![ico.to_vec()];
+    assert!(
+        leaves_packing(ico, marks.as_slice().unwrap(), &references),
+        "Marks is a packing the book does not hold"
+    );
+    assert!(
+        !leaves_packing(ico, isomer.as_slice().unwrap(), &references),
+        "an isomer of the occupied packing is not a Leave"
+    );
+    assert!(
+        occupancy_leave_new_packing(ico, marks.as_slice().unwrap()),
+        "the Leave accept fires on Marks"
+    );
+    assert!(
+        !occupancy_leave_new_packing(ico, isomer.as_slice().unwrap()),
+        "the Leave accept does not fire on an ico isomer"
+    );
+}
+
+#[test]
+fn the_cell_grain_adopts_the_isomer_the_packing_grain_refuses() {
+    let ico = load_xyz(include_str!("fixtures/lj75_ico.xyz"));
+    let isomer = lj75_ico_isomer();
+    let ico = ico.as_slice().unwrap();
+    let isomer = isomer.as_slice().unwrap();
+    assert!(
+        occupancy_leave_new_class(ico, isomer),
+        "the cell grain calls an ico isomer a new class, which is the leak"
+    );
+    assert!(
+        !occupancy_leave_new_packing(ico, isomer),
+        "the packing grain does not"
+    );
 }

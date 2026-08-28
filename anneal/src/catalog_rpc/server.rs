@@ -27,12 +27,13 @@ use crate::catalog::{
     AdmissionOutcome, AdmissionRejection, Archive, AttractorStrength, BasinCatalog, BasinCensus,
     BasinId, CHAMPION_RANK, CandidateRecord, CandidateValidator, Curiosity,
     DEFAULT_MIN_OCCUPIED_FAMILIES, FreshEvaluation, GoodTuringSample, INTERFACE_HORIZON,
-    InterfaceSeat, LEFTOVER_SAT_DWELL, MixingEvidence, PackingBook, PackingRole, QuenchStatus,
-    REDUCTION_FACTOR, SystemSignature, ValidatedCandidate, ValidatorConfig, WalkRecord,
-    euclidean_gradient_norm, explore_must_leave, invert_mixing, leftover_lambda,
-    occupancy_ei_exhausted, occupancy_family_floor, occupancy_fes_delta, occupancy_landfold_split,
-    occupancy_min_families, occupancy_ring_profile, occupancy_ring_split, occupant_rhat,
-    packing_role, promote_one_sided, prune, retis_exchange_adjacent, same_packing, seat_extras,
+    InterfaceSeat, MixingEvidence, PackingBook, PackingRole, QuenchStatus, REDUCTION_FACTOR,
+    SystemSignature, ValidatedCandidate, ValidatorConfig, WalkRecord, euclidean_gradient_norm,
+    explore_must_leave, invert_mixing, leftover_dwell_from_census, leftover_esty_stable,
+    leftover_lambda, occupancy_ei_exhausted, occupancy_family_floor, occupancy_fes_delta,
+    occupancy_landfold_split, occupancy_min_families, occupancy_ring_profile, occupancy_ring_split,
+    occupancy_sparsify_packing, occupant_rhat, packing_role, promote_one_sided, prune,
+    retis_exchange_adjacent, same_packing, seat_extras,
 };
 use crate::catalog_policy::proposal::farthest_hole;
 use crate::cooperative_search::ledger::{ChargeKind, CooperativeLedger, ReplicaLedgerEvent};
@@ -231,6 +232,27 @@ pub enum CatalogServerError {
     InvalidJournal(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OccupancyGtKey {
+    leftover_n: u64,
+    leftover_n1: u64,
+    packing_n: u64,
+    packing_n1: u64,
+    families: u32,
+    min_families: u32,
+    landfold_floor: usize,
+    ring_floor: usize,
+    fes_delta_bits: Option<u64>,
+    stop: bool,
+    communities: usize,
+    holes: bool,
+    fes_minima: usize,
+}
+
+/// Shared frontier ladder capacity. A ring: newest posts displace the
+/// oldest, so staleness is bounded by churn without wall clocks.
+const FRONTIER_POOL_CAP: usize = 256;
+
 #[derive(Clone)]
 struct ScientificState {
     signature: SystemSignature,
@@ -278,21 +300,39 @@ struct ScientificState {
     /// Fraction of the ensemble budget spent, which is what the archive
     /// radius anneals against.
     archive_progress: f64,
-    last_gt_report: Option<(
-        u64,
-        u64,
-        u64,
-        u64,
-        u32,
-        u32,
-        usize,
-        usize,
-        Option<u64>,
-        bool,
-    )>,
+    /// Folded book kept beside the version it was folded from.
+    ///
+    /// Single linkage over the cells is quadratic in their number and the
+    /// policy response asks for the fold four times, so a coordinator
+    /// serving 48 replicas spends its core folding a book that has not
+    /// changed. Recomputed only when the book moves.
+    sparsified: Option<(u64, crate::catalog::OccupancyBookMap)>,
+    /// EI verdict kept beside the FunnelModel version it was read from.
+    /// The sweep predicts at every observed site and is cubic in their
+    /// number; perf on a live 48-replica coordinator put
+    /// FunnelModel::predict at 74 percent of its cycles.
+    ei_verdict: Option<(u64, bool)>,
+    /// Worthwhile-community count beside the book and funnel versions it
+    /// was computed from. The count clones the folded map and every
+    /// occupied histogram and runs an EI predict per community; perf put
+    /// that at a fifth of the coordinator's cycles once the EI sweep
+    /// itself was cached.
+    worthwhile: Option<(u64, u64, usize)>,
+    /// Sizes of the candidate and catalog stores the funnel was last fed
+    /// from. Feeding it walks every candidate and every catalog entry and
+    /// clones a histogram per family into a map; perf put that map's clone
+    /// and drop at a quarter of the coordinator's cycles, with the
+    /// allocator behind it at two fifths. The observations are idempotent,
+    /// so while the stores have not grown there is nothing to feed.
+    fed_from: Option<(usize, usize, usize)>,
+    /// Landfold split beside the book version it was folded from. The
+    /// split clones every occupied histogram and runs a Torgerson MDS,
+    /// and occupancy_floor asks for it once per policy request.
+    landfold: Option<(u64, (usize, usize, usize))>,
+    last_gt_report: Option<OccupancyGtKey>,
     /// Leftover occupancy sample whose saturation state has been counted
     /// toward the retirement dwell.
-    last_leftover_dwell_sample: Option<(u64, u64)>,
+    last_leftover_dwell_sample: Option<(u64, u64, u64)>,
     leftover_sat_streak: u32,
     leftover_dwell: bool,
     funnel: crate::funnel_bo::FunnelModel,
@@ -308,25 +348,14 @@ struct CoordinatorState {
     maximum_sequence: BTreeMap<u32, u64>,
     ledger: Option<CooperativeLedger>,
     scientific: Option<ScientificState>,
+    /// Raw frontier excursion posts, shared across every replica.
+    frontier: std::collections::VecDeque<crate::catalog_rpc::CatalogFrontierPost>,
     /// A journal append failed after the live state had already moved,
     /// so a replay of the log no longer reproduces this coordinator.
     journal_broken: bool,
 }
 
 impl CoordinatorState {
-    fn snapshot_for_apply(&self) -> Self {
-        Self {
-            snapshot_version: self.snapshot_version,
-            census_visits: self.census_visits,
-            active_entries: self.active_entries,
-            requests: BTreeMap::new(),
-            maximum_sequence: self.maximum_sequence.clone(),
-            ledger: self.ledger.clone(),
-            scientific: self.scientific.clone(),
-            journal_broken: self.journal_broken,
-        }
-    }
-
     fn new(config: &ServerConfig) -> Result<Self, CatalogServerError> {
         let scientific = config
             .scientific
@@ -386,6 +415,11 @@ impl CoordinatorState {
                     drawn_from_by_replica: BTreeMap::new(),
                     archive: Archive::new(scientific.census_radius.max(1e-6), ARCHIVE_RADIUS_FLOOR),
                     archive_progress: 0.0,
+                    sparsified: None,
+                    ei_verdict: None,
+                    worthwhile: None,
+                    fed_from: None,
+                    landfold: None,
                     last_gt_report: None,
                     last_leftover_dwell_sample: None,
                     leftover_sat_streak: 0,
@@ -408,6 +442,7 @@ impl CoordinatorState {
             maximum_sequence: BTreeMap::new(),
             ledger,
             scientific,
+            frontier: std::collections::VecDeque::new(),
             journal_broken: false,
         })
     }
@@ -486,7 +521,7 @@ fn replay_journal(
         let request = decode_request(&bytes)
             .map_err(|error| CatalogServerError::InvalidJournal(error.to_string()))?;
         if !matches!(
-            apply_request(config, state, request),
+            apply_request(config, state, request, None),
             CatalogReply::Accepted(AcceptedReply {
                 duplicate: false,
                 ..
@@ -625,15 +660,78 @@ fn handle_connection(
                 continue;
             }
         };
-        let reply = process_request(config, &state, request)?;
+        // The expensive part of validation -- re-deriving the engine's own
+        // energy and descriptor for the posted coordinates -- has no
+        // dependency on anything CoordinatorState holds mutably: it is a
+        // pure function of the candidate and the run's fixed validator and
+        // evaluate closure. Cloning those two out under a lock this thread
+        // holds only for the clone, then calling the closure with no lock
+        // held at all, is what turns 48 chains serialized behind one core
+        // back into 48 chains actually running concurrently. The commit
+        // that follows still locks and still sees the live, current state;
+        // only the CPU-bound recompute moves off the lock.
+        let precomputed = candidate_needing_validation(&request.operation)
+            .map(|candidate| precompute_validation(&state, &request.identity, candidate));
+        let reply = process_request(config, &state, request, precomputed)?;
         write_reply(&mut stream, reply)?;
     }
+}
+
+/// The candidate one request's operation will send through
+/// [`validate_candidate`], if any -- the set of operations whose
+/// expensive descriptor recomputation this thread can do before ever
+/// taking the coordinator's lock for the request itself.
+fn candidate_needing_validation(operation: &CatalogOperation) -> Option<&CatalogCandidate> {
+    match operation {
+        CatalogOperation::PopulationSubmit { candidate, .. }
+        | CatalogOperation::RecordVisit { candidate }
+        | CatalogOperation::OfferCandidate { candidate } => Some(candidate),
+        CatalogOperation::RecordTransition {
+            destination: TransitionDestination::Resolved(candidate),
+            ..
+        } => Some(candidate),
+        _ => None,
+    }
+}
+
+/// Clone what validation needs under a brief lock, then run the
+/// expensive evaluation and the admission math with the lock released.
+/// `CandidateValidator`, the system signature, and the evaluate closure
+/// are all fixed for the run's lifetime, so nothing here can observe a
+/// state change another replica makes while this thread holds no lock,
+/// and the caller's later commit step still reads and writes the
+/// current shared state, not a stale copy of it.
+fn precompute_validation(
+    state: &Arc<Mutex<CoordinatorState>>,
+    identity: &CatalogIdentity,
+    candidate: &CatalogCandidate,
+) -> Result<ValidatedCandidate, ()> {
+    let (signature, validator, evaluate) = {
+        let locked = match state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let scientific = locked.scientific.as_ref().ok_or(())?;
+        (
+            scientific.signature.clone(),
+            scientific.validator.clone(),
+            Arc::clone(&scientific.evaluate),
+        )
+    };
+    validate_candidate(
+        &signature,
+        &validator,
+        evaluate.as_ref(),
+        identity,
+        candidate,
+    )
 }
 
 fn process_request(
     config: &ServerConfig,
     state: &Arc<Mutex<CoordinatorState>>,
     request: CatalogRequest,
+    mut precomputed: Option<Result<ValidatedCandidate, ()>>,
 ) -> Result<CatalogReply, String> {
     let mut state = match state.lock() {
         Ok(state) => state,
@@ -683,42 +781,29 @@ fn process_request(
             )
         });
     }
-    if matches!(request.operation, CatalogOperation::PolicyState { .. }) {
-        // Policy evidence applies to the live state: the snapshot the
-        // general path takes clones the whole scientific state, and this
-        // is the request every replica sends on every checkpoint. The
-        // price is that a failed append cannot be rolled back, so the
-        // coordinator stops serving instead of answering from a state
-        // its own log cannot reproduce.
-        let reply = apply_request(config, &mut state, request.clone());
-        if matches!(
-            reply,
-            CatalogReply::Accepted(AcceptedReply {
-                duplicate: false,
-                ..
-            })
-        ) && let Err(error) = append_journal(config, &request)
-        {
-            state.journal_broken = true;
-            return Err(error.to_string());
-        }
-        return Ok(reply);
-    }
-    let mut next = state.snapshot_for_apply();
-    let reply = apply_request(config, &mut next, request.clone());
+    // Every operation applies straight to the live state now, not to a
+    // clone taken up front and conditionally swapped in. That clone used
+    // to deep-copy the whole scientific state -- catalog, census,
+    // packing book, archive, every per-replica history -- on every
+    // single accepted request, paid once per request and growing with
+    // the run, for a guarantee only the disk-failure case ever used: if
+    // the journal append below fails, there is no live state to roll
+    // back to, so the coordinator marks itself broken and stops serving
+    // instead of answering from a state its own log cannot reproduce.
+    // PolicyState took exactly this trade first, because it is the
+    // request every replica sends on every checkpoint; every other
+    // operation now takes the same trade for the same reason.
+    let reply = apply_request(config, &mut state, request.clone(), precomputed);
     if matches!(
         reply,
         CatalogReply::Accepted(AcceptedReply {
             duplicate: false,
             ..
         })
-    ) {
-        append_journal(config, &request).map_err(|error| error.to_string())?;
-        if let Some(entry) = next.requests.remove(&key) {
-            state.requests.insert(key, entry);
-        }
-        next.requests = std::mem::take(&mut state.requests);
-        *state = next;
+    ) && let Err(error) = append_journal(config, &request)
+    {
+        state.journal_broken = true;
+        return Err(error.to_string());
     }
     Ok(reply)
 }
@@ -727,6 +812,7 @@ fn apply_request(
     config: &ServerConfig,
     state: &mut CoordinatorState,
     request: CatalogRequest,
+    mut precomputed: Option<Result<ValidatedCandidate, ()>>,
 ) -> CatalogReply {
     let rejection = identity_rejection(config, &request.identity).or_else(|| {
         (request.snapshot_version > state.snapshot_version)
@@ -864,7 +950,7 @@ fn apply_request(
                         draw ^ u64::from(request.identity.replica),
                     );
                     let picked = if scientific.funnel.len() >= 3 {
-                        highest_ei_family_entry(scientific)
+                        q_ei_family_entry(scientific, request.identity.replica)
                     } else {
                         sparsest_family_entry(scientific, &mut rng)
                     };
@@ -898,6 +984,28 @@ fn apply_request(
                     entry.validated(),
                     Some(entry.census_id()),
                 ));
+            }
+        }
+        CatalogOperation::PostFrontier { post } => {
+            // A post is banked, never validated as a minimum: it is a
+            // live excursion state and the census must not see it. The
+            // ring bounds staleness by churn.
+            if post.energy.is_finite()
+                && post.gap.is_finite()
+                && post.gap > 0.0
+                && !post.coordinates.is_empty()
+            {
+                if state.frontier.len() >= FRONTIER_POOL_CAP {
+                    state.frontier.pop_front();
+                }
+                state.frontier.push_back(post.clone());
+            }
+        }
+        CatalogOperation::DrawFrontier { draw } => {
+            if !state.frontier.is_empty() {
+                let index = usize::try_from(*draw % state.frontier.len() as u64)
+                    .expect("frontier index is bounded by pool length");
+                payload = AcceptedPayload::FrontierPost(state.frontier[index].clone());
             }
         }
         CatalogOperation::DescriptorHole {
@@ -1039,6 +1147,14 @@ fn apply_request(
                     ProtocolRejection::ValidationRejected,
                 );
             }
+            // Fold the book once for this response; the four consumers
+            // below would otherwise each pay for it.
+            // Packings an extra can actually be sent to: communities a walk
+            // has arrived in. The raw community count reaches two at the
+            // second cell, which is single linkage on a pair rather than on
+            // a cloud, and it sends extras between icosahedral cells that
+            // have simply not chained yet.
+            let occupied_packing_communities = worthwhile_communities(scientific);
             let (seat, frame_lambda) = assign_leftover_interfaces(
                 scientific,
                 request.identity.replica,
@@ -1075,7 +1191,7 @@ fn apply_request(
                     .values()
                     .filter(|seat| seat.rank != CHAMPION_RANK)
                     .count() as u32,
-                occupied_family_count: scientific.packing.occupied_family_count() as u32,
+                occupied_family_count: occupied_packing_communities as u32,
                 packing_saturated: packing_census_saturated(scientific),
                 leftover_dwell: leftover_census_dwell(scientific),
                 ei_exhausted: occupancy_funnel_ei_exhausted(scientific),
@@ -1091,7 +1207,9 @@ fn apply_request(
                     ProtocolRejection::ValidationRejected,
                 );
             };
-            let Ok(validated) = validate_candidate(scientific, &request.identity, candidate) else {
+            let Ok(validated) =
+                resolve_validation(&mut precomputed, scientific, &request.identity, candidate)
+            else {
                 return rejected(
                     state,
                     request.event_sequence,
@@ -1426,7 +1544,8 @@ fn apply_request(
         }
         CatalogOperation::RecordVisit { candidate } => {
             let census_visits = if let Some(scientific) = state.scientific.as_mut() {
-                let Ok(validated) = validate_candidate(scientific, &request.identity, candidate)
+                let Ok(validated) =
+                    resolve_validation(&mut precomputed, scientific, &request.identity, candidate)
                 else {
                     return rejected(
                         state,
@@ -1524,7 +1643,8 @@ fn apply_request(
             let (census_visits, active_entries, mutation) = if let Some(scientific) =
                 state.scientific.as_mut()
             {
-                let Ok(validated) = validate_candidate(scientific, &request.identity, candidate)
+                let Ok(validated) =
+                    resolve_validation(&mut precomputed, scientific, &request.identity, candidate)
                 else {
                     return rejected(
                         state,
@@ -1692,9 +1812,12 @@ fn apply_request(
             let outcome = match destination {
                 TransitionDestination::Unresolved => TransitionOutcome::Unresolved,
                 TransitionDestination::Resolved(candidate) => {
-                    let Ok(validated) =
-                        validate_candidate(scientific, &request.identity, candidate)
-                    else {
+                    let Ok(validated) = resolve_validation(
+                        &mut precomputed,
+                        scientific,
+                        &request.identity,
+                        candidate,
+                    ) else {
                         return rejected(
                             state,
                             request.event_sequence,
@@ -1834,6 +1957,81 @@ fn apply_request(
             };
             state.snapshot_version = snapshot_version;
         }
+        CatalogOperation::LedgerBatch { events } => {
+            let ordered = !events.is_empty()
+                && events.first().is_some_and(|event| {
+                    state
+                        .maximum_sequence
+                        .get(&request.identity.replica)
+                        .is_none_or(|maximum| event.sequence > *maximum)
+                })
+                && events
+                    .windows(2)
+                    .all(|pair| pair[0].sequence.checked_add(1) == Some(pair[1].sequence))
+                && events
+                    .last()
+                    .is_some_and(|event| event.sequence == request.event_sequence);
+            if !ordered {
+                return rejected(
+                    state,
+                    request.event_sequence,
+                    ProtocolRejection::ValidationRejected,
+                );
+            }
+            let Some(ledger) = state.ledger.as_ref() else {
+                return rejected(
+                    state,
+                    request.event_sequence,
+                    ProtocolRejection::ValidationRejected,
+                );
+            };
+            let mut staged = ledger.clone();
+            for event in events {
+                let Some(kind) = ChargeKind::from_wire_code(event.kind) else {
+                    return rejected(
+                        state,
+                        request.event_sequence,
+                        ProtocolRejection::ValidationRejected,
+                    );
+                };
+                if staged
+                    .record(ReplicaLedgerEvent {
+                        replica: request.identity.replica,
+                        sequence: event.sequence,
+                        kind,
+                        charged_calls: event.charged_calls,
+                        cumulative_charged: event.cumulative_charged,
+                    })
+                    .is_err()
+                {
+                    return rejected(
+                        state,
+                        request.event_sequence,
+                        ProtocolRejection::ValidationRejected,
+                    );
+                }
+            }
+            let aggregate_charged = staged.ensemble_total();
+            let Ok(event_count) = u64::try_from(events.len()) else {
+                return rejected(
+                    state,
+                    request.event_sequence,
+                    ProtocolRejection::ValidationRejected,
+                );
+            };
+            let Some(snapshot_version) = state.snapshot_version.checked_add(event_count) else {
+                return rejected(
+                    state,
+                    request.event_sequence,
+                    ProtocolRejection::ValidationRejected,
+                );
+            };
+            state.ledger = Some(staged);
+            if let Some(scientific) = state.scientific.as_mut() {
+                scientific.catalog.update_threshold(aggregate_charged);
+            }
+            state.snapshot_version = snapshot_version;
+        }
     }
     state
         .maximum_sequence
@@ -1855,23 +2053,48 @@ fn rejection_for_protocol_error(error: &ProtocolError) -> ProtocolRejection {
     }
 }
 
-fn validate_candidate(
+/// The precomputed evaluation if this request had one queued before the
+/// lock was taken, otherwise the original synchronous path: journal
+/// replay at startup calls `apply_request` directly with no separate
+/// precompute step, single-threaded, so recomputing here costs nothing
+/// it does not already pay and stays correct without one.
+fn resolve_validation(
+    precomputed: &mut Option<Result<ValidatedCandidate, ()>>,
     scientific: &ScientificState,
     identity: &CatalogIdentity,
     candidate: &CatalogCandidate,
 ) -> Result<ValidatedCandidate, ()> {
+    precomputed.take().unwrap_or_else(|| {
+        validate_candidate(
+            &scientific.signature,
+            &scientific.validator,
+            scientific.evaluate.as_ref(),
+            identity,
+            candidate,
+        )
+    })
+}
+
+fn validate_candidate(
+    signature: &SystemSignature,
+    validator: &CandidateValidator,
+    evaluate: &FreshEvaluator,
+    identity: &CatalogIdentity,
+    candidate: &CatalogCandidate,
+) -> Result<ValidatedCandidate, ()> {
     if candidate.producer_replica != identity.replica
-        || candidate.descriptor_schema_version != scientific.signature.descriptor.version
+        || candidate.descriptor_schema_version != signature.descriptor.version
         || candidate.census_basin.is_some()
     {
         return Err(());
     }
     // The worker already evaluated leftover SOAP. The book merges the
     // posted vector; the validator still checks length and finite
-    // values. Recomputing SOAP here serializes every replica behind
-    // one descriptor call.
+    // values. What follows used to recompute SOAP under the
+    // coordinator's lock, serializing every replica behind one
+    // descriptor call; the caller now runs this with no lock held.
     let record = CandidateRecord {
-        signature: scientific.signature.clone(),
+        signature: signature.clone(),
         producer_replica: candidate.producer_replica,
         coordinates: candidate.coordinates.clone(),
         cell: candidate.cell,
@@ -1889,9 +2112,8 @@ fn validate_candidate(
         event_sequence: candidate.event_sequence,
         seed: candidate.seed,
     };
-    scientific
-        .validator
-        .validate(&record, |coordinates| (scientific.evaluate)(coordinates))
+    validator
+        .validate(&record, |coordinates| evaluate(coordinates))
         .map_err(|_| ())
 }
 
@@ -2620,16 +2842,141 @@ fn highest_ei_family_entry(scientific: &mut ScientificState) -> Option<(usize, u
     best.map(|(_, family, slot)| (family, slot))
 }
 
-fn packing_census_saturated(scientific: &ScientificState) -> bool {
-    // Packing Good--Turing is the certificate. Leftover-SOAP arrivals
-    // keep hatching wells if the walk continues; that grain is the
-    // hole generator, not the stop. Coverage is not a stopping
-    // criterion either: its denominator grows as the archive radius
-    // anneals down.
-    scientific.packing.families_saturated()
+/// WAVE batch: greedy q-EI over packing families, then this replica
+/// takes assignment[replica % q]. Independent highest-EI would send
+/// every extra to the same family.
+fn q_ei_family_entry(scientific: &mut ScientificState, replica: u32) -> Option<(usize, usize)> {
+    let mut by_family: std::collections::BTreeMap<usize, (usize, Vec<f64>)> =
+        std::collections::BTreeMap::new();
+    let sites: Vec<(usize, Vec<f64>, Vec<f64>)> = scientific
+        .catalog
+        .entries()
+        .iter()
+        .enumerate()
+        .map(|(slot, entry)| {
+            (
+                slot,
+                entry.coordinates().to_vec(),
+                entry.descriptor().to_vec(),
+            )
+        })
+        .collect();
+    for (slot, coordinates, descriptor) in &sites {
+        let Some(histogram) = scientific.packing.histogram(coordinates) else {
+            continue;
+        };
+        let family = archive_cell(scientific, descriptor, coordinates).unwrap_or(*slot);
+        by_family.entry(family).or_insert((*slot, histogram));
+    }
+    if by_family.is_empty() {
+        return highest_ei_family_entry(scientific);
+    }
+    let candidates: Vec<(usize, Vec<f64>)> = by_family
+        .iter()
+        .map(|(family, (_, histogram))| (*family, histogram.clone()))
+        .collect();
+    let q = scientific.last_candidate_by_replica.len().max(1);
+    let order = scientific.funnel.assign_q_ei(&candidates, q);
+    if order.is_empty() {
+        return highest_ei_family_entry(scientific);
+    }
+    let family = order[replica as usize % order.len()];
+    by_family.get(&family).map(|(slot, _)| (family, *slot))
+}
+
+/// The folded book, recomputed only when the book has changed.
+fn sparsified_book(scientific: &mut ScientificState) -> &crate::catalog::OccupancyBookMap {
+    let version = scientific.packing.version();
+    let stale = scientific
+        .sparsified
+        .as_ref()
+        .is_none_or(|(held, _)| *held != version);
+    if stale {
+        let folded = occupancy_sparsify_packing(&scientific.packing);
+        scientific.sparsified = Some((version, folded));
+    }
+    &scientific
+        .sparsified
+        .as_ref()
+        .expect("the fold was just stored")
+        .1
+}
+
+fn packing_census_saturated(scientific: &mut ScientificState) -> bool {
+    // Packing completeness is Chao1 on the landfold-sparsified book.
+    // Leftover DECAF wells of one packing collapse to one community,
+    // so extras do not walk the force budget after that compacted
+    // census closes. Leftover-SOAP arrivals stay the hole generator
+    // while the sparsified book still has holes.
+    !sparsified_book(scientific).holes
+}
+
+/// Occupied packings the ensemble still has reason to station a replica in.
+///
+/// `packing_communities >= 2` was the test for "the surface is divided, so
+/// send the extra to the other half". Measured on LJ75 it is true from the
+/// second cell of every run and stays true: the walks quench into genuinely
+/// distinct amorphous minima and each is its own community at the packing
+/// grain, 10 and 11 of them by a few hundred funnel observations. Dividing
+/// an ensemble between an icosahedral funnel and ten amorphous minima 5 to
+/// 25 eps above its floor is dilution, not division of labour.
+///
+/// A community worth occupying is one the FunnelModel still expects
+/// improvement from. Jones, Schonlau and Welch (*J. Global Optim.* **1998**,
+/// *13*, 455) give \(\mathrm{EI}\to\max(f_{\min}-\mu,0)\) as
+/// \(\sigma\to0\), so a packing that has been observed and mined out
+/// scores at or below the model noise and drops out, while an unexplored one
+/// does not. When fewer than two qualify there is nothing to divide and the
+/// extra walks.
+fn worthwhile_communities(scientific: &mut ScientificState) -> usize {
+    let book = scientific.packing.version();
+    let funnel = scientific.funnel.version();
+    if let Some((held_book, held_funnel, count)) = scientific.worthwhile
+        && held_book == book
+        && held_funnel == funnel
+    {
+        return count;
+    }
+    let map = sparsified_book(scientific).clone();
+    let noise = scientific.funnel.noise;
+    let histograms: BTreeMap<usize, Vec<f64>> = scientific
+        .packing
+        .occupied_histograms()
+        .into_iter()
+        .collect();
+    let mut open: BTreeSet<usize> = BTreeSet::new();
+    for point in &map.points {
+        if point.wells == 0 || open.contains(&point.community) {
+            continue;
+        }
+        let Some(histogram) = histograms.get(&point.family) else {
+            continue;
+        };
+        let ei = scientific
+            .funnel
+            .expected_improvement(ndarray::Array1::from(histogram.clone()).view());
+        if ei.is_finite() && ei > noise {
+            open.insert(point.community);
+        }
+    }
+    let count = open.len();
+    scientific.worthwhile = Some((book, funnel, count));
+    count
 }
 
 fn occupancy_funnel_ei_exhausted(scientific: &mut ScientificState) -> bool {
+    let sizes = (
+        scientific.last_candidate_by_replica.len(),
+        scientific.best_candidate_by_replica.len(),
+        scientific.catalog.entries().len(),
+    );
+    if scientific.fed_from == Some(sizes)
+        && let Some((held, verdict)) = scientific.ei_verdict
+        && held == scientific.funnel.version()
+    {
+        return verdict;
+    }
+    scientific.fed_from = Some(sizes);
     let mut best: BTreeMap<usize, (Vec<f64>, f64)> = BTreeMap::new();
     {
         let packing = &scientific.packing;
@@ -2665,8 +3012,16 @@ fn occupancy_funnel_ei_exhausted(scientific: &mut ScientificState) -> bool {
             .funnel
             .observe(ndarray::Array1::from(histogram.clone()).view(), *energy);
     }
+    let version = scientific.funnel.version();
+    if let Some((held, verdict)) = scientific.ei_verdict
+        && held == version
+    {
+        return verdict;
+    }
     let max_ei = scientific.funnel.max_expected_improvement_at_data();
-    occupancy_ei_exhausted(max_ei, scientific.funnel.len(), scientific.funnel.noise)
+    let verdict = occupancy_ei_exhausted(max_ei, scientific.funnel.len(), scientific.funnel.noise);
+    scientific.ei_verdict = Some((version, verdict));
+    verdict
 }
 
 fn basin_packing_family(scientific: &ScientificState, basin: u64) -> Option<usize> {
@@ -2719,6 +3074,7 @@ fn occupancy_seam_floor(
             (
                 occupancy_family_floor(
                     Some(split.conductance),
+                    Some(split.algebraic_connectivity),
                     left_live.len(),
                     right_live.len(),
                     families.len() >= 2,
@@ -2734,7 +3090,19 @@ fn occupancy_seam_floor(
     }
 }
 
-fn occupancy_landfold_from_book(scientific: &ScientificState) -> (usize, usize, usize) {
+fn occupancy_landfold_from_book(scientific: &mut ScientificState) -> (usize, usize, usize) {
+    let version = scientific.packing.version();
+    if let Some((held, split)) = scientific.landfold
+        && held == version
+    {
+        return split;
+    }
+    let split = occupancy_landfold_uncached(scientific);
+    scientific.landfold = Some((version, split));
+    split
+}
+
+fn occupancy_landfold_uncached(scientific: &ScientificState) -> (usize, usize, usize) {
     let occupied = scientific.packing.occupied_histograms();
     let histograms: Vec<Vec<f64>> = occupied
         .iter()
@@ -2790,7 +3158,7 @@ fn occupancy_ring_from_book(scientific: &ScientificState) -> (usize, usize, usiz
     occupancy_ring_split(&profiles)
 }
 
-fn occupancy_floor(scientific: &ScientificState) -> usize {
+fn occupancy_floor(scientific: &mut ScientificState) -> usize {
     if std::env::var("CATALOG_MIN_FAMILIES")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -2798,12 +3166,20 @@ fn occupancy_floor(scientific: &ScientificState) -> usize {
     {
         return occupancy_min_families();
     }
-    occupancy_seam_floor(scientific).0
+    let fiedler = occupancy_seam_floor(scientific).0;
+    let landfold = occupancy_landfold_from_book(scientific).0;
+    // The book's community count is a hurdle, not a quota. Every other
+    // measured floor here is one or two, and single linkage can name many
+    // more packings than an ensemble has replicas to sit in: asking the live
+    // ensemble to occupy every packing the book has ever recorded is a floor
+    // no run can meet.
+    let peeled = sparsified_book(scientific).communities.clamp(1, 2);
+    fiedler.max(landfold).max(peeled)
 }
 
 fn leftover_census_dwell(scientific: &mut ScientificState) -> bool {
     let leftover = GoodTuringSample::from_counts(scientific.leftover_arrivals.values().copied());
-    let sample = (leftover.n, leftover.n1);
+    let sample = (leftover.n, leftover.n1, leftover.n2);
     if scientific.last_leftover_dwell_sample != Some(sample) {
         scientific.last_leftover_dwell_sample = Some(sample);
         if leftover.saturated() {
@@ -2812,15 +3188,23 @@ fn leftover_census_dwell(scientific: &mut ScientificState) -> bool {
             scientific.leftover_sat_streak = 0;
         }
     }
-    scientific.leftover_dwell =
-        usize::try_from(scientific.leftover_sat_streak).unwrap_or(0) >= LEFTOVER_SAT_DWELL;
+    scientific.leftover_dwell = leftover_dwell_from_census(
+        leftover.saturated(),
+        leftover_esty_stable(
+            leftover.n,
+            leftover.n1,
+            leftover.n2,
+            crate::catalog::PRODUCTION_MAX_UNSEEN_MASS,
+        ),
+        scientific.leftover_sat_streak,
+    );
     scientific.leftover_dwell
 }
 
 fn report_occupancy_gt(scientific: &mut ScientificState) {
     let leftover = GoodTuringSample::from_counts(scientific.leftover_arrivals.values().copied());
     let packing = scientific.packing.well_sample();
-    let families = scientific.packing.occupied_among(
+    let families = scientific.packing.occupied_packings_among(
         scientific
             .last_candidate_by_replica
             .values()
@@ -2829,24 +3213,39 @@ fn report_occupancy_gt(scientific: &mut ScientificState) {
     let (measured_floor, conductance, algebraic, seam_left, seam_right, seam_packings) =
         occupancy_seam_floor(scientific);
     let (landfold_floor, landfold_left, landfold_right) = occupancy_landfold_from_book(scientific);
+    let sparsified = sparsified_book(scientific).clone();
+    let sparsified_sample = sparsified.sample();
     let (ring_floor, ring_distinct, ring_n) = occupancy_ring_from_book(scientific);
     let fes_delta = occupancy_fes_delta(&scientific.packing.occupied_well_counts());
+    let fes_minima = sparsified.fes_minima;
     let min_families = occupancy_floor(scientific) as u32;
     let leftover_sat = leftover.saturated();
-    let packing_sat = packing.saturated();
+    let packing_sat = sparsified.saturated();
+    let sparsified_sat = packing_sat;
+    let cells = sparsified.cells;
+    // Whether a one-packing book is allowed to Walk. Without this on the
+    // record there is no way to tell a run where the gate fired from one
+    // where it never did, and the two look identical from outside.
+    let funnel_obs = scientific.funnel.len();
+    let occupied_communities = sparsified.occupied_communities;
+    let worthwhile = worthwhile_communities(scientific);
+    let ei_exhausted = occupancy_funnel_ei_exhausted(scientific);
     let stop = packing_sat && families >= min_families;
-    let key = (
-        leftover.n,
-        leftover.n1,
-        packing.n,
-        packing.n1,
+    let key = OccupancyGtKey {
+        leftover_n: leftover.n,
+        leftover_n1: leftover.n1,
+        packing_n: packing.n,
+        packing_n1: packing.n1,
         families,
         min_families,
         landfold_floor,
         ring_floor,
-        fes_delta.map(f64::to_bits),
+        fes_delta_bits: fes_delta.map(f64::to_bits),
         stop,
-    );
+        communities: sparsified.communities,
+        holes: sparsified.holes,
+        fes_minima,
+    };
     if scientific.last_gt_report == Some(key) {
         return;
     }
@@ -2856,6 +3255,10 @@ fn report_occupancy_gt(scientific: &mut ScientificState) {
         .map(|mass| format!("{mass:.4}"))
         .unwrap_or_else(|| "null".to_owned());
     let packing_p0 = packing
+        .unseen()
+        .map(|mass| format!("{mass:.4}"))
+        .unwrap_or_else(|| "null".to_owned());
+    let cell_p0 = cells
         .unseen()
         .map(|mass| format!("{mass:.4}"))
         .unwrap_or_else(|| "null".to_owned());
@@ -2869,7 +3272,7 @@ fn report_occupancy_gt(scientific: &mut ScientificState) {
         .map(|value| format!("{value:.4}"))
         .unwrap_or_else(|| "null".to_owned());
     println!(
-        "{{\"kind\":\"occupancy_gt\",\"leftover_n\":{},\"leftover_n1\":{},\"leftover_p0\":{},\"leftover_sat\":{},\"leftover_dwell\":{},\"packing_n\":{},\"packing_n1\":{},\"packing_p0\":{},\"packing_sat\":{},\"families\":{},\"min_families\":{},\"n_floor\":{},\"p0_ceiling\":{},\"conductance\":{},\"algebraic_connectivity\":{},\"seam_left\":{},\"seam_right\":{},\"seam_packings\":{},\"measured_floor\":{},\"landfold_floor\":{},\"landfold_left\":{},\"landfold_right\":{},\"ring_floor\":{},\"ring_distinct\":{},\"ring_n\":{},\"fes_delta\":{},\"stop\":{}}}",
+        "{{\"kind\":\"occupancy_gt\",\"leftover_n\":{},\"leftover_n1\":{},\"leftover_p0\":{},\"leftover_sat\":{},\"leftover_dwell\":{},\"packing_n\":{},\"packing_n1\":{},\"packing_p0\":{},\"packing_sat\":{},\"families\":{},\"min_families\":{},\"n_floor\":{},\"p0_ceiling\":{},\"conductance\":{},\"algebraic_connectivity\":{},\"seam_left\":{},\"seam_right\":{},\"seam_packings\":{},\"measured_floor\":{},\"landfold_floor\":{},\"landfold_left\":{},\"landfold_right\":{},\"ring_floor\":{},\"ring_distinct\":{},\"ring_n\":{},\"fes_delta\":{},\"fes_minima\":{},\"sparsified_n\":{},\"sparsified_n1\":{},\"sparsified_sat\":{},\"cell_n\":{},\"cell_n1\":{},\"cell_p0\":{},\"funnel_obs\":{},\"ei_exhausted\":{},\"occupied_communities\":{},\"worthwhile_communities\":{},\"landfold_holes\":{},\"landfold_communities\":{},\"shannon\":{:.4},\"shannon_ceiling\":{:.4},\"stop\":{}}}",
         leftover.n,
         leftover.n1,
         leftover_p0,
@@ -2896,9 +3299,56 @@ fn report_occupancy_gt(scientific: &mut ScientificState) {
         ring_distinct,
         ring_n,
         fes_delta_s,
+        fes_minima,
+        sparsified_sample.n,
+        sparsified_sample.n1,
+        sparsified_sat,
+        cells.n,
+        cells.n1,
+        cell_p0,
+        funnel_obs,
+        ei_exhausted,
+        occupied_communities,
+        worthwhile,
+        sparsified.holes,
+        sparsified.communities,
+        // How the arrivals are spread, not only how many communities were
+        // reached. A run can hold every community on the book and still
+        // put all but a handful of its arrivals in one of them, which is
+        // what a double funnel looks like from inside. The ceiling is the
+        // even spread.
+        sparsified.entropy(),
+        sparsified.entropy_ceiling(),
         stop,
     );
+    report_occupancy_landfold(&sparsified);
     let _ = std::io::Write::flush(&mut std::io::stdout());
+}
+
+fn report_occupancy_landfold(map: &crate::catalog::OccupancyBookMap) {
+    let mut points = String::new();
+    for (index, point) in map.points.iter().enumerate() {
+        if index > 0 {
+            points.push(',');
+        }
+        points.push_str(&format!(
+            "{{\"family\":{},\"community\":{},\"x\":{:.6},\"y\":{:.6},\"wells\":{}}}",
+            point.family, point.community, point.xy[0], point.xy[1], point.wells
+        ));
+    }
+    let sample = map.sample();
+    println!(
+        "{{\"kind\":\"occupancy_landfold\",\"floor\":{},\"left\":{},\"right\":{},\"communities\":{},\"holes\":{},\"fes_minima\":{},\"sparsified_n\":{},\"sparsified_n1\":{},\"points\":[{}]}}",
+        map.floor,
+        map.left,
+        map.right,
+        map.communities,
+        map.holes,
+        map.fes_minima,
+        sample.n,
+        sample.n1,
+        points
+    );
 }
 
 fn record_energy(scientific: &mut ScientificState, replica: u32, energy: f64) {

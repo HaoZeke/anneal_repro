@@ -1,6 +1,6 @@
 //! Limited-memory quasi-Newton relaxation whose curvature survives between calls.
 //!
-//! The solver is [`xtsci_optimize::Lbfgs`]: L-BFGS two-loop recursion
+//! The solver is [`rgmin::Lbfgs`]: L-BFGS two-loop recursion
 //! (Nocedal-Wright 7.4, scaling 7.20) with the strong Wolfe conditions
 //! (algorithms 3.5 and 3.6). This type is the hopping-chain handle: it
 //! keeps the pair history across relaxations, exposes `forget` when the
@@ -44,12 +44,12 @@
 //! recovers from, making a cost comparison count failures instead of work.
 
 use ndarray::{Array1, ArrayView1};
-use xtsci_optimize::{GradNorm, Lbfgs};
+use rgmin::{GradNorm, Lbfgs};
 
 /// L-BFGS with memory that persists across relaxations.
 ///
 /// Delegates the two-loop map and strong Wolfe search to
-/// [`xtsci_optimize::Lbfgs`]. Public fields are copied onto the inner
+/// [`rgmin::Lbfgs`]. Public fields are copied onto the inner
 /// solver at the start of each [`WarmLbfgs::minimize`] call.
 pub struct WarmLbfgs {
     inner: Lbfgs,
@@ -107,6 +107,16 @@ impl WarmLbfgs {
         self.inner.is_empty()
     }
 
+    /// Two-loop direction \(d=-Hg\) on the stored pairs.
+    pub fn two_loop(&self, g: ArrayView1<f64>) -> Array1<f64> {
+        self.inner.two_loop(g)
+    }
+
+    /// Store one accepted curvature pair.
+    pub fn record_pair(&mut self, s: Array1<f64>, y: Array1<f64>) {
+        self.inner.record(s, y);
+    }
+
     /// Relaxes `x0`, calling `fg` for value and gradient.
     ///
     /// `fg` returns `None` when the caller's budget is spent, which ends the
@@ -136,6 +146,30 @@ impl WarmLbfgs {
     /// so what it sees is always an accepted point with its value and gradient
     /// consistent. Stopping mid-search would return a trial step the optimizer
     /// had not adopted.
+    /// Relaxes `x0`, consulting `recognise` at each accepted iterate.
+    ///
+    /// The warm layer's face of [`rgmin::Lbfgs::minimize_recognized`]:
+    /// a recogniser that certifies where this descent ends -- a minimum
+    /// already on file whose catchment the iterate has entered -- ends the
+    /// relaxation with the stand-in and refunds the rest of the descent.
+    /// The flag separates refunded descents from completed ones, which is
+    /// what an auditing caller needs to estimate its recogniser's error
+    /// rate against the budget `Hop.refund_with_errors` prices.
+    pub fn minimize_recognized<F, R>(
+        &mut self,
+        x0: ArrayView1<f64>,
+        max_iter: usize,
+        fg: F,
+        recognise: R,
+    ) -> (f64, Array1<f64>, usize, bool)
+    where
+        F: FnMut(ArrayView1<f64>) -> Option<(f64, Array1<f64>)>,
+        R: FnMut(usize, f64, ArrayView1<f64>) -> Option<(f64, Array1<f64>)>,
+    {
+        self.sync();
+        self.inner.minimize_recognized(x0, max_iter, fg, recognise)
+    }
+
     pub fn minimize_watched<F, W>(
         &mut self,
         x0: ArrayView1<f64>,

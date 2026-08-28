@@ -226,8 +226,8 @@ pub enum CheckpointAction {
     },
     /// Occupancy certificate: stop this replica.
     ///
-    /// Inverted Gelman--Rubin mixing or Good--Turing catalog
-    /// saturation. A published energy is not this action.
+    /// Occupancy MixingCertified conjuncts. CatalogSaturated is
+    /// not this action. A published energy is not this action.
     Retire {
         /// `mixing` or `saturated`.
         reason: String,
@@ -1017,6 +1017,58 @@ where
         } else {
             None
         };
+    // The packing pile. Off unless asked for, because it costs a single
+    // linkage test the first time each basin is seen, and on unless the
+    // caller has a reason: the cell-grain pile alone has never taken an
+    // LJ75 chain out of the icosahedral funnel.
+    let mut pave: Option<crate::catalog::PackingPave> = std::env::var("CATALOG_PACKING_PAVE")
+        .is_ok_and(|value| value == "1")
+        .then(crate::catalog::PackingPave::new);
+    // The seam bank. Shares partial progress along the road out of the
+    // occupied packing: every accepted quench is offered by its DECAF
+    // distance from the run's floor, and a stuck chain restarts from the
+    // furthest banked structure instead of from the floor. Nothing here
+    // touches the acceptance rule -- that is what Hop.road_priced
+    // requires and what the community pile violated.
+    let mut seam: Option<crate::catalog::SeamBank> = std::env::var("CATALOG_SEAM_LADDER")
+        .is_ok_and(|value| value == "1")
+        .then(crate::catalog::SeamBank::new);
+    // How long a chain walks without improvement before it reseeds from
+    // the frontier. The splitting gain is per round: n p arrivals per
+    // stage only accumulates over repeated episodes, and a patience tied
+    // to the escape machinery's 5000 gives one or two episodes in a
+    // twelve-thousand-hop run, which is no ensemble at all. Basins here
+    // are about 8.5 accepted hops apart, so 800 quiet hops is roughly a
+    // hundred basins without improvement: locally exhausted, cheap to
+    // abandon for the frontier.
+    let seam_patience: usize = std::env::var("CATALOG_SEAM_PATIENCE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(800);
+    // Print the seam coordinate of every accepted hop, so whether the
+    // gap from the floor orders progress toward the other funnel is a
+    // measurement rather than an assumption: icosahedral isomers reach
+    // L1 0.56 from the floor while Marks sits at 0.4267, so a bank keyed
+    // on this coordinate may be holding sideways isomers as its
+    // frontier. Tracing a winning plain seed answers it.
+    let seam_trace = std::env::var("CATALOG_SEAM_TRACE").is_ok_and(|value| value == "1");
+    // Minima other chains have validated, held as (descriptor, energy,
+    // structure) so the return screen can recognise a descent into any of
+    // them. Recognition is monotone in this set and the acceptance still
+    // sees a real quenched energy, so widening it can only refund cost.
+    let shared_screen = std::env::var("CATALOG_SHARED_SCREEN").is_ok_and(|value| value == "1");
+    // The ensemble frontier ladder: raw doorway states ship out to the
+    // coordinator, and other chains' posts fold into this chain's seam
+    // bank, so the ladder holds population at every occupied stage of
+    // the road instead of one chain's private progress.
+    let frontier_exchange =
+        std::env::var("CATALOG_FRONTIER_EXCHANGE").is_ok_and(|value| value == "1");
+    let mut screen_bank: Vec<(Array1<f64>, f64, Array1<f64>)> = Vec::new();
+    let mut known_hits = 0usize;
+    // The run's own environment codebook, grown from every accepted
+    // recordable structure, so the trace can report each arrival's
+    // unseen-environment share before the arrival is added.
+    let mut trace_book = seam_trace.then(crate::catalog::PackingBook::default);
     let mut restarts = 0usize;
     let mut symmetrised = 0usize;
     let mut symmetry_gain = 0.0_f64;
@@ -1189,69 +1241,261 @@ where
                         })
                     });
                 }
-                let quenched = relax(ledger, state.view(), cfg.relax_steps);
-                let (proposal_energy, proposal_state) = quenched;
-                #[cfg(feature = "featomic")]
-                let family_changed = crate::catalog::is_occupancy_leave_action(&action)
-                    && from_state
-                        .as_slice()
-                        .zip(proposal_state.as_slice())
-                        .is_none_or(|(origin, trial)| {
-                            crate::catalog::different_decaf_family(origin, trial)
+                let leave_action = crate::catalog::is_occupancy_leave_action(&action);
+                let references = if leave_action {
+                    // The well being left is a cell of the packing being
+                    // left, and the accept needs the cloud those cells chain
+                    // into, not one representative of it.
+                    if let Some(here) = from_state.as_slice() {
+                        crate::catalog::remember_packing_reference(here);
+                    }
+                    crate::catalog::packing_references()
+                } else {
+                    Vec::new()
+                };
+                // The hill the invert raises has the width of the step the
+                // first rung takes, which is the step that reaches the first
+                // barrier at the softest curvature of this well. Goedecker's
+                // argument is the same one: an isotropic displacement has no
+                // preference for low barriers, and a length that suits one
+                // structure melts another.
+                let leave_depth = from_energy.abs() / (x.len() / 3).max(1) as f64;
+                let leave_sigma = if leave_action {
+                    grad.as_deref_mut()
+                        .and_then(|g| {
+                            crate::curvature::curvature_features(
+                                from_state.view(),
+                                |y| g(ledger, y),
+                                cfg.escape_lanczos_steps,
+                                cfg.escape_epsilon,
+                            )
+                        })
+                        .and_then(|features| {
+                            crate::known_basin::rung_rmsd(
+                                features.lambda_min,
+                                x.len() / 3,
+                                crate::known_basin::rung_barrier(leave_depth, 0),
+                            )
+                        })
+                        .unwrap_or(crate::known_basin::LEAVE_RUNG_RMSD)
+                } else {
+                    crate::known_basin::LEAVE_RUNG_RMSD
+                };
+                if leave_action {
+                    // Free energy, not depth. The cloud carries how often
+                    // this run has arrived on each packing, and the log of
+                    // that count times the temperature is the entropic half
+                    // of what holds a chain in a funnel. On LJ75 it is the
+                    // half that decides: the icosahedral shelf outnumbers
+                    // the decahedral well by orders of magnitude, so the
+                    // 1.21 eps the Marks structure wins on potential energy
+                    // is already lost at T = 0.8.
+                    //
+                    // The tempering scale is the temperature itself, which
+                    // makes the converged pile half the free energy and
+                    // leaves no knob that is not a temperature.
+                    let book = crate::catalog::packing_reference_book();
+                    crate::known_basin::arm_leave_free(
+                        from_state.view(),
+                        leave_sigma,
+                        &book,
+                        cfg.temperature,
+                        cfg.temperature,
+                    );
+                }
+                // Cover by FunnelModel EI of unquenched packing
+                // histograms, Thompson until the funnel has two
+                // landings. The fivefold residual is the last arm.
+                let leave_cover = if leave_action {
+                    let n = crate::catalog::cover_arm_count();
+                    let probes = crate::known_basin::propose_leave_covers(
+                        from_state.view(),
+                        &references,
+                        leave_depth,
+                        cfg.species.as_deref(),
+                        crate::catalog::LEAVE_EI_PROBES,
+                        rng,
+                        |trial| Some(relax(ledger, trial, 0).0),
+                    );
+                    crate::catalog::pick_leave_cover_ei(&probes, n, rng)
+                } else {
+                    hops
+                };
+                // The barrier ladder is the Leave that leaves. Measured
+                // from the sealed LJ75 icosahedral minimum: 32 of 32
+                // covering starts quenched to novel packings between
+                // -371 and -391. A Hessian min-mode climb from the same
+                // well is a surface rumple and returns to ico. The
+                // accumulated ridge is the second try when the ladder
+                // refuses; its ceiling is LEAVE_WALK_CLIMB times the
+                // depth per atom.
+                let quenched = if leave_action && leave_cover == crate::catalog::fivefold_arm() {
+                    let start =
+                        crate::soap::step_away_fivefold_measured(from_state.view(), leave_sigma);
+                    relax(ledger, start.view(), cfg.relax_steps)
+                } else if leave_action {
+                    // The climb on E+V is the Leave that leaves.
+                    //
+                    // Measured from the sealed LJ75 icosahedral minimum,
+                    // sixteen trials each: displacement along a packing
+                    // cover direction leaves 0 of 16 at any deposit from
+                    // 0.029 to 50.35 eps and any width up to the grain,
+                    // and twenty-four raw quenches dropped along one such
+                    // trajectory, which reaches 1.87 in DECAF distance
+                    // against a Marks separation of 0.4267, all returned
+                    // to the floor. The min-mode climb on the same biased
+                    // surface leaves 3 of 16, reaching 0.5333, past both
+                    // the grain and the road to Marks.
+                    //
+                    // A climb on the *raw* surface is the surface rumple:
+                    // it reports curvatures of -1e13 and calls the ridge
+                    // behind after one step, because a closed shell has no
+                    // soft mode to follow. On E+V the shell is not closed,
+                    // the deposit having put fifty eps into it, and the
+                    // curvature at the end of the climb measures 0.5218.
+                    // The Householder is suppressed for the duration: it
+                    // inverts the force along a direction guessed before
+                    // the climb starts, and a min-mode search finds its
+                    // own.
+                    let climbed = crate::known_basin::with_hill_only(|| {
+                        let mut activation = crate::methods::activation::Activation::default();
+                        activation.step = crate::known_basin::LEAVE_WALK_STEP;
+                        grad.as_deref_mut().and_then(|g| {
+                            crate::methods::activation::activate_from_origin(
+                                from_state.view(),
+                                from_state.view(),
+                                |v| {
+                                    let raw = g(ledger, v)?;
+                                    let energy = relax(ledger, v, 0).0;
+                                    Some(crate::known_basin::effective(v, energy, raw).1)
+                                },
+                                &activation,
+                            )
+                        })
+                    });
+                    let climbed = climbed.and_then(|outcome| {
+                        let (energy, landed) = crate::known_basin::with_disarmed(|| {
+                            relax(ledger, outcome.state.view(), cfg.relax_steps)
                         });
-                #[cfg(not(feature = "featomic"))]
-                let family_changed = true;
-                let leave = crate::catalog::occupancy_leave_adopt(&action, family_changed);
-                if leave == Some(crate::catalog::OccupancyLeaveAdopt::Refuse) {
-                    // Extra Leave stayed in the family. One hole and
-                    // quench returns to the same packing. Requench and
-                    // widen, then kick the packing null space. A box
-                    // start is not occupancy Leave.
-                    #[cfg(feature = "featomic")]
-                    let escaped = {
-                        let rcut = 3.5 * cfg.length_scale;
-                        let well = crate::featomic_hop::soap_cloud_mean(
-                            from_state.view(),
-                            rcut,
-                            cfg.species.as_deref(),
-                            None,
+                        let left = from_state.as_slice().zip(landed.as_slice()).is_some_and(
+                            |(origin, trial)| {
+                                crate::catalog::leaves_packing(origin, trial, &references)
+                            },
                         );
-                        let mut quench = |v: ArrayView1<f64>| relax(ledger, v, cfg.relax_steps).1;
-                        let left = crate::featomic_hop::leave_occupied_packing(
-                            state.view(),
-                            std::slice::from_ref(&well),
-                            rcut,
-                            cfg.species.as_deref(),
-                            None,
-                            &mut quench,
-                            rng,
-                        );
-                        let changed = from_state.as_slice().zip(left.as_slice()).is_none_or(
-                            |(origin, trial)| crate::catalog::different_decaf_family(origin, trial),
-                        );
-                        changed.then_some(left)
-                    };
-                    #[cfg(not(feature = "featomic"))]
-                    let escaped: Option<Array1<f64>> = None;
-                    if let Some(left) = escaped {
-                        let (le, lx) = relax(ledger, left.view(), 0);
-                        if quench_is_sane(cfg, le, lx.view()) {
-                            hops += 1;
-                            ledger.record(le, lx.view());
-                            let reached = identity.basin_of(lx.view());
-                            let from = here.unwrap_or_else(|| identity.basin_of(from_state.view()));
-                            feedback.observe(Some(from), reached);
-                            here = Some(reached);
-                            e = le;
-                            x = lx;
-                            accepted += 1;
-                            current_validation_gradient = None;
-                            bias.deposit(x.view(), cfg.temperature);
-                            continue;
+                        left.then_some((energy, landed))
+                    });
+                    if let Some(found) = climbed {
+                        found
+                    } else {
+                        let ladder = {
+                            let mut starts = Vec::with_capacity(crate::known_basin::LEAVE_RUNGS);
+                            for rung in 0..crate::known_basin::LEAVE_RUNGS {
+                                starts.push(crate::known_basin::leave_packing_rung_to(
+                                    from_state.view(),
+                                    leave_cover,
+                                    crate::known_basin::rung_barrier(leave_depth, rung),
+                                    &references,
+                                    cfg.species.as_deref(),
+                                    None,
+                                    |trial| Some(relax(ledger, trial, 0).0),
+                                ));
+                            }
+                            let mut quench =
+                                |trial: ArrayView1<f64>| relax(ledger, trial, cfg.relax_steps);
+                            crate::known_basin::leave_packing_starts(
+                                from_state.view(),
+                                &starts,
+                                &references,
+                                &mut quench,
+                            )
+                        };
+                        if let Some((energy, landed, _)) = ladder {
+                            (energy, landed)
+                        } else if let Some((energy, landed, _)) =
+                            crate::known_basin::leave_packing_ridge(
+                                from_state.view(),
+                                leave_cover,
+                                &references,
+                                cfg.species.as_deref(),
+                                None,
+                                leave_depth,
+                                cfg.relax_steps,
+                                |trial, steps| relax(ledger, trial, steps),
+                            )
+                        {
+                            (energy, landed)
+                        } else {
+                            relax(ledger, state.view(), cfg.relax_steps)
                         }
                     }
+                } else {
+                    relax(ledger, state.view(), cfg.relax_steps)
+                };
+                // The armed walk ends on a ridge, not in a well. What names
+                // the packing, and what the chain may move onto, is the raw
+                // minimum below it: a minimum of \(E+V\) is not a minimum
+                // of the potential, and a hill this Leave put there is not
+                // part of the landscape.
+                let (mut candidate_energy, mut candidate) = if leave_action {
+                    crate::known_basin::with_disarmed(|| {
+                        relax(ledger, quenched.1.view(), cfg.relax_steps)
+                    })
+                } else {
+                    quenched
+                };
+                let left_packing = |trial: &Array1<f64>| {
+                    from_state
+                        .as_slice()
+                        .zip(trial.as_slice())
+                        .is_some_and(|(origin, trial)| {
+                            crate::catalog::leaves_packing(origin, trial, &references)
+                        })
+                };
+                let walked_off = leave_action && left_packing(&candidate);
+                if leave_action {
+                    if let Some(trial) = candidate.as_slice() {
+                        let mut book = crate::catalog::PackingBook::default();
+                        if let Some(origin) = from_state.as_slice() {
+                            book.observe(origin);
+                        }
+                        if let Some(histogram) = book.histogram(trial) {
+                            crate::catalog::observe_leave(
+                                &histogram,
+                                candidate_energy,
+                                Some(leave_cover),
+                                walked_off,
+                            );
+                        }
+                    }
+                    crate::catalog::credit_action(
+                        crate::catalog::ACTION_LEAVE,
+                        walked_off || candidate_energy < from_energy - 1e-6,
+                    );
+                    // What this Leave actually left standing on the packing
+                    // it started from. The amplitude is set on the first
+                    // transformed evaluation, not at arm time, so it can
+                    // only be read once the walk has happened. The next
+                    // Leave from the same well scales its hill by it.
+                    if let Some((amplitude, _)) = crate::known_basin::lift()
+                        && let Some(here) = from_state.as_slice()
+                    {
+                        crate::catalog::credit_packing_deposit(here, amplitude);
+                    }
+                    crate::known_basin::disarm();
+                }
+                let (proposal_energy, proposal_state) = (candidate_energy, candidate);
+                #[cfg(not(feature = "featomic"))]
+                let walked_off = walked_off || leave_action;
+                let leave = crate::catalog::occupancy_leave_adopt(&action, walked_off);
+                if leave == Some(crate::catalog::OccupancyLeaveAdopt::Refuse) {
                     hops += 1;
                     continue;
+                }
+                if leave_action
+                    && walked_off
+                    && let Some(installed) = proposal_state.as_slice()
+                {
+                    crate::catalog::remember_packing_reference(installed);
                 }
                 if leave == Some(crate::catalog::OccupancyLeaveAdopt::HoleStep) {
                     // Zero descent steps: the chain takes the hole geometry
@@ -1753,6 +1997,48 @@ where
         // icosahedral shelf and cut LJ75 Marks from 10/48 to 4/48.
         // The ordinary screens stay on. Molecule and slab leftover
         // never hit this packing path.
+        if frontier_exchange && let Some(seam) = seam.as_mut() {
+            for (gap, energy, coordinates) in crate::catalog::drain_frontier_arrivals() {
+                seam.offer(gap, energy, &coordinates);
+            }
+        }
+        if shared_screen {
+            for (energy, coordinates) in crate::catalog::take_known_minima() {
+                if coordinates.len() == x.len() {
+                    let held = Array1::from(coordinates);
+                    screen_bank.push((bias.cv(held.view()), energy, held));
+                }
+            }
+        }
+        // A trial descending into a basin any chain has already validated
+        // is recognised here the same way a return to the incumbent is,
+        // and the stored minimum stands in for the rest of the descent:
+        // the Metropolis test still sees a real quenched energy for that
+        // basin, so the per-attempt rate is untouched and the remaining
+        // force calls are refunded.
+        let known_stand_in: Option<(f64, Array1<f64>)> = if shared_screen && !screen_bank.is_empty()
+        {
+            let ds = bias.cv(x_screen.view());
+            screen_bank
+                .iter()
+                .map(|(cv, energy, coords)| {
+                    let d: f64 = ds
+                        .iter()
+                        .zip(cv.iter())
+                        .map(|(p, q)| (p - q) * (p - q))
+                        .sum::<f64>()
+                        .sqrt();
+                    (d, energy, coords)
+                })
+                .filter(|(d, _, _)| *d < cfg.merge_radius)
+                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(_, energy, coords)| (*energy, coords.clone()))
+        } else {
+            None
+        };
+        if known_stand_in.is_some() {
+            known_hits += 1;
+        }
         let returning = cfg.return_screen && {
             let ds = bias.cv(x_screen.view());
             let dc = bias.cv(x.view());
@@ -1805,7 +2091,12 @@ where
         } else {
             e_screen > ledger.best + cfg.screen_margin
         };
-        let (e_new, x_new) = if returning
+        let (e_new, x_new) = if let Some((known_e, known_x)) = known_stand_in {
+            // The refund: the basin is on file, its minimum stands in for
+            // the descent, and the force calls the relaxation would have
+            // spent go to the next attempt instead.
+            (known_e, known_x)
+        } else if returning
             && cfg.return_polish > 0
             && (cfg.return_polish_after == 0 || ledger.spent() >= cfg.return_polish_after)
         {
@@ -1988,6 +2279,41 @@ where
         } else {
             None
         };
+        // Paving at the packing grain, beside the paving at the cell grain.
+        //
+        // BasinBias opens an account per cluster fingerprint, so every
+        // icosahedral isomer gets its own, and the icosahedral shelf of
+        // LJ75 holds hundreds of minima that the book splits into about
+        // thirty-two families. A quarter of an eps a visit, fragmented
+        // that far, never approaches the 8.69 eps between the funnels.
+        // The packing pile holds one account for the whole shelf, so
+        // arriving anywhere on it is expensive to the acceptance test.
+        //
+        // No walk out of the icosahedral minimum leaves it, measured; what
+        // reaches Marks is plain hopping, over a sequence of ordinary
+        // moves. Tilting that sequence is the lever the measurements leave
+        // standing.
+        let (pave_old, pave_new) = if let Some(pave) = pave.as_mut() {
+            let from = *here.get_or_insert_with(|| identity.basin_of(x.view()));
+            let reached = identity.basin_of(x_new.view());
+            let old = x
+                .as_slice()
+                .map(|slice| {
+                    pave.community(from as u64, slice);
+                    pave.potential(from as u64)
+                })
+                .unwrap_or(0.0);
+            let new = x_new
+                .as_slice()
+                .map(|slice| {
+                    pave.community(reached as u64, slice);
+                    pave.potential(reached as u64)
+                })
+                .unwrap_or(0.0);
+            (old, new)
+        } else {
+            (0.0, 0.0)
+        };
         let s_old = bias.cv(x.view());
         let s_new = bias.cv(x_new.view());
         // Biased rise. The bias is part of the landscape the chain walks; a
@@ -2009,7 +2335,7 @@ where
                 .as_ref()
                 .map(|sp| sp.potential(sp.cv(x_new.view()).view()))
                 .unwrap_or(0.0);
-        let delta = (e_new + v_new) - (e + v_old);
+        let delta = (e_new + v_new + pave_new) - (e + v_old + pave_old);
         // Unquenched trials are not answers. They still face Metropolis,
         // which is how the measured LJ38 run discovers basins from a
         // 25-step screen. Gating accept on recordable froze that path
@@ -2104,6 +2430,70 @@ where
         // driver.
         if accept {
             accepted += 1;
+            // Every accepted quench within the window is a candidate stage
+            // of the road out of the floor. Offered before the floor can
+            // move: a new incumbent redraws every gap, and the bank tolerates
+            // stale bands because only the frontier is ever read.
+            if seam_trace
+                && recordable
+                && let (Some(floor), Some(trial)) = (
+                    ledger
+                        .best_state
+                        .as_ref()
+                        .and_then(|b| b.as_slice().map(<[f64]>::to_vec)),
+                    x_new.as_slice(),
+                )
+            {
+                let gap = crate::catalog::packing_seam_gap(&floor, trial);
+                // The two template shares that separate the funnels on the
+                // sealed pair: FCC 0.013 against 0.120 and icosahedral
+                // 0.307 against 0.120. Whether the isomers smear across
+                // that separation the way they smeared across the DECAF
+                // gap is what the trace is for.
+                let novel = trace_book
+                    .as_mut()
+                    .and_then(|book| {
+                        let share = book.unseen_share(trial);
+                        book.observe(trial);
+                        share
+                    })
+                    .unwrap_or(f64::NAN);
+                println!(
+                    "{{\"kind\":\"seam_trace\",\"hop\":{hops},\"gap\":{gap:.4},\"e\":{e_new:.6},\"novel\":{novel:.4}}}"
+                );
+            }
+            if let Some(seam) = seam.as_mut()
+                && recordable
+                && e_new <= ledger.best + crate::catalog::SEAM_WINDOW
+                && let (Some(floor), Some(trial)) = (
+                    ledger
+                        .best_state
+                        .as_ref()
+                        .and_then(|b| b.as_slice().map(<[f64]>::to_vec)),
+                    x_new.as_slice(),
+                )
+            {
+                let gap = crate::catalog::packing_seam_gap(&floor, trial);
+                if seam.offer(gap, e_new, trial) && frontier_exchange {
+                    crate::catalog::offer_frontier_post(gap, e_new, trial);
+                }
+            }
+            // One arrival on the packing the chain has just moved onto.
+            // The pile is what makes returning to the icosahedral shelf
+            // expensive, and it only means anything if it counts arrivals
+            // the chain actually made.
+            if let Some(pave) = pave.as_mut()
+                && let Some(slice) = x_new.as_slice()
+            {
+                let reached = identity.basin_of(x_new.view());
+                pave.deposit(
+                    reached as u64,
+                    slice,
+                    cfg.bias_height,
+                    cfg.bias_gamma,
+                    cfg.temperature,
+                );
+            }
         }
         // A quarantined funnel is refused whatever the energy. Checked after
         // the acceptance test rather than instead of it, so the veto is
@@ -2446,6 +2836,29 @@ where
             if funnels.pending() >= cfg.funnel_period && funnels.len() >= 8 {
                 funnel_split = funnels.split().ok();
             }
+        }
+        // A stuck chain restarts from the shared frontier rather than
+        // symmetrising or escaping in place. This is the cloning step of
+        // the seam ladder: the stage the ensemble has already reached is
+        // restored to full population before the next attempt, so the
+        // frontier arrival rate stays constant in the depth of the road
+        // instead of decaying by one factor per stage
+        // (Hop.cloning_dominates). The jump replaces the state and its
+        // energy and nothing else; Metropolis continues raw.
+        if quiet >= seam_patience
+            && let Some(bank) = seam.as_ref()
+            && let Some((_, frontier_energy, frontier_state)) =
+                bank.restart(0.25, rng.random::<f64>())
+            && frontier_state.len() == x.len()
+        {
+            x = Array1::from(frontier_state.to_vec());
+            e = frontier_energy;
+            here = None;
+            current_validation_gradient = None;
+            quiet = 0;
+            longest_quiet = 0;
+            restarts += 1;
+            continue;
         }
         if cfg.symmetrise_on_stall && stuck {
             let soap_spec = crate::soap::SoapSpec {

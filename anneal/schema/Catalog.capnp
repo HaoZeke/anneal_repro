@@ -43,6 +43,16 @@ struct LedgerEvent {
   cumulativeCharged @2 :UInt64;
 }
 
+# One exact charged-work boundary carried inside a replay-safe batch.
+# The sequence remains in the replica's global request namespace, so
+# batching changes transport cost without changing ledger identity.
+struct LedgerBatchEvent {
+  eventSequence @0 :UInt64;
+  kind @1 :UInt16;
+  chargedCalls @2 :UInt64;
+  cumulativeCharged @3 :UInt64;
+}
+
 struct DescriptorHoleRequest {
   current @0 :List(Float64);
   samples @1 :UInt32;
@@ -295,7 +305,22 @@ struct CatalogRequest {
     observerStatus @17 :Void;
     bridgeAssignment @18 :UInt64;
     bridgeCrossing @19 :BridgeCrossingRequest;
+    postFrontier @20 :FrontierPost;
+    drawFrontier @21 :UInt64;
+    ledgerBatch @22 :List(LedgerBatchEvent);
   }
+}
+
+# A raw, unquenched excursion state on the road out of the occupied
+# floor: the ensemble's forward-flux ladder shares these so a stuck
+# chain can restart from live progress instead of walking the whole
+# road alone. Never a minimum; never enters the census.
+struct FrontierPost {
+  gap @0 :Float64;
+  energy @1 :Float64;
+  coordinates @2 :List(Float64);
+  producerReplica @3 :UInt32;
+  postedSequence @4 :UInt64;
 }
 
 enum RejectionKind {
@@ -336,6 +361,7 @@ struct AcceptedReply {
     boundaryCrossing @11 :BoundaryCrossingReply;
     coordinatorStatus @12 :CoordinatorStatus;
     bridgeAssignment @13 :BridgeAssignment;
+    frontierPost @14 :FrontierPost;
   }
   aggregateCharged @7 :UInt64;
   aggregateBudget @8 :UInt64;

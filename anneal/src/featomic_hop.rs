@@ -871,12 +871,17 @@ pub fn in_stored_well(
             .any(|w| w.len() == mu.len() && soap_l2_pack(mu.view(), w.view()) <= SOAP_PACK_MERGE)
 }
 
-/// Leave an occupied packing: hole, quench, keep the quench only when
-/// DECAF says it is a different family. Leftover-SOAP off-well is not
-/// a family change. Failed family attempts kick mean SOAP off the
+/// Leave an occupied packing: hole, quench, keep the quench only when the
+/// trial chains to no packing on file. Off-well is not a packing change and
+/// neither is another isomer. Failed attempts kick mean SOAP off the
 /// occupied packing. A dead kick stays at the origin so
 /// [`crate::catalog::occupancy_leave_adopt`] Refuse does not install a
-/// same-family hole.
+/// same-packing hole.
+///
+/// This is the leftover-SOAP hole generator, and the hop loop no longer
+/// reaches for it on a refused Leave: a hole of the occupied packing
+/// quenches into the occupied packing.
+/// [`crate::known_basin::leave_packing_ladder`] is the escalation.
 pub fn leave_occupied_packing<R, Q>(
     x: ArrayView1<f64>,
     wells: &[Array1<f64>],
@@ -900,7 +905,7 @@ where
         let q = quench(y.view());
         let origin = x.as_slice().unwrap_or(&[]);
         let trial = q.as_slice().unwrap_or(&[]);
-        if crate::catalog::different_decaf_family(origin, trial) {
+        if crate::catalog::occupancy_leave_new_packing(origin, trial) {
             return q;
         }
         cur = q;
@@ -968,6 +973,61 @@ fn packing_kick<R: Rng + ?Sized>(
         crate::catalog::lens_ring_displacement(coords, delta);
     }
     pin_frozen(x, scale_to_cap(x, dr, rmsd), mobile)
+}
+
+/// Extra ArchiveHole: one SoftSaddle covering direction around the
+/// occupied minimum, then the existing RMSD cap.
+///
+/// Plasencia Gutiérrez, M.; Argáez, C.; Jónsson, H. Improved Minimum
+/// Mode Following Method for Finding First Order Saddle Points.
+/// *J. Chem. Theory Comput.* **2017**, *13* (1), 125-134.
+/// <https://doi.org/10.1021/acs.jctc.5b01216>
+/// (ookcite ACS bibliography). Gaussian kicks reconverge on the same
+/// exit; an even covering of \(S^{3N-1}\) does not. Champion leftover
+/// walks isomers of the occupied packing (`step_into_hole` of its
+/// wells). This start is leftover-orthogonal to that walk: a Cartesian
+/// direction from the covering, not a packing-mean \(\nu=3\) increment.
+/// Species unused. No named morphology.
+pub fn leave_archive_hole<R: Rng + ?Sized>(
+    x: ArrayView1<f64>,
+    rcut: f64,
+    species: Option<&[u32]>,
+    mobile: Option<&[usize]>,
+    rmsd: f64,
+    rng: &mut R,
+) -> Array1<f64> {
+    leave_archive_hole_at(x, rcut, species, mobile, rmsd, None, rng)
+}
+
+/// [`leave_archive_hole`] on covering direction `cover_index`.
+///
+/// `None` draws an index from `rng` so a lone call is still a
+/// covering point, not a Gaussian. Occupancy extras pass
+/// `replica + leave_count * wave` so the wave does not share one
+/// direction.
+pub fn leave_archive_hole_at<R: Rng + ?Sized>(
+    x: ArrayView1<f64>,
+    rcut: f64,
+    species: Option<&[u32]>,
+    mobile: Option<&[usize]>,
+    rmsd: f64,
+    cover_index: Option<usize>,
+    rng: &mut R,
+) -> Array1<f64> {
+    let _ = (rcut, species);
+    let dim = x.len();
+    if dim < 3 {
+        return x.to_owned();
+    }
+    let n_cover = crate::hypersphere::default_cover_size();
+    let index = cover_index.unwrap_or_else(|| rng.random_range(0..n_cover.max(1)));
+    let direction = crate::hypersphere::cover_direction(n_cover, dim, index);
+    let placed =
+        crate::hypersphere::place_around(x.as_slice().unwrap_or(&[]), &direction, rmsd, mobile);
+    if placed.len() != dim {
+        return x.to_owned();
+    }
+    Array1::from(placed)
 }
 
 /// SOAP hop through featomic `soap_power_spectrum`.
@@ -1469,6 +1529,31 @@ mod tests {
         assert!(
             distance >= SOAP_PACK_ESCAPE,
             "hole step stopped {distance} from the well it left, inside the escape {SOAP_PACK_ESCAPE}"
+        );
+    }
+
+    #[test]
+    fn leave_archive_hole_is_a_covering_start() {
+        let x = Array1::from(vec![
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 0.866, 0.0, 0.5, 0.289, 0.816,
+        ]);
+        let mut rng = StdRng::seed_from_u64(7);
+        let y = leave_archive_hole_at(x.view(), 3.5, None, None, 0.35, Some(0), &mut rng);
+        let z = leave_archive_hole_at(x.view(), 3.5, None, None, 0.35, Some(1), &mut rng);
+        let r = crate::hypersphere::all_atom_rmsd(
+            x.as_slice().expect("coords"),
+            y.as_slice().expect("placed"),
+        );
+        assert!((r - 0.35).abs() < 1e-9, "covering start rmsd {r}");
+        let split: f64 = y
+            .iter()
+            .zip(z.iter())
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+            .sqrt();
+        assert!(
+            split > 0.1,
+            "two covering indices must not share a start, split={split}"
         );
     }
 

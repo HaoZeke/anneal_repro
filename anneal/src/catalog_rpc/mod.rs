@@ -17,7 +17,7 @@ pub mod mailbox;
 pub mod server;
 
 /// Wire protocol version accepted by this release.
-pub const PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = 13;
 /// `Sample` draw that returns the active-catalog incumbent.
 pub const INCUMBENT_SAMPLE_DRAW: u64 = u64::MAX;
 
@@ -73,6 +73,38 @@ pub struct CatalogCandidate {
     pub seed: u64,
     /// Coordinator-assigned fixed-census basin for returned representatives.
     pub census_basin: Option<u64>,
+}
+
+/// A raw, unquenched excursion state on the road out of the occupied
+/// floor. The ensemble's forward-flux ladder shares these so a stuck
+/// chain restarts from live progress instead of walking the whole road
+/// alone (`Hop.cloning_dominates`); a post is never a minimum and
+/// never enters the census.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalogFrontierPost {
+    /// DECAF L1 gap from the producer's floor at capture.
+    pub gap: f64,
+    /// Raw energy at capture, unquenched by construction.
+    pub energy: f64,
+    /// Cartesian coordinates of the live excursion state.
+    pub coordinates: Vec<f64>,
+    /// Replica that walked there.
+    pub producer_replica: u32,
+    /// Producer event sequence at the post, for freshness accounting.
+    pub posted_sequence: u64,
+}
+
+/// One exact charged-work boundary carried inside a replay-safe batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogLedgerEvent {
+    /// Replica-global request sequence assigned to this boundary.
+    pub sequence: u64,
+    /// Stable [`crate::cooperative_search::ledger::ChargeKind`] wire code.
+    pub kind: u16,
+    /// Potential calls charged at this boundary.
+    pub charged_calls: u64,
+    /// Replica charged counter including this boundary.
+    pub cumulative_charged: u64,
 }
 
 /// Resolved or unresolved result of one action-labelled perturb--quench step.
@@ -196,6 +228,11 @@ pub enum CatalogOperation {
         /// Replica counter including this event.
         cumulative_charged: u64,
     },
+    /// Submit consecutive exact charged-work events in one durable request.
+    LedgerBatch {
+        /// Boundaries in strictly increasing replica request order.
+        events: Vec<CatalogLedgerEvent>,
+    },
     /// Submit one validated representative to a synchronous population epoch.
     PopulationSubmit {
         /// Charged-work synchronization epoch.
@@ -231,6 +268,16 @@ pub enum CatalogOperation {
     BridgeCrossing {
         /// Crossing record: bridge, regions, descriptor, state, energy.
         crossing: BridgeCrossingRecord,
+    },
+    /// Post one raw frontier excursion state to the shared ladder.
+    PostFrontier {
+        /// The live excursion state and its gap.
+        post: CatalogFrontierPost,
+    },
+    /// Draw one shared frontier post, if any is banked.
+    DrawFrontier {
+        /// Explicit deterministic random draw.
+        draw: u64,
     },
     /// Record one action-conditioned transition from the replica's live basin.
     RecordTransition {
@@ -579,6 +626,8 @@ pub enum AcceptedPayload {
     CoordinatorStatus(CoordinatorStatus),
     /// A bridge segment assignment for the requesting replica.
     BridgeAssignment(BridgeAssignmentRecord),
+    /// One shared frontier excursion state from the ladder.
+    FrontierPost(CatalogFrontierPost),
 }
 
 /// Accepted coordinator response.
@@ -730,6 +779,16 @@ pub fn encode_request(request: &CatalogRequest) -> Result<Vec<u8>, ProtocolError
             ledger.set_charged_calls(*charged_calls);
             ledger.set_cumulative_charged(*cumulative_charged);
         }
+        CatalogOperation::LedgerBatch { events } => {
+            let mut batch = operation.init_ledger_batch(events.len() as u32);
+            for (index, event) in events.iter().enumerate() {
+                let mut wire = batch.reborrow().get(index as u32);
+                wire.set_event_sequence(event.sequence);
+                wire.set_kind(event.kind);
+                wire.set_charged_calls(event.charged_calls);
+                wire.set_cumulative_charged(event.cumulative_charged);
+            }
+        }
         CatalogOperation::PopulationSubmit { epoch, candidate } => {
             let mut submission = operation.init_population_submit();
             submission.set_epoch(*epoch);
@@ -749,6 +808,21 @@ pub fn encode_request(request: &CatalogRequest) -> Result<Vec<u8>, ProtocolError
         }
         CatalogOperation::BridgeAssignment { draw } => {
             operation.set_bridge_assignment(*draw);
+        }
+        CatalogOperation::PostFrontier { post } => {
+            let mut wire = operation.init_post_frontier();
+            wire.set_gap(post.gap);
+            wire.set_energy(post.energy);
+            fill_f64(
+                wire.reborrow()
+                    .init_coordinates(post.coordinates.len() as u32),
+                &post.coordinates,
+            );
+            wire.set_producer_replica(post.producer_replica);
+            wire.set_posted_sequence(post.posted_sequence);
+        }
+        CatalogOperation::DrawFrontier { draw } => {
+            operation.set_draw_frontier(*draw);
         }
         CatalogOperation::BridgeCrossing { crossing } => {
             let mut wire = operation.init_bridge_crossing();
@@ -826,6 +900,19 @@ pub(crate) fn decode_request_reader(
             candidate: read_candidate(candidate.map_err(wire_error)?)?,
         },
         catalog_request::operation::Sample(draw) => CatalogOperation::Sample { draw },
+        catalog_request::operation::PostFrontier(post) => {
+            let post = post.map_err(wire_error)?;
+            CatalogOperation::PostFrontier {
+                post: CatalogFrontierPost {
+                    gap: post.get_gap(),
+                    energy: post.get_energy(),
+                    coordinates: list_f64(post.get_coordinates().map_err(wire_error)?),
+                    producer_replica: post.get_producer_replica(),
+                    posted_sequence: post.get_posted_sequence(),
+                },
+            }
+        }
+        catalog_request::operation::DrawFrontier(draw) => CatalogOperation::DrawFrontier { draw },
         catalog_request::operation::DescriptorHole(hole) => {
             let hole = hole.map_err(wire_error)?;
             CatalogOperation::DescriptorHole {
@@ -856,6 +943,19 @@ pub(crate) fn decode_request_reader(
                 charged_calls: ledger.get_charged_calls(),
                 cumulative_charged: ledger.get_cumulative_charged(),
             }
+        }
+        catalog_request::operation::LedgerBatch(batch) => {
+            let batch = batch.map_err(wire_error)?;
+            let mut events = Vec::with_capacity(batch.len() as usize);
+            for event in batch.iter() {
+                events.push(CatalogLedgerEvent {
+                    sequence: event.get_event_sequence(),
+                    kind: event.get_kind(),
+                    charged_calls: event.get_charged_calls(),
+                    cumulative_charged: event.get_cumulative_charged(),
+                });
+            }
+            CatalogOperation::LedgerBatch { events }
         }
         catalog_request::operation::PopulationSubmit(submission) => {
             let submission = submission.map_err(wire_error)?;
@@ -1019,6 +1119,19 @@ pub(crate) fn encode_reply(reply: CatalogReply) -> Result<Vec<u8>, ProtocolError
                         }
                         None => entry.set_none(()),
                     }
+                }
+                AcceptedPayload::FrontierPost(post) => {
+                    let mut output = payload.init_frontier_post();
+                    output.set_gap(post.gap);
+                    output.set_energy(post.energy);
+                    fill_f64(
+                        output
+                            .reborrow()
+                            .init_coordinates(post.coordinates.len() as u32),
+                        &post.coordinates,
+                    );
+                    output.set_producer_replica(post.producer_replica);
+                    output.set_posted_sequence(post.posted_sequence);
                 }
                 AcceptedPayload::PolicyState(state) => {
                     let mut output = payload.init_policy_state();
@@ -1196,6 +1309,16 @@ pub(crate) fn decode_reply_reader(
                         replicas,
                         landscape_basins: status.get_landscape_basins(),
                         seam,
+                    })
+                }
+                accepted_reply::payload::FrontierPost(post) => {
+                    let post = post.map_err(wire_error)?;
+                    AcceptedPayload::FrontierPost(CatalogFrontierPost {
+                        gap: post.get_gap(),
+                        energy: post.get_energy(),
+                        coordinates: list_f64(post.get_coordinates().map_err(wire_error)?),
+                        producer_replica: post.get_producer_replica(),
+                        posted_sequence: post.get_posted_sequence(),
                     })
                 }
                 accepted_reply::payload::BridgeAssignment(assignment) => {

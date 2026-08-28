@@ -6,6 +6,87 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 <!-- towncrier release notes start -->
 
+## Unreleased
+
+### Added
+
+- Occupancy ArchiveHole starts from an even covering of \(S^{3N-1}\)
+  around the occupied minimum (SoftSaddle `triangulation_hight_v2`),
+  not a random packing-mean \(\nu=3\) kick. Plasencia Gutiérrez, M.;
+  Argáez, C.; Jónsson, H. Improved Minimum Mode Following Method for
+  Finding First Order Saddle Points. *J. Chem. Theory Comput.* **2017**,
+  *13* (1), 125-134. <https://doi.org/10.1021/acs.jctc.5b01216>
+- Occupancy Leave quenches through xtsci L-BFGS on a PES whose known
+  packings (this chain's origin and previous chains in the packing
+  archive) are inverted in the DECAF map: \(\mu\) is the mean of
+  per-center SOAP+ACE \(\nu=3\), \(P=J_\mu^{\mathsf T}\hat u_\varphi\)
+  is the Cartesian pullback, and the dimer Householder of Henkelman
+  and Jónsson, *J. Chem. Phys.* **1999**, *111*, 7010
+  <https://doi.org/10.1063/1.480097> is applied to \(P\) instead of
+  the lowest mode or a Cartesian radius. Leftover SOAP \(p_i-\mu\)
+  is not this map. A raw-\(E\) polish and leftover-SOAP requench are
+  projectors onto the occupied packing and do not run on that walk.
+- A packing is a single-linkage community of DECAF book cells at
+  ``PACKING_LINK`` \(=0.35\), and the cell grain ``PACKING_MERGE``
+  \(=0.20\) names a cell rather than a packing. Measured on quenched
+  isomers within \(8\varepsilon\) of each icosahedral floor
+  (``examples/decaf_packing_separator``): the LJ75 shelf reaches L1
+  \(0.56\) from the ico reference while ico-Marks is \(0.4267\), so no
+  radius around one reference separates them, while under single linkage
+  the shelf chains into one community and Marks stands alone from
+  \(0.10\) through \(0.40\). One atom carries \(2/N\) of the
+  histogram, so the same L1 is a tighter grain on a smaller cluster: the
+  LJ38 shelf chains 148 of 154 at \(0.30\), 153 at \(0.35\) and 155 at
+  \(0.40\), with Oh alone throughout at an ico-Oh L1 of \(1.1579\).
+  \(0.35\) is the middle of what both sizes allow. Leave adopts on that
+  community, OtherFamily draws on it, and the certificate counts live
+  packings rather than cells.
+- The Leave start is a rung of a ladder in the packing map
+  (``known_basin::leave_packing_rung``): a covering direction of the
+  DECAF feature with the \(\mu\) component stripped, pointed away from
+  the packings on file and pulled back through \(J_\mu\). A rung whose
+  quench lands back in the same packing walks the next rung
+  (``known_basin::leave_packing_ladder``) with the invert armed, instead
+  of drawing another hole of the same size. Wales, D. J.; Doye, J. P. K.
+  *J. Phys. Chem. A* **1997**, *101*, 5111
+  <https://doi.org/10.1021/jp970984n> put the LJ75 ico-Marks barriers at
+  8.69 and 7.48 \(\varepsilon\), which a Cartesian 0.35 cap cannot reach
+  in any direction.
+- Occupancy Leave climbs the covering or ladder start up the local
+  ridge (Quapp gradient extremal / Barkema--Mousseau ART / SoftSaddle
+  MMF via [`activation`]) until the force along the mode flips, then
+  quenches from the overshoot. A packing-map kick plus a quench is
+  still inside the occupied well; the ridge walk is the crossing.
+
+### Fixed
+
+- Occupancy extras idled against a one-packing book. A Leave trades a
+  replica's walk for coverage, and that trade is only worth making when
+  the Leave has somewhere to go: with one community on the book the
+  ArchiveHole it draws has no measured yield, since a packing-ladder rung
+  sized by bisection to spend exactly its barrier quenches back to the
+  floor it started on at every rung from \(1.32\) to \(42.3\)
+  \(\varepsilon\), five times the LJ75 ico-Marks barrier in one
+  displacement. ``OccupancyLeaveTarget::Walk`` is what a one-packing book
+  returns, and the extra keeps walking with the shared bias holding it off
+  the basins the others are on. The walk is what crosses: 3 of 64
+  independent LJ75 walks at 400k evaluations reached \(-397.492331\), at
+  hops 4160, 6226 and 4411 of about 11000.
+- A Leave fired on the checkpoint slice, which is 500 hops against a
+  crossing that costs of order four thousand. It now waits out the longest
+  run of quiet checkpoints the replica has itself come back from, which is
+  that replica's own history rather than a constant.
+- The packing census certified completeness from a single merged bin,
+  where Chao1 has \(n_1=0\) by construction: a run reported
+  ``packing_sat`` and ``stop`` while the raw book carried \(n_1=99\) and
+  \(\hat p_0=0.54\). Communities now come from single linkage rather than
+  a forced 2-means bipartition, and a one-community book is answered by
+  the Good--Turing sample of the cells it folds.
+- ``arm_leave`` read its references from the leftover-SOAP archive, which
+  holds cloud means rather than structures, so the length check dropped
+  every one and the Householder inverted nothing but the well it started
+  in. References cross as structures.
+
 ## [0.9.0](https://github.com/HaoZeke/anneal/tree/v0.9.0) - 2026-08-13
 
 ### Added

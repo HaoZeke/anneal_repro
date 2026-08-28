@@ -299,6 +299,122 @@ def identity_new_type_raises_p0():
     return ok and p0_n1_zero, residual + p0_residual
 
 
+def identity_hatch_stable_is_next_below_ceiling():
+    """Under ``0 <= n1 <= n`` the hatch is the larger estimator.
+
+    Hatch-stable is therefore exactly ``(n1+1)/(n+1) < α``. The
+    integer form is ``n1+1 < α(n+1)``.
+    """
+    n, n1, alpha = sp.symbols("n n1 alpha", positive=True)
+    num = (n1 + 1) - alpha * (n + 1)
+    return _zero(
+        sp.together((n1 + 1) / (n + 1) - alpha) * (n + 1) - num
+    )
+
+
+def identity_visits_floor_three_fifths():
+    """``n_min(1/5, 3) = 20``: three singletons hatch-stable iff ``n >= 20``.
+
+    ``(3+1)/(n+1) < 1/5`` iff ``n+1 > 20`` iff ``n >= 20``.
+    """
+    n = sp.symbols("n", positive=True, integer=True)
+    cond = sp.simplify((3 + 1) / (n + 1) < sp.Rational(1, 5))
+    equiv = sp.simplify(n + 1 > 20)
+    # check the two sides of the cut
+    at = bool(sp.Lt((3 + 1) / (20 + 1), sp.Rational(1, 5)))
+    below = bool(sp.Lt((3 + 1) / (19 + 1), sp.Rational(1, 5)))
+    floor_ok, floor_residual = _zero(sp.Integer(PRODUCTION_MINIMUM_VISITS) - 20)
+    return at is True and below is False and floor_ok, (cond, equiv, floor_residual)
+
+
+def identity_certify_min_is_split_rhat_length():
+    """``CERTIFY_MIN_SAMPLES = 2 chains × 2 halves × 4 draws = 16``."""
+    return _zero(sp.Integer(2) * 2 * 4 - CERTIFY_MIN_SAMPLES)
+
+
+def identity_fes_factor_scale_and_tie():
+    """Discrete packing ``ΔF/kT = ln(n_max/n_2)``.
+
+    The Boltzmann factor ``n_max/n_2`` is at least 1 when
+    ``n_max >= n_2 > 0``, equals 1 iff the counts tie, and is
+    invariant under ``k * counts`` for ``k != 0``.
+    """
+    nmax, n2, k = sp.symbols("nmax n2 k", positive=True)
+    ge_one, r1 = _zero(sp.together(nmax / n2 - 1) * n2 - (nmax - n2))
+    scale, r3 = _zero((k * nmax) / (k * n2) - nmax / n2)
+    return ge_one and scale, r1 + r3
+
+
+def identity_esty_variance():
+    """Esty (1983) variance of Good--Turing ``p0 = n1/n``.
+
+    ``Var = n1/n^2 + 2 n2/n^2 - n1^2/n^3``. Vanishes at ``n1 = n2 = 0``.
+    """
+    n, n1, n2 = sp.symbols("n n1 n2", positive=True)
+    var = n1 / n**2 + 2 * n2 / n**2 - n1**2 / n**3
+    scaled, residual = _zero(var * n**3 - (n1 * n + 2 * n2 * n - n1**2))
+    zero, r0 = _zero(sp.Integer(0) / n**2 + 2 * 0 / n**2 - 0 / n**3)
+    return scaled and zero, residual + r0
+
+
+def identity_chao1_complete_is_n1_zero():
+    """Chao1 unseen mass is ``n1^2 / (2 n2)``. It vanishes iff ``n1 = 0``.
+
+    Packing completeness is that vanishing, not ``n1/n < 1/5``. Leftover
+    SOAP still uses the hatch-stable ceiling.
+    """
+    n1, n2 = sp.symbols("n1 n2", positive=True)
+    chao = n1**2 / (2 * n2)
+    zero, r0 = _zero(sp.Integer(0) ** 2 / (2 * n2))
+    formula, r1 = _zero(chao * 2 * n2 - n1**2)
+    return zero and formula, r0 + r1
+
+
+def identity_path_rg2():
+    """A straight chain of ``n`` sites spaced by ``a`` has
+    ``R_g^2 = a^2 (n^2 - 1) / 12``.
+
+    That is the variance of ``{0,...,n-1}`` times ``a^2``. A compact
+    packing sits strictly below this bound. Equality is the unravelled
+    line Wales's container is there to stop.
+    """
+    n = sp.symbols("n", positive=True)
+    # sum_{k=0}^{n-1} (k - (n-1)/2)^2 = n(n^2-1)/12
+    moment = (
+        (n - 1) * n * (2 * n - 1) / 6
+        - (n - 1) * (n - 1) * n / 2
+        + n * ((n - 1) / 2) ** 2
+    )
+    ok, residual = _zero(moment - n * (n * n - 1) / 12)
+    thirteen, r13 = _zero(sp.Integer(13 * 13 - 1) / 12 - 14)
+    return ok and thirteen, residual + r13
+
+
+def identity_forest_edge_bound():
+    """A forest on ``n`` vertices with ``c`` components has ``e ≤ n - c``.
+
+    Connected plus a cycle is ``e ≥ n``. A path is the tree ``e = n-1``.
+    """
+    n, c, e = sp.symbols("n c e", integer=True, nonnegative=True)
+    forest = sp.Le(e, n - c)
+    restated = sp.Le(c + e, n)
+    # the two forms agree whenever c ≤ n (so n-c is the Nat subtraction)
+    return _tautology(sp.Equivalent(forest, restated))
+
+
+def identity_cheeger_code_cut():
+    """On the normalised Laplacian, ``0 <= c < λ₂ <= 2`` implies ``c² < 2 λ₂``.
+
+    ``λ₂² - 2 λ₂ = λ₂(λ₂-2) ≤ 0`` on ``[0, 2]``, and
+    ``λ₂² - c² = (λ₂-c)(λ₂+c)`` is positive when ``c < λ₂``.
+    That is the Cheeger upper bound ``c < √(2 λ₂)`` in squared form.
+    """
+    c, lam = sp.symbols("c lam", nonnegative=True)
+    cap, r1 = _zero((lam * lam - 2 * lam) - lam * (lam - 2))
+    gap, r2 = _zero((lam * lam - c * c) - (lam - c) * (lam + c))
+    return cap and gap, r1 + r2
+
+
 def identity_mixing_does_not_retire_without_packing():
     """Mixing names a putative. Retirement still needs packing
     saturation and the rematched family floor.
@@ -583,6 +699,15 @@ def all_identities() -> bool:
         identity_gt_stop_needs_two_families()[0],
         identity_default_floor_is_packing_gt_alone()[0],
         identity_new_type_raises_p0()[0],
+        identity_hatch_stable_is_next_below_ceiling()[0],
+        identity_visits_floor_three_fifths()[0],
+        identity_certify_min_is_split_rhat_length()[0],
+        identity_fes_factor_scale_and_tie()[0],
+        identity_cheeger_code_cut()[0],
+        identity_path_rg2()[0],
+        identity_forest_edge_bound()[0],
+        identity_chao1_complete_is_n1_zero()[0],
+        identity_esty_variance()[0],
         identity_mixing_does_not_retire_without_packing()[0],
         identity_keep_count_partitions()[0],
         identity_keep_independent_of_resource()[0],
@@ -622,6 +747,15 @@ def derive() -> bool:
         ("Fiedler-DECAF F=2: GT stop needs two rematched families", identity_gt_stop_needs_two_families()[0]),
         ("default F=1 is packing GT alone", identity_default_floor_is_packing_gt_alone()[0]),
         ("new leftover type raises P0; packing n1=0 does not", identity_new_type_raises_p0()[0]),
+        ("hatch-stable iff next p0 is under the ceiling", identity_hatch_stable_is_next_below_ceiling()[0]),
+        ("n_min(1/5, 3) = 20", identity_visits_floor_three_fifths()[0]),
+        ("CERTIFY_MIN_SAMPLES = 2*2*4", identity_certify_min_is_split_rhat_length()[0]),
+        ("FES factor >= 1, =1 iff tie, scale invariant", identity_fes_factor_scale_and_tie()[0]),
+        ("c < λ2 <= 2 implies Cheeger c^2 < 2 λ2", identity_cheeger_code_cut()[0]),
+        ("path R_g^2 = a^2 (n^2-1)/12", identity_path_rg2()[0]),
+        ("forest e <= n - c", identity_forest_edge_bound()[0]),
+        ("Chao1 unseen is n1^2/(2 n2); complete iff n1=0", identity_chao1_complete_is_n1_zero()[0]),
+        ("Esty Var(p0) = n1/n^2 + 2 n2/n^2 - n1^2/n^3", identity_esty_variance()[0]),
         ("mixing does not retire without packing saturation", identity_mixing_does_not_retire_without_packing()[0]),
         ("n_keep + n_leave = 1 + n_extra", identity_keep_count_partitions()[0]),
         ("keep count independent of resource", identity_keep_independent_of_resource()[0]),

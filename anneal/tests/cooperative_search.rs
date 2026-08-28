@@ -16,15 +16,15 @@ use anneal_core::catalog_rpc::CatalogRelation;
 use anneal_core::catalog_rpc::client::{CatalogClient, CatalogClientError, ClientConfig};
 use anneal_core::catalog_rpc::server::{CatalogServer, ServerConfig};
 use anneal_core::catalog_rpc::{
-    CatalogCandidate, CatalogIdentity, CatalogMutationKind, ProtocolRejection,
+    CatalogCandidate, CatalogIdentity, CatalogMutationKind, ProtocolRejection, SPARSE_SAMPLE_DRAW,
     TransitionDestination,
 };
 use anneal_core::cooperative_search::ledger::ChargeKind;
 use anneal_core::cooperative_search::{
     CatalogBoundaryOutcome, CatalogHoleOutcome, CatalogOfferOutcome, CatalogSampleOutcome,
-    CooperativeRun, PolicyEvidenceOutcome, PolicyRole, PopulationSynchronizationOutcome,
-    ProposalFamily, RunManifest, SliceAdoption, SliceQuench, SliceTrace, SliceValidation,
-    SynchronizationOutcome, TraceKind, TransitionRecordOutcome,
+    CatalogSamplesOutcome, CooperativeRun, PolicyEvidenceOutcome, PolicyRole,
+    PopulationSynchronizationOutcome, ProposalFamily, RunManifest, SliceAdoption, SliceQuench,
+    SliceTrace, SliceValidation, SynchronizationOutcome, TraceKind, TransitionRecordOutcome,
 };
 use anneal_core::descriptor_space::{
     DescriptorBlockKind, DescriptorBlockSpec, DescriptorSchema, DescriptorSpace,
@@ -261,6 +261,84 @@ fn try_policy_input_does_not_block_the_hop() {
 }
 
 #[test]
+fn try_policy_input_delivers_each_rpc_result_once() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 400).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+    let admitted = candidate(0, 1, 1.2);
+
+    let mut delivered = false;
+    for _ in 0..200 {
+        match run
+            .try_policy_input(0, admitted.descriptor.clone(), admitted.energy, 0, false)
+            .unwrap()
+        {
+            PolicyEvidenceOutcome::Remote(_) => {
+                delivered = true;
+                break;
+            }
+            PolicyEvidenceOutcome::LocalFallback => {
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            outcome => panic!("unexpected policy outcome: {outcome:?}"),
+        }
+    }
+    assert!(delivered, "mailbox never delivered a policy");
+    assert_eq!(
+        run.try_policy_input(0, admitted.descriptor, admitted.energy, 1, false)
+            .unwrap(),
+        PolicyEvidenceOutcome::LocalFallback,
+        "a completed policy must not be replayed while another RPC is pending"
+    );
+}
+
+#[test]
+fn try_policy_input_requires_the_request_state() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 400).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+    let first = candidate(0, 1, 1.2);
+    let second = candidate(0, 2, 2.0);
+
+    assert_eq!(
+        run.try_policy_input(0, first.descriptor, first.energy, 0, false)
+            .unwrap(),
+        PolicyEvidenceOutcome::LocalFallback
+    );
+    assert!(matches!(
+        run.synchronize(0).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    assert_eq!(
+        run.try_policy_input(0, second.descriptor.clone(), second.energy, 0, false)
+            .unwrap(),
+        PolicyEvidenceOutcome::LocalFallback,
+        "policy evidence for another state must not drive this checkpoint"
+    );
+    assert!(matches!(
+        run.synchronize(0).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    assert!(matches!(
+        run.try_policy_input(0, second.descriptor, second.energy, 0, false)
+            .unwrap(),
+        PolicyEvidenceOutcome::Remote(_)
+    ));
+}
+
+#[test]
 fn try_descriptor_hole_does_not_block_the_hop() {
     let server = server();
     let digest = signature().digest();
@@ -301,6 +379,249 @@ fn try_descriptor_hole_does_not_block_the_hop() {
         got = matches!(next, CatalogHoleOutcome::Proposal(_));
     }
     assert!(got, "mailbox never delivered a catalog hole");
+}
+
+#[test]
+fn try_descriptor_hole_delivers_each_rpc_result_once() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 400).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+    let admitted = candidate(0, 1, 1.2);
+    assert_eq!(
+        run.offer_candidate(0, admitted.clone()).unwrap(),
+        CatalogOfferOutcome::Admitted
+    );
+
+    let mut delivered = false;
+    for _ in 0..200 {
+        match run
+            .try_descriptor_hole(0, admitted.descriptor.clone(), 32, 7)
+            .unwrap()
+        {
+            CatalogHoleOutcome::Proposal(_) => {
+                delivered = true;
+                break;
+            }
+            CatalogHoleOutcome::LocalFallback => {
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            outcome => panic!("unexpected descriptor-hole outcome: {outcome:?}"),
+        }
+    }
+    assert!(delivered, "mailbox never delivered a catalog hole");
+    assert_eq!(
+        run.try_descriptor_hole(0, admitted.descriptor, 32, 8)
+            .unwrap(),
+        CatalogHoleOutcome::LocalFallback,
+        "a completed descriptor hole must not be replayed while another RPC is pending"
+    );
+}
+
+#[test]
+fn try_descriptor_hole_requires_the_request_parameters() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 400).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+    let admitted = candidate(0, 1, 1.2);
+    let other = candidate(0, 2, 2.0);
+    assert_eq!(
+        run.offer_candidate(0, admitted.clone()).unwrap(),
+        CatalogOfferOutcome::Admitted
+    );
+
+    assert_eq!(
+        run.try_descriptor_hole(0, admitted.descriptor.clone(), 32, 7)
+            .unwrap(),
+        CatalogHoleOutcome::LocalFallback
+    );
+    assert!(matches!(
+        run.synchronize(0).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    assert_eq!(
+        run.try_descriptor_hole(0, admitted.descriptor.clone(), 64, 7)
+            .unwrap(),
+        CatalogHoleOutcome::LocalFallback,
+        "a proposal computed with another sample count must be discarded"
+    );
+    assert!(matches!(
+        run.synchronize(0).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    assert_eq!(
+        run.try_descriptor_hole(0, admitted.descriptor.clone(), 64, 8)
+            .unwrap(),
+        CatalogHoleOutcome::LocalFallback,
+        "a proposal computed with another draw must be discarded"
+    );
+    assert!(matches!(
+        run.synchronize(0).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    assert_eq!(
+        run.try_descriptor_hole(0, other.descriptor.clone(), 64, 8)
+            .unwrap(),
+        CatalogHoleOutcome::LocalFallback,
+        "a proposal computed from another descriptor must be discarded"
+    );
+    assert!(matches!(
+        run.synchronize(0).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    assert!(matches!(
+        run.try_descriptor_hole(0, other.descriptor, 64, 8).unwrap(),
+        CatalogHoleOutcome::Proposal(_)
+    ));
+}
+
+#[test]
+fn try_sample_candidate_delivers_each_rpc_result_once() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 400).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+    let admitted = candidate(0, 1, 1.2);
+    assert_eq!(
+        run.offer_candidate(0, admitted.clone()).unwrap(),
+        CatalogOfferOutcome::Admitted
+    );
+    let expected = CatalogCandidate {
+        census_basin: Some(0),
+        ..admitted
+    };
+
+    let mut delivered = None;
+    for _ in 0..200 {
+        match run.try_sample_candidate(0, 91).unwrap() {
+            CatalogSampleOutcome::Candidate(sampled) => {
+                delivered = Some(sampled);
+                break;
+            }
+            CatalogSampleOutcome::LocalFallback => {
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            outcome => panic!("unexpected sample outcome: {outcome:?}"),
+        }
+    }
+    assert_eq!(
+        delivered.expect("mailbox never delivered a catalog sample"),
+        expected
+    );
+    assert_eq!(
+        run.try_sample_candidate(0, 92).unwrap(),
+        CatalogSampleOutcome::LocalFallback,
+        "a completed sample must not be replayed while another RPC is pending"
+    );
+}
+
+#[test]
+fn try_sample_candidate_keeps_sample_roles_separate() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 400).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+    let admitted = candidate(0, 1, 1.2);
+    assert_eq!(
+        run.offer_candidate(0, admitted).unwrap(),
+        CatalogOfferOutcome::Admitted
+    );
+
+    assert_eq!(
+        run.try_sample_candidate(0, 91).unwrap(),
+        CatalogSampleOutcome::LocalFallback
+    );
+    assert!(matches!(
+        run.synchronize(0).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    assert_eq!(
+        run.try_sample_candidate(0, SPARSE_SAMPLE_DRAW).unwrap(),
+        CatalogSampleOutcome::LocalFallback,
+        "a generic catalog result must not satisfy a sparse-family request"
+    );
+    assert!(matches!(
+        run.synchronize(0).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    assert!(matches!(
+        run.try_sample_candidate(0, SPARSE_SAMPLE_DRAW).unwrap(),
+        CatalogSampleOutcome::Candidate(_)
+    ));
+}
+
+#[test]
+fn try_sample_candidates_pipelines_every_reference_draw() {
+    let server = server_with_capacity(2);
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 400).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+    for admitted in [candidate(0, 1, 1.2), candidate(0, 2, 2.0)] {
+        assert_eq!(
+            run.offer_candidate(0, admitted).unwrap(),
+            CatalogOfferOutcome::Admitted
+        );
+    }
+
+    assert_eq!(
+        run.try_sample_candidates(0, [0, 1]).unwrap(),
+        CatalogSamplesOutcome::LocalFallback
+    );
+    assert!(matches!(
+        run.synchronize(0).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    let CatalogSamplesOutcome::Candidates(first) = run.try_sample_candidates(0, [2, 3]).unwrap()
+    else {
+        panic!("the completed two-draw batch must be delivered")
+    };
+    let mut first_separations = first
+        .iter()
+        .map(|candidate| candidate.coordinates[3])
+        .collect::<Vec<_>>();
+    first_separations.sort_by(f64::total_cmp);
+    assert_eq!(first_separations, vec![1.2, 2.0]);
+
+    assert!(matches!(
+        run.synchronize(0).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    let CatalogSamplesOutcome::Candidates(second) = run.try_sample_candidates(0, [4, 5]).unwrap()
+    else {
+        panic!("consuming one batch must pipeline the succeeding draws")
+    };
+    let mut second_separations = second
+        .iter()
+        .map(|candidate| candidate.coordinates[3])
+        .collect::<Vec<_>>();
+    second_separations.sort_by(f64::total_cmp);
+    assert_eq!(second_separations, vec![1.2, 2.0]);
 }
 
 #[test]
@@ -605,6 +926,119 @@ fn cooperative_run_exposes_an_observed_boundary_crossing() {
 
     assert_eq!(crossing.action, "surface_relocate");
     assert_ne!(crossing.source_basin, crossing.destination_basin);
+}
+
+#[test]
+fn try_boundary_crossing_delivers_each_rpc_result_once() {
+    let server = server();
+    let digest = signature().digest();
+    let mut producer =
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap();
+    let source = candidate(0, 1, 1.2);
+    let source_descriptor = source.descriptor.clone();
+    producer.record_visit(1, source).unwrap();
+    producer
+        .record_transition(
+            2,
+            "surface_relocate",
+            TransitionDestination::Resolved(candidate(0, 2, 4.0)),
+            true,
+        )
+        .unwrap();
+    let mut run = CooperativeRun::new([1], 100).unwrap();
+    run.attach_client(
+        1,
+        CatalogClient::connect(server.addr(), identity(1, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+
+    let mut delivered = false;
+    for _ in 0..200 {
+        match run
+            .try_boundary_crossing(1, source_descriptor.clone(), 71)
+            .unwrap()
+        {
+            CatalogBoundaryOutcome::Crossing(_) => {
+                delivered = true;
+                break;
+            }
+            CatalogBoundaryOutcome::LocalFallback => {
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            outcome => panic!("unexpected boundary-crossing outcome: {outcome:?}"),
+        }
+    }
+    assert!(delivered, "mailbox never delivered a boundary crossing");
+    assert_eq!(
+        run.try_boundary_crossing(1, source_descriptor, 72).unwrap(),
+        CatalogBoundaryOutcome::LocalFallback,
+        "a completed boundary crossing must not be replayed while another RPC is pending"
+    );
+}
+
+#[test]
+fn try_boundary_crossing_requires_the_request_parameters() {
+    let server = server();
+    let digest = signature().digest();
+    let mut producer =
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap();
+    let source = candidate(0, 1, 1.2);
+    let source_descriptor = source.descriptor.clone();
+    let destination = candidate(0, 2, 4.0);
+    let destination_descriptor = destination.descriptor.clone();
+    producer.record_visit(1, source).unwrap();
+    producer
+        .record_transition(
+            2,
+            "surface_relocate",
+            TransitionDestination::Resolved(destination),
+            true,
+        )
+        .unwrap();
+    let mut run = CooperativeRun::new([1], 100).unwrap();
+    run.attach_client(
+        1,
+        CatalogClient::connect(server.addr(), identity(1, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        run.try_boundary_crossing(1, source_descriptor.clone(), 71)
+            .unwrap(),
+        CatalogBoundaryOutcome::LocalFallback
+    );
+    assert!(matches!(
+        run.synchronize(1).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    assert_eq!(
+        run.try_boundary_crossing(1, source_descriptor, 72).unwrap(),
+        CatalogBoundaryOutcome::LocalFallback,
+        "a crossing selected with another draw must be discarded"
+    );
+    assert!(matches!(
+        run.synchronize(1).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    assert_eq!(
+        run.try_boundary_crossing(1, destination_descriptor.clone(), 72)
+            .unwrap(),
+        CatalogBoundaryOutcome::LocalFallback,
+        "a crossing selected from another descriptor must be discarded"
+    );
+    assert!(matches!(
+        run.synchronize(1).unwrap(),
+        SynchronizationOutcome::Refreshed(_)
+    ));
+    assert_eq!(
+        run.try_boundary_crossing(1, destination_descriptor, 72)
+            .unwrap(),
+        CatalogBoundaryOutcome::Empty
+    );
 }
 
 #[test]
@@ -1114,6 +1548,35 @@ fn distributed_trace_uses_the_coordinator_aggregate_counter() {
 
     assert_eq!(first.ledger().ensemble_total(), 60);
     assert_eq!(first.events().last().unwrap().aggregate_charged, 100);
+}
+
+#[test]
+fn work_batch_keeps_every_local_boundary_and_one_remote_aggregate() {
+    let server = server();
+    let digest = signature().digest();
+    let mut run = CooperativeRun::new([0], 100).unwrap();
+    run.attach_client(
+        0,
+        CatalogClient::connect(server.addr(), identity(0, digest), ClientConfig::default())
+            .unwrap(),
+    )
+    .unwrap();
+
+    run.record_work_batch(
+        0,
+        [
+            (ChargeKind::AcceptedQuench, 7),
+            (ChargeKind::DescriptorEvaluation, 0),
+            (ChargeKind::RejectedQuench, 4),
+        ],
+    )
+    .unwrap();
+    run.flush(0).unwrap();
+    run.synchronize(0).unwrap();
+
+    assert_eq!(run.ledger().event_count(), 3);
+    assert_eq!(run.ledger().ensemble_total(), 11);
+    assert_eq!(run.events().last().unwrap().aggregate_charged, 11);
 }
 
 #[test]

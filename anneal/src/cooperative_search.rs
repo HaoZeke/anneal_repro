@@ -8,7 +8,6 @@ mod run {
     use std::sync::{Arc, Mutex};
 
     use crate::catalog::MixingEvidence;
-    use crate::compatibility::EngineDescriptor;
     use crate::catalog_policy::{
         ActiveCatalogRelation, AggregateProgress, CatalogPolicy, CatalogPolicyInput,
         CensusEvidence, PolicyAction, PolicyDecision, PolicyInputError, ValidationState,
@@ -17,10 +16,12 @@ mod run {
     use crate::catalog_rpc::mailbox::CatalogMailbox;
     use crate::catalog_rpc::{
         BoundaryCrossingRecord, BridgeAssignmentRecord, BridgeCrossingRecord, CatalogCandidate,
-        CatalogMutation, CatalogRelation, CatalogSnapshot, DescriptorHoleProposal, PolicyState,
-        PopulationEpochState, PopulationPlan, PopulationSelection, ProtocolRejection,
+        CatalogFrontierPost, CatalogLedgerEvent, CatalogMutation, CatalogRelation, CatalogSnapshot,
+        DescriptorHoleProposal, INCUMBENT_SAMPLE_DRAW, PolicyState, PopulationEpochState,
+        PopulationPlan, PopulationSelection, ProtocolRejection, SPARSE_SAMPLE_DRAW,
         TransitionDestination,
     };
+    use crate::compatibility::EngineDescriptor;
     use crate::methods::feynman_kac::population_family_position;
 
     use super::ledger::{ChargeKind, CooperativeLedger, LedgerError, ReplicaLedgerEvent};
@@ -348,6 +349,21 @@ mod run {
         SharingDisabled,
     }
 
+    /// Result of requesting one batch of active-catalog candidates.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum CatalogSamplesOutcome {
+        /// Validated candidates returned for the completed draw batch.
+        Candidates(Vec<CatalogCandidate>),
+        /// The active catalog returned no candidate for any draw.
+        Empty,
+        /// The coordinator rejected the request.
+        Rejected,
+        /// Communication failed and local search remains authoritative.
+        LocalFallback,
+        /// No coordinator exists for this run arm.
+        SharingDisabled,
+    }
+
     /// Result of requesting one descriptor-hole proposal.
     #[derive(Debug, Clone, PartialEq)]
     pub enum CatalogHoleOutcome {
@@ -459,6 +475,90 @@ mod run {
         },
     }
 
+    struct PolicyRequest {
+        descriptor: Vec<f64>,
+        energy: f64,
+        leftover_lambda: f64,
+    }
+
+    impl PolicyRequest {
+        fn matches(&self, descriptor: &[f64], energy: f64, leftover_lambda: f64) -> bool {
+            self.descriptor == descriptor
+                && self.energy.to_bits() == energy.to_bits()
+                && self.leftover_lambda.to_bits() == leftover_lambda.to_bits()
+        }
+    }
+
+    struct DescriptorHoleRequest {
+        current: Vec<f64>,
+        samples: u32,
+        draw: u64,
+    }
+
+    impl DescriptorHoleRequest {
+        fn matches(&self, current: &[f64], samples: u32, draw: u64) -> bool {
+            self.current == current && self.samples == samples && self.draw == draw
+        }
+    }
+
+    struct BoundaryCrossingRequest {
+        current: Vec<f64>,
+        draw: u64,
+    }
+
+    impl BoundaryCrossingRequest {
+        fn matches(&self, current: &[f64], draw: u64) -> bool {
+            self.current == current && self.draw == draw
+        }
+    }
+
+    type SampleResult = Result<Option<CatalogCandidate>, CatalogClientError>;
+    type SampleBatchResult = Result<Vec<Option<CatalogCandidate>>, CatalogClientError>;
+
+    struct SampleChannel {
+        slot: Arc<Mutex<Option<SampleResult>>>,
+        pending: bool,
+    }
+
+    impl SampleChannel {
+        fn new() -> Self {
+            Self {
+                slot: Arc::new(Mutex::new(None)),
+                pending: false,
+            }
+        }
+
+        fn reset(&mut self) {
+            self.pending = false;
+            *self.slot.lock().expect("sample slot") = None;
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum SampleRole {
+        Reference,
+        Incumbent,
+        Sparse,
+    }
+
+    impl SampleRole {
+        fn for_draw(draw: u64) -> Self {
+            match draw {
+                INCUMBENT_SAMPLE_DRAW => Self::Incumbent,
+                SPARSE_SAMPLE_DRAW => Self::Sparse,
+                _ => Self::Reference,
+            }
+        }
+
+        const fn index(self) -> usize {
+            match self {
+                Self::Reference => 0,
+                Self::Incumbent => 1,
+                Self::Sparse => 2,
+            }
+        }
+    }
+
     struct ReplicaState {
         trace_sequence: u64,
         ledger_sequence: u64,
@@ -467,19 +567,19 @@ mod run {
         client: Option<CatalogMailbox>,
         snapshot: Option<CatalogSnapshot>,
         last_slice: u64,
-        last_policy: Option<PolicyState>,
         policy_slot: Arc<Mutex<Option<Result<PolicyStateReceipt, CatalogClientError>>>>,
         policy_pending: bool,
-        last_hole: Option<DescriptorHoleProposal>,
+        policy_request: Option<PolicyRequest>,
         hole_slot: Arc<Mutex<Option<Result<DescriptorHoleProposal, CatalogClientError>>>>,
         hole_pending: bool,
-        last_sample: Option<CatalogCandidate>,
-        sample_slot: Arc<Mutex<Option<Result<Option<CatalogCandidate>, CatalogClientError>>>>,
-        sample_pending: bool,
-        last_crossing: Option<BoundaryCrossingRecord>,
+        hole_request: Option<DescriptorHoleRequest>,
+        sample_channels: [SampleChannel; 3],
+        sample_batch_slot: Arc<Mutex<Option<SampleBatchResult>>>,
+        sample_batch_pending: bool,
         crossing_slot:
             Arc<Mutex<Option<Result<Option<BoundaryCrossingRecord>, CatalogClientError>>>>,
         crossing_pending: bool,
+        crossing_request: Option<BoundaryCrossingRequest>,
     }
 
     /// Four-replica-compatible driver for accounting, policy, RPC, and event output.
@@ -511,18 +611,22 @@ mod run {
                             client: None,
                             snapshot: None,
                             last_slice: 0,
-                            last_policy: None,
                             policy_slot: Arc::new(Mutex::new(None)),
                             policy_pending: false,
-                            last_hole: None,
+                            policy_request: None,
                             hole_slot: Arc::new(Mutex::new(None)),
                             hole_pending: false,
-                            last_sample: None,
-                            sample_slot: Arc::new(Mutex::new(None)),
-                            sample_pending: false,
-                            last_crossing: None,
+                            hole_request: None,
+                            sample_channels: [
+                                SampleChannel::new(),
+                                SampleChannel::new(),
+                                SampleChannel::new(),
+                            ],
+                            sample_batch_slot: Arc::new(Mutex::new(None)),
+                            sample_batch_pending: false,
                             crossing_slot: Arc::new(Mutex::new(None)),
                             crossing_pending: false,
+                            crossing_request: None,
                         },
                     )
                 })
@@ -553,16 +657,19 @@ mod run {
             let state = self.replica_mut(replica)?;
             state.client = Some(CatalogMailbox::spawn(client));
             state.policy_pending = false;
+            state.policy_request = None;
             *state.policy_slot.lock().expect("policy slot") = None;
             state.hole_pending = false;
+            state.hole_request = None;
             *state.hole_slot.lock().expect("hole slot") = None;
-            state.last_hole = None;
-            state.sample_pending = false;
-            *state.sample_slot.lock().expect("sample slot") = None;
-            state.last_sample = None;
+            for channel in &mut state.sample_channels {
+                channel.reset();
+            }
+            state.sample_batch_pending = false;
+            *state.sample_batch_slot.lock().expect("sample batch slot") = None;
             state.crossing_pending = false;
+            state.crossing_request = None;
             *state.crossing_slot.lock().expect("crossing slot") = None;
-            state.last_crossing = None;
             Ok(())
         }
 
@@ -573,49 +680,70 @@ mod run {
             kind: ChargeKind,
             charged_calls: u64,
         ) -> Result<(), CooperativeRunError> {
-            let (sequence, cumulative_charged) = {
+            self.record_work_batch(replica, [(kind, charged_calls)])
+        }
+
+        /// Record exact local work boundaries and send them in one request.
+        pub fn record_work_batch(
+            &mut self,
+            replica: u32,
+            work: impl IntoIterator<Item = (ChargeKind, u64)>,
+        ) -> Result<(), CooperativeRunError> {
+            let work = work.into_iter().collect::<Vec<_>>();
+            if work.is_empty() {
+                return Ok(());
+            }
+            let (mut ledger_sequence, mut rpc_sequence, mut cumulative_charged, version) = {
                 let state = self.replica_mut(replica)?;
-                state.ledger_sequence = state
-                    .ledger_sequence
+                (
+                    state.ledger_sequence,
+                    state.rpc_sequence,
+                    state.cumulative_charged,
+                    state.snapshot.map(|snapshot| snapshot.version),
+                )
+            };
+            let mut staged_ledger = self.ledger.clone();
+            let mut remote_events = Vec::with_capacity(work.len());
+            for (kind, charged_calls) in work {
+                ledger_sequence = ledger_sequence
                     .checked_add(1)
                     .ok_or(CooperativeRunError::CounterOverflow)?;
-                state.cumulative_charged = state
-                    .cumulative_charged
+                rpc_sequence = rpc_sequence
+                    .checked_add(1)
+                    .ok_or(CooperativeRunError::CounterOverflow)?;
+                cumulative_charged = cumulative_charged
                     .checked_add(charged_calls)
                     .ok_or(CooperativeRunError::CounterOverflow)?;
-                (state.ledger_sequence, state.cumulative_charged)
-            };
-            self.ledger.record(ReplicaLedgerEvent {
-                replica,
-                sequence,
-                kind,
-                charged_calls,
-                cumulative_charged,
-            })?;
-            let rpc_sequence = self.next_rpc_sequence(replica)?;
-            let result = {
+                staged_ledger.record(ReplicaLedgerEvent {
+                    replica,
+                    sequence: ledger_sequence,
+                    kind,
+                    charged_calls,
+                    cumulative_charged,
+                })?;
+                remote_events.push(CatalogLedgerEvent {
+                    sequence: rpc_sequence,
+                    kind: kind.wire_code(),
+                    charged_calls,
+                    cumulative_charged,
+                });
+            }
+            self.ledger = staged_ledger;
+            let event_count = remote_events.len();
+            {
                 let state = self.replica_mut(replica)?;
-                state.client.as_ref().map(|mailbox| {
+                state.ledger_sequence = ledger_sequence;
+                state.rpc_sequence = rpc_sequence;
+                state.cumulative_charged = cumulative_charged;
+                if let Some(mailbox) = state.client.as_ref() {
+                    let event_sequence = rpc_sequence;
                     mailbox.post(move |client| {
-                        let _ = client.record_ledger_event(
-                            rpc_sequence,
-                            kind,
-                            charged_calls,
-                            cumulative_charged,
-                        );
+                        let _ = client.record_ledger_batch(event_sequence, remote_events);
                     });
-                })
-            };
-            match result {
-                None => self.push_event(replica, TraceKind::LocalWork, None, None)?,
-                Some(()) => {
-                    let version = self
-                        .replicas
-                        .get(&replica)
-                        .and_then(|state| state.snapshot)
-                        .map(|snapshot| snapshot.version);
-                    self.push_event(replica, TraceKind::LocalWork, version, None)?;
                 }
+            }
+            for _ in 0..event_count {
+                self.push_event(replica, TraceKind::LocalWork, version, None)?;
             }
             Ok(())
         }
@@ -951,7 +1079,8 @@ mod run {
             )
         }
 
-        /// Mailbox policy with the replica's leftover-SOAP \(\lambda\).
+        /// Poll one mailbox policy request with the replica's leftover-SOAP \(\lambda\).
+        /// Each completed receipt is consumed exactly once.
         pub fn try_policy_input_with_lambda(
             &mut self,
             replica: u32,
@@ -968,48 +1097,53 @@ mod run {
             let finished = {
                 let state = self.replica_mut(replica)?;
                 if state.policy_pending {
-                    state.policy_slot.lock().expect("policy slot").take()
+                    let result = state.policy_slot.lock().expect("policy slot").take();
+                    result.map(|result| (result, state.policy_request.take()))
                 } else {
                     None
                 }
             };
-            if let Some(result) = finished {
+            if let Some((result, request)) = finished {
                 self.replica_mut(replica)?.policy_pending = false;
-                match result {
-                    Ok(receipt) => {
-                        self.replica_mut(replica)?.last_policy = Some(receipt.state);
-                        let input = policy_input_from_state(
-                            receipt.state,
-                            local_stall_slices,
-                            local_deepened,
-                            self.on_published_prize,
-                            leftover_lambda,
-                        )?;
-                        self.replica_mut(replica)?.snapshot = Some(receipt.snapshot);
-                        self.push_event(
-                            replica,
-                            TraceKind::SnapshotRefresh,
-                            Some(receipt.snapshot.version),
-                            None,
-                        )?;
-                        self.events
-                            .last_mut()
-                            .expect("snapshot-refresh push appends one trace event")
-                            .policy = Some(policy_trace(receipt.state, energy));
-                        return Ok(PolicyEvidenceOutcome::Remote(input));
-                    }
-                    Err(CatalogClientError::Rejected(reason)) => {
-                        self.push_event(
-                            replica,
-                            TraceKind::Rejection,
-                            None,
-                            Some(rejection_code(reason)),
-                        )?;
-                        return Ok(PolicyEvidenceOutcome::Rejected);
-                    }
-                    Err(_) => {
-                        self.push_event(replica, TraceKind::RpcFallback, None, None)?;
-                        return Ok(PolicyEvidenceOutcome::LocalFallback);
+                let request_matches = request
+                    .as_ref()
+                    .is_some_and(|request| request.matches(&descriptor, energy, leftover_lambda));
+                if request_matches {
+                    match result {
+                        Ok(receipt) => {
+                            let input = policy_input_from_state(
+                                receipt.state,
+                                local_stall_slices,
+                                local_deepened,
+                                self.on_published_prize,
+                                leftover_lambda,
+                            )?;
+                            self.replica_mut(replica)?.snapshot = Some(receipt.snapshot);
+                            self.push_event(
+                                replica,
+                                TraceKind::SnapshotRefresh,
+                                Some(receipt.snapshot.version),
+                                None,
+                            )?;
+                            self.events
+                                .last_mut()
+                                .expect("snapshot-refresh push appends one trace event")
+                                .policy = Some(policy_trace(receipt.state, energy));
+                            return Ok(PolicyEvidenceOutcome::Remote(input));
+                        }
+                        Err(CatalogClientError::Rejected(reason)) => {
+                            self.push_event(
+                                replica,
+                                TraceKind::Rejection,
+                                None,
+                                Some(rejection_code(reason)),
+                            )?;
+                            return Ok(PolicyEvidenceOutcome::Rejected);
+                        }
+                        Err(_) => {
+                            self.push_event(replica, TraceKind::RpcFallback, None, None)?;
+                            return Ok(PolicyEvidenceOutcome::LocalFallback);
+                        }
                     }
                 }
             }
@@ -1019,6 +1153,11 @@ mod run {
                 let state = self.replica_mut(replica)?;
                 let slot = Arc::clone(&state.policy_slot);
                 if let Some(mailbox) = state.client.as_ref() {
+                    state.policy_request = Some(PolicyRequest {
+                        descriptor: descriptor.clone(),
+                        energy,
+                        leftover_lambda,
+                    });
                     mailbox.post(move |client| {
                         let answer = client.policy_state_with_lambda(
                             rpc_sequence,
@@ -1030,30 +1169,6 @@ mod run {
                     });
                     state.policy_pending = true;
                 }
-            }
-            if let Some(policy) = self
-                .replicas
-                .get(&replica)
-                .and_then(|state| state.last_policy)
-            {
-                let input = policy_input_from_state(
-                    policy,
-                    local_stall_slices,
-                    local_deepened,
-                    self.on_published_prize,
-                    leftover_lambda,
-                )?;
-                let version = self
-                    .replicas
-                    .get(&replica)
-                    .and_then(|state| state.snapshot)
-                    .map(|snapshot| snapshot.version);
-                self.push_event(replica, TraceKind::SnapshotRefresh, version, None)?;
-                self.events
-                    .last_mut()
-                    .expect("snapshot-refresh push appends one trace event")
-                    .policy = Some(policy_trace(policy, energy));
-                return Ok(PolicyEvidenceOutcome::Remote(input));
             }
             self.push_event(replica, TraceKind::RpcFallback, None, None)?;
             Ok(PolicyEvidenceOutcome::LocalFallback)
@@ -1142,6 +1257,50 @@ mod run {
         }
 
         /// Post a sample request and return the last candidate. Hop never waits.
+        /// Post one raw frontier excursion state to the shared ladder.
+        /// Returns whether a coordinator accepted the post.
+        pub fn offer_frontier(
+            &mut self,
+            replica: u32,
+            post: CatalogFrontierPost,
+        ) -> Result<bool, CooperativeRunError> {
+            let rpc_sequence = self.next_rpc_sequence(replica)?;
+            let result = {
+                let state = self.replica_mut(replica)?;
+                state.client.as_ref().map(|mailbox| {
+                    let post = post.clone();
+                    mailbox.exec(move |client| client.post_frontier(rpc_sequence, post))
+                })
+            };
+            match result {
+                None => Ok(false),
+                Some(Ok(())) => Ok(true),
+                Some(Err(_)) => Ok(false),
+            }
+        }
+
+        /// Draw one shared frontier post, if the ladder holds any.
+        pub fn draw_frontier(
+            &mut self,
+            replica: u32,
+            draw: u64,
+        ) -> Result<Option<CatalogFrontierPost>, CooperativeRunError> {
+            let rpc_sequence = self.next_rpc_sequence(replica)?;
+            let result = {
+                let state = self.replica_mut(replica)?;
+                state.client.as_ref().map(|mailbox| {
+                    mailbox.exec(move |client| client.draw_frontier(rpc_sequence, draw))
+                })
+            };
+            match result {
+                None => Ok(None),
+                Some(Ok(post)) => Ok(post),
+                Some(Err(_)) => Ok(None),
+            }
+        }
+
+        /// Poll one asynchronous sample request without blocking.
+        /// Each completed mailbox result is consumed exactly once.
         pub fn try_sample_candidate(
             &mut self,
             replica: u32,
@@ -1150,21 +1309,20 @@ mod run {
             if self.replica_mut(replica)?.client.is_none() {
                 return Ok(CatalogSampleOutcome::SharingDisabled);
             }
+            let role = SampleRole::for_draw(draw);
             let finished = {
                 let state = self.replica_mut(replica)?;
-                if state.sample_pending {
-                    state.sample_slot.lock().expect("sample slot").take()
+                let channel = &mut state.sample_channels[role.index()];
+                if channel.pending {
+                    channel.slot.lock().expect("sample slot").take()
                 } else {
                     None
                 }
             };
             if let Some(result) = finished {
-                self.replica_mut(replica)?.sample_pending = false;
+                self.replica_mut(replica)?.sample_channels[role.index()].pending = false;
                 match result {
-                    Ok(Some(candidate)) => {
-                        self.replica_mut(replica)?.last_sample = Some(candidate.clone());
-                        return Ok(CatalogSampleOutcome::Candidate(candidate));
-                    }
+                    Ok(Some(candidate)) => return Ok(CatalogSampleOutcome::Candidate(candidate)),
                     Ok(None) => return Ok(CatalogSampleOutcome::Empty),
                     Err(CatalogClientError::Rejected(_)) => {
                         return Ok(CatalogSampleOutcome::Rejected);
@@ -1172,26 +1330,79 @@ mod run {
                     Err(_) => return Ok(CatalogSampleOutcome::LocalFallback),
                 }
             }
-            if !self.replica_mut(replica)?.sample_pending {
+            if !self.replica_mut(replica)?.sample_channels[role.index()].pending {
                 let rpc_sequence = self.next_rpc_sequence(replica)?;
                 let state = self.replica_mut(replica)?;
-                let slot = Arc::clone(&state.sample_slot);
+                let slot = Arc::clone(&state.sample_channels[role.index()].slot);
                 if let Some(mailbox) = state.client.as_ref() {
                     mailbox.post(move |client| {
                         let answer = client.sample_candidate(rpc_sequence, draw);
                         *slot.lock().expect("sample slot") = Some(answer);
                     });
-                    state.sample_pending = true;
+                    state.sample_channels[role.index()].pending = true;
                 }
             }
-            if let Some(candidate) = self
-                .replicas
-                .get(&replica)
-                .and_then(|state| state.last_sample.clone())
-            {
-                return Ok(CatalogSampleOutcome::Candidate(candidate));
-            }
             Ok(CatalogSampleOutcome::LocalFallback)
+        }
+
+        /// Poll one asynchronous batch of reference-cloud draws without blocking.
+        /// A completed batch is consumed once while the supplied draws start the
+        /// succeeding batch on the mailbox thread.
+        pub fn try_sample_candidates(
+            &mut self,
+            replica: u32,
+            draws: impl IntoIterator<Item = u64>,
+        ) -> Result<CatalogSamplesOutcome, CooperativeRunError> {
+            if self.replica_mut(replica)?.client.is_none() {
+                return Ok(CatalogSamplesOutcome::SharingDisabled);
+            }
+            let draws = draws.into_iter().collect::<Vec<_>>();
+            let finished = {
+                let state = self.replica_mut(replica)?;
+                if state.sample_batch_pending {
+                    state
+                        .sample_batch_slot
+                        .lock()
+                        .expect("sample batch slot")
+                        .take()
+                } else {
+                    None
+                }
+            };
+            if finished.is_some() {
+                self.replica_mut(replica)?.sample_batch_pending = false;
+            }
+            if !draws.is_empty() && !self.replica_mut(replica)?.sample_batch_pending {
+                let mut requests = Vec::with_capacity(draws.len());
+                for draw in draws {
+                    requests.push((self.next_rpc_sequence(replica)?, draw));
+                }
+                let state = self.replica_mut(replica)?;
+                let slot = Arc::clone(&state.sample_batch_slot);
+                if let Some(mailbox) = state.client.as_ref() {
+                    mailbox.post(move |client| {
+                        let answer = requests
+                            .into_iter()
+                            .map(|(rpc_sequence, draw)| client.sample_candidate(rpc_sequence, draw))
+                            .collect::<Result<Vec<_>, _>>();
+                        *slot.lock().expect("sample batch slot") = Some(answer);
+                    });
+                    state.sample_batch_pending = true;
+                }
+            }
+            match finished {
+                Some(Ok(samples)) => {
+                    let candidates = samples.into_iter().flatten().collect::<Vec<_>>();
+                    if candidates.is_empty() {
+                        Ok(CatalogSamplesOutcome::Empty)
+                    } else {
+                        Ok(CatalogSamplesOutcome::Candidates(candidates))
+                    }
+                }
+                Some(Err(CatalogClientError::Rejected(_))) => Ok(CatalogSamplesOutcome::Rejected),
+                Some(Err(_)) => Ok(CatalogSamplesOutcome::LocalFallback),
+                None => Ok(CatalogSamplesOutcome::LocalFallback),
+            }
         }
 
         /// Request one seeded target-free descriptor-hole proposal.
@@ -1233,7 +1444,8 @@ mod run {
             }
         }
 
-        /// Post a shared-cloud hole and return the last one.
+        /// Poll one shared-cloud hole request without blocking.
+        /// Each completed mailbox result is consumed exactly once.
         /// The hop thread never waits. Leave applies this hole, not a
         /// private well list, so extras bias off known superbasins.
         pub fn try_descriptor_hole(
@@ -1250,30 +1462,33 @@ mod run {
             let finished = {
                 let state = self.replica_mut(replica)?;
                 if state.hole_pending {
-                    state.hole_slot.lock().expect("hole slot").take()
+                    let result = state.hole_slot.lock().expect("hole slot").take();
+                    result.map(|result| (result, state.hole_request.take()))
                 } else {
                     None
                 }
             };
-            if let Some(result) = finished {
+            if let Some((result, request)) = finished {
                 self.replica_mut(replica)?.hole_pending = false;
-                match result {
-                    Ok(proposal) => {
-                        self.replica_mut(replica)?.last_hole = Some(proposal.clone());
-                        return Ok(CatalogHoleOutcome::Proposal(proposal));
-                    }
-                    Err(CatalogClientError::Rejected(reason)) => {
-                        self.push_event(
-                            replica,
-                            TraceKind::Rejection,
-                            None,
-                            Some(rejection_code(reason)),
-                        )?;
-                        return Ok(CatalogHoleOutcome::Rejected);
-                    }
-                    Err(_) => {
-                        self.push_event(replica, TraceKind::RpcFallback, None, None)?;
-                        return Ok(CatalogHoleOutcome::LocalFallback);
+                let request_matches = request
+                    .as_ref()
+                    .is_some_and(|request| request.matches(&current, samples, draw));
+                if request_matches {
+                    match result {
+                        Ok(proposal) => return Ok(CatalogHoleOutcome::Proposal(proposal)),
+                        Err(CatalogClientError::Rejected(reason)) => {
+                            self.push_event(
+                                replica,
+                                TraceKind::Rejection,
+                                None,
+                                Some(rejection_code(reason)),
+                            )?;
+                            return Ok(CatalogHoleOutcome::Rejected);
+                        }
+                        Err(_) => {
+                            self.push_event(replica, TraceKind::RpcFallback, None, None)?;
+                            return Ok(CatalogHoleOutcome::LocalFallback);
+                        }
                     }
                 }
             }
@@ -1283,19 +1498,17 @@ mod run {
                 let state = self.replica_mut(replica)?;
                 let slot = Arc::clone(&state.hole_slot);
                 if let Some(mailbox) = state.client.as_ref() {
+                    state.hole_request = Some(DescriptorHoleRequest {
+                        current: current.clone(),
+                        samples,
+                        draw,
+                    });
                     mailbox.post(move |client| {
                         let answer = client.descriptor_hole(rpc_sequence, current, samples, draw);
                         *slot.lock().expect("hole slot") = Some(answer);
                     });
                     state.hole_pending = true;
                 }
-            }
-            if let Some(proposal) = self
-                .replicas
-                .get(&replica)
-                .and_then(|state| state.last_hole.clone())
-            {
-                return Ok(CatalogHoleOutcome::Proposal(proposal));
             }
             Ok(CatalogHoleOutcome::LocalFallback)
         }
@@ -1338,7 +1551,8 @@ mod run {
             }
         }
 
-        /// Post a crossing request and return the last one. Hop never waits.
+        /// Poll one crossing request without blocking.
+        /// Each completed mailbox result is consumed exactly once.
         pub fn try_boundary_crossing(
             &mut self,
             replica: u32,
@@ -1351,23 +1565,28 @@ mod run {
             let finished = {
                 let state = self.replica_mut(replica)?;
                 if state.crossing_pending {
-                    state.crossing_slot.lock().expect("crossing slot").take()
+                    let result = state.crossing_slot.lock().expect("crossing slot").take();
+                    result.map(|result| (result, state.crossing_request.take()))
                 } else {
                     None
                 }
             };
-            if let Some(result) = finished {
+            if let Some((result, request)) = finished {
                 self.replica_mut(replica)?.crossing_pending = false;
-                match result {
-                    Ok(Some(crossing)) => {
-                        self.replica_mut(replica)?.last_crossing = Some(crossing.clone());
-                        return Ok(CatalogBoundaryOutcome::Crossing(crossing));
+                let request_matches = request
+                    .as_ref()
+                    .is_some_and(|request| request.matches(&current, draw));
+                if request_matches {
+                    match result {
+                        Ok(Some(crossing)) => {
+                            return Ok(CatalogBoundaryOutcome::Crossing(crossing));
+                        }
+                        Ok(None) => return Ok(CatalogBoundaryOutcome::Empty),
+                        Err(CatalogClientError::Rejected(_)) => {
+                            return Ok(CatalogBoundaryOutcome::Rejected);
+                        }
+                        Err(_) => return Ok(CatalogBoundaryOutcome::LocalFallback),
                     }
-                    Ok(None) => return Ok(CatalogBoundaryOutcome::Empty),
-                    Err(CatalogClientError::Rejected(_)) => {
-                        return Ok(CatalogBoundaryOutcome::Rejected);
-                    }
-                    Err(_) => return Ok(CatalogBoundaryOutcome::LocalFallback),
                 }
             }
             if !self.replica_mut(replica)?.crossing_pending {
@@ -1375,19 +1594,16 @@ mod run {
                 let state = self.replica_mut(replica)?;
                 let slot = Arc::clone(&state.crossing_slot);
                 if let Some(mailbox) = state.client.as_ref() {
+                    state.crossing_request = Some(BoundaryCrossingRequest {
+                        current: current.clone(),
+                        draw,
+                    });
                     mailbox.post(move |client| {
                         let answer = client.boundary_crossing(rpc_sequence, current, draw);
                         *slot.lock().expect("crossing slot") = Some(answer);
                     });
                     state.crossing_pending = true;
                 }
-            }
-            if let Some(crossing) = self
-                .replicas
-                .get(&replica)
-                .and_then(|state| state.last_crossing.clone())
-            {
-                return Ok(CatalogBoundaryOutcome::Crossing(crossing));
             }
             Ok(CatalogBoundaryOutcome::LocalFallback)
         }
@@ -2350,6 +2566,8 @@ mod run {
             assert_eq!(value["engine"]["engine_id"], "rgpot");
             assert_eq!(value["engine"]["protocol"]["major"], 1);
             assert_eq!(value["engine"]["protocol"]["minor"], 2);
+            assert_eq!(value["engine"]["abi"]["abi_major"], 1);
+            assert_eq!(value["engine"]["abi"]["abi_minor"], 0);
             assert_eq!(value["engine"]["abi"]["layout_revision"], 1);
         }
     }

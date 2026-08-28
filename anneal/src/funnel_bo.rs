@@ -61,6 +61,8 @@ pub struct FunnelModel {
     prior_mean: f64,
     xs: Vec<Array1<f64>>,
     ys: Vec<f64>,
+    /// Bumped whenever an observation changes the data.
+    version: u64,
     /// Cholesky factor of the kernel matrix plus noise, lower triangular.
     chol: Option<Array2<f64>>,
     /// `K^-1 (y - prior)`, precomputed for the mean.
@@ -83,6 +85,7 @@ impl FunnelModel {
             prior_mean: 0.0,
             xs: Vec::new(),
             ys: Vec::new(),
+            version: 0,
             chol: None,
             alpha: None,
         }
@@ -105,18 +108,48 @@ impl FunnelModel {
         })
     }
 
-    fn kernel(&self, a: ArrayView1<f64>, b: ArrayView1<f64>) -> f64 {
-        let d2: f64 = a.iter().zip(b.iter()).map(|(p, q)| (p - q) * (p - q)).sum();
-        self.amplitude
-            * self.amplitude
-            * (-0.5 * d2 / (self.length_scale * self.length_scale)).exp()
+    /// Hellinger (or Euclidean) kernel between two descriptors.
+    pub fn similarity(&self, a: ArrayView1<f64>, b: ArrayView1<f64>) -> f64 {
+        self.kernel(a, b)
     }
 
-    /// Records the lowest energy found at a morphology.
+    fn kernel(&self, a: ArrayView1<f64>, b: ArrayView1<f64>) -> f64 {
+        let amp2 = self.amplitude * self.amplitude;
+        let ell2 = self.length_scale * self.length_scale;
+        match (simplex_weights(a), simplex_weights(b)) {
+            (Some(p), Some(q)) => amp2 * (-hellinger2(&p, &q) / ell2).exp(),
+            _ => {
+                let d2: f64 = a.iter().zip(b.iter()).map(|(u, v)| (u - v) * (u - v)).sum();
+                amp2 * (-0.5 * d2 / ell2).exp()
+            }
+        }
+    }
+
+    /// Changes to the observed data since this model was created.
+    ///
+    /// [`Self::max_expected_improvement_at_data`] predicts at every observed
+    /// site and each prediction is quadratic in their number, so the sweep is
+    /// cubic: at 497 observations that is of order 1e8 operations, and the
+    /// occupancy coordinator asked for it once per policy request per
+    /// replica per slice. Measured with perf on a live 48-replica run,
+    /// FunnelModel::predict was 74 percent of the coordinator's cycles. The
+    /// version lets a caller keep the verdict while the data has not moved.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Records the lowest energy found at a morphology, bumping
+    /// [`Self::version`] when that changes the data a prediction is built
+    /// from.
     ///
     /// A morphology already present is updated to the lower of the two rather
     /// than added again: the quantity modelled is how low a region goes, not
     /// how often it was sampled.
+    ///
+    /// Non-finite coordinates or scores are dropped rather than stored: a
+    /// NaN in the design matrix poisons every later prediction, and the
+    /// caller that produced it is an exhausted budget answering with an
+    /// infinity, not a landing worth keeping.
     pub fn observe(&mut self, x: ArrayView1<f64>, y: f64) {
         if !y.is_finite() || x.iter().any(|v| !v.is_finite()) {
             return;
@@ -131,6 +164,7 @@ impl FunnelModel {
                 if y < self.ys[i] {
                     self.ys[i] = y;
                     self.chol = None;
+                    self.version = self.version.wrapping_add(1);
                 }
                 return;
             }
@@ -138,6 +172,7 @@ impl FunnelModel {
         self.xs.push(x.to_owned());
         self.ys.push(y);
         self.chol = None;
+        self.version = self.version.wrapping_add(1);
     }
 
     /// Refits the factorisation. Called automatically when needed.
@@ -262,6 +297,158 @@ impl FunnelModel {
             held.max(self.expected_improvement(x.view()))
         })
     }
+
+    /// Wang and Jegelka MES for a minimizer, given samples of the min value.
+    ///
+    /// \(I(E^\star; y) = H[y] - \mathbb{E}_{E^\star}[H[y \mid E^\star]]\).
+    /// Jones EI is kept for retire ([`Self::max_expected_improvement_at_data`]).
+    /// Occupancy Leave ranks holes with this, not with EI. Independent
+    /// marginal draws, not the GIBBON determinant bound.
+    pub fn max_value_entropy(&mut self, x: ArrayView1<f64>, minima: &[f64]) -> f64 {
+        if minima.is_empty() {
+            return 0.0;
+        }
+        let (mean, sd) = self.predict(x);
+        if !mean.is_finite() || !sd.is_finite() || sd < 1e-12 {
+            return 0.0;
+        }
+        let mut acc = 0.0;
+        let mut n = 0usize;
+        for &eta in minima {
+            if !eta.is_finite() {
+                continue;
+            }
+            acc += mes_given_min(mean, sd, eta);
+            n += 1;
+        }
+        if n == 0 { 0.0 } else { acc / n as f64 }
+    }
+
+    /// Independent-marginal samples of the posterior minimum at the
+    /// observed sites plus `extras`. Seeded from the book version so a
+    /// ranking is reproducible without a caller rng.
+    pub fn sample_minima(&mut self, extras: &[ArrayView1<f64>], n_samples: usize) -> Vec<f64> {
+        let xs = self.xs.clone();
+        let mut sites: Vec<(f64, f64)> = Vec::with_capacity(xs.len() + extras.len());
+        for x in &xs {
+            sites.push(self.predict(x.view()));
+        }
+        for extra in extras {
+            sites.push(self.predict(*extra));
+        }
+        if sites.is_empty() || n_samples == 0 {
+            return Vec::new();
+        }
+        let mut state = 0x9E37_79B9_7F4A_7C15u64
+            ^ self.version.wrapping_mul(0xBF58_476D_1CE4_E5B9)
+            ^ (sites.len() as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
+        if state == 0 {
+            state = 1;
+        }
+        let incumbent = self.incumbent();
+        let mut out = Vec::with_capacity(n_samples);
+        for _ in 0..n_samples {
+            let mut eta = f64::INFINITY;
+            for &(mean, sd) in &sites {
+                eta = eta.min(mean + sd.max(0.0) * unit_normal(&mut state));
+            }
+            if let Some(best) = incumbent {
+                eta = eta.min(best);
+            }
+            out.push(eta);
+        }
+        out
+    }
+
+    /// Rank-and-cycle q-EI on a discrete family table.
+    ///
+    /// Independent argmax EI repeats the same family `q` times. Rank the
+    /// table by Jones EI and cycle without replacement so a WAVE spreads
+    /// across families that still have remaining improvement.
+    pub fn assign_q_ei(&mut self, candidates: &[(usize, Vec<f64>)], q: usize) -> Vec<usize> {
+        if candidates.is_empty() || q == 0 {
+            return Vec::new();
+        }
+        let mut scored: Vec<(f64, usize)> = Vec::new();
+        for (id, histogram) in candidates {
+            if histogram.is_empty() {
+                continue;
+            }
+            let ei = self.expected_improvement(Array1::from(histogram.clone()).view());
+            if ei.is_finite() {
+                scored.push((ei, *id));
+            }
+        }
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        if scored.is_empty() {
+            return Vec::new();
+        }
+        (0..q).map(|i| scored[i % scored.len()].1).collect()
+    }
+
+    /// `q` copies of the lowest posterior mean. The greedy lie q-EI replaces.
+    pub fn assign_by_mean(&mut self, candidates: &[(usize, Vec<f64>)], q: usize) -> Vec<usize> {
+        if candidates.is_empty() || q == 0 {
+            return Vec::new();
+        }
+        let mut best: Option<(f64, usize)> = None;
+        for (id, histogram) in candidates {
+            if histogram.is_empty() {
+                continue;
+            }
+            let (mean, _) = self.predict(Array1::from(histogram.clone()).view());
+            if mean.is_finite() && best.as_ref().is_none_or(|(held, _)| mean < *held) {
+                best = Some((mean, *id));
+            }
+        }
+        match best {
+            Some((_, id)) => vec![id; q],
+            None => Vec::new(),
+        }
+    }
+}
+
+fn simplex_weights(x: ArrayView1<f64>) -> Option<Vec<f64>> {
+    let sum: f64 = x.iter().copied().sum();
+    if !sum.is_finite() || sum <= 0.0 || x.iter().any(|v| !v.is_finite() || *v < -1e-15) {
+        return None;
+    }
+    Some(x.iter().map(|v| v.max(0.0) / sum).collect())
+}
+
+fn hellinger2(p: &[f64], q: &[f64]) -> f64 {
+    let n = p.len().max(q.len());
+    let mut acc = 0.0;
+    for i in 0..n {
+        let u = p.get(i).copied().unwrap_or(0.0).sqrt();
+        let v = q.get(i).copied().unwrap_or(0.0).sqrt();
+        let d = u - v;
+        acc += d * d;
+    }
+    0.5 * acc
+}
+
+/// Minimization MES term: \(\gamma\varphi(\gamma)/(2\Phi(\gamma)) - \log\Phi(\gamma)\),
+/// \(\gamma = (\mu - \eta)/\sigma\).
+fn mes_given_min(mean: f64, sd: f64, eta: f64) -> f64 {
+    let gamma = (mean - eta) / sd;
+    let cdf = normal_cdf(gamma).clamp(1e-15, 1.0 - 1e-15);
+    (gamma * normal_pdf(gamma)) / (2.0 * cdf) - cdf.ln()
+}
+
+fn xorshift64(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+fn unit_normal(state: &mut u64) -> f64 {
+    let u1 = ((xorshift64(state) as f64) / (u64::MAX as f64)).clamp(1e-12, 1.0);
+    let u2 = (xorshift64(state) as f64) / (u64::MAX as f64);
+    (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
 }
 
 fn normal_pdf(z: f64) -> f64 {
@@ -288,7 +475,7 @@ fn erf(x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::Array1;
+    use ndarray::{Array1, ArrayView1};
 
     fn pt(v: &[f64]) -> Array1<f64> {
         Array1::from(v.to_vec())
@@ -319,12 +506,12 @@ mod tests {
     #[test]
     fn it_is_uncertain_away_from_its_observations() {
         let mut m = FunnelModel::new(0.2, 50.0, 1e-3);
-        m.observe(pt(&[0.0, 0.0]).view(), -100.0);
-        m.observe(pt(&[0.1, 0.0]).view(), -110.0);
-        let (_, near) = m.predict(pt(&[0.05, 0.0]).view());
-        let (_, far) = m.predict(pt(&[0.9, 0.9]).view());
+        m.observe(pt(&[1.0, 0.0]).view(), -100.0);
+        m.observe(pt(&[0.92, 0.08]).view(), -110.0);
+        let (_, near) = m.predict(pt(&[0.96, 0.04]).view());
+        let (_, far) = m.predict(pt(&[0.0, 1.0]).view());
         assert!(
-            far > near * 5.0,
+            far > near * 2.0,
             "uncertainty {far} far from data against {near} inside it"
         );
     }
@@ -338,13 +525,13 @@ mod tests {
         // A region sampled repeatedly and found mediocre.
         for k in 0..6 {
             let d = 0.02 * k as f64;
-            m.observe(pt(&[0.1 + d, 0.1]).view(), -390.0 + d);
+            m.observe(pt(&[0.85 + d, 0.15 - d]).view(), -390.0 + d);
         }
         // One good point, so the incumbent is not the mediocre region.
-        m.observe(pt(&[0.15, 0.12]).view(), -396.0);
+        m.observe(pt(&[0.88, 0.12]).view(), -396.0);
 
-        let sampled = m.expected_improvement(pt(&[0.12, 0.1]).view());
-        let unexplored = m.expected_improvement(pt(&[0.8, 0.05]).view());
+        let sampled = m.expected_improvement(pt(&[0.87, 0.13]).view());
+        let unexplored = m.expected_improvement(pt(&[0.1, 0.9]).view());
         assert!(
             unexplored > sampled,
             "unexplored scored {unexplored}, sampled mediocre scored {sampled}"
@@ -413,5 +600,91 @@ mod tests {
         assert_eq!(mean, 0.0);
         assert_eq!(sd, 10.0);
         assert!(m.expected_improvement(pt(&[0.5, 0.5]).view()).is_infinite());
+    }
+
+    #[test]
+    fn hellinger_kernel_is_one_on_the_same_composition() {
+        let m = FunnelModel::new(0.15, 20.0, 1e-2);
+        let a = pt(&[2.0, 0.0, 0.0]);
+        let b = pt(&[1.0, 0.0, 0.0]);
+        let k = m.kernel(a.view(), b.view());
+        assert!(
+            (k - 400.0).abs() < 1e-9,
+            "identical compositions after normalize: {k}"
+        );
+    }
+
+    #[test]
+    fn mes_is_non_negative_and_finite() {
+        let mut m = FunnelModel::new(0.15, 20.0, 1e-2);
+        m.observe(pt(&[1.0, 0.0, 0.0]).view(), -396.28);
+        m.observe(pt(&[0.0, 1.0, 0.0]).view(), -380.0);
+        let extras = [pt(&[0.0, 0.0, 1.0])];
+        let views: Vec<ArrayView1<f64>> = extras.iter().map(|x| x.view()).collect();
+        let minima = m.sample_minima(&views, 16);
+        for hist in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+            let mes = m.max_value_entropy(pt(&hist).view(), &minima);
+            assert!(mes.is_finite(), "MES {mes} at {hist:?}");
+            assert!(mes >= 0.0, "MES {mes} at {hist:?}");
+        }
+    }
+
+    #[test]
+    fn mes_and_ei_disagree_on_an_ico_shelf() {
+        let mut m = FunnelModel::new(0.15, 20.0, 1e-2);
+        m.observe(pt(&[1.0, 0.0, 0.0]).view(), -396.28);
+        m.observe(pt(&[0.98, 0.02, 0.0]).view(), -396.30);
+        let nearby = pt(&[0.97, 0.03, 0.0]);
+        let unseen = pt(&[0.0, 0.0, 1.0]);
+        let extras = [nearby.clone(), unseen.clone()];
+        let views: Vec<ArrayView1<f64>> = extras.iter().map(|x| x.view()).collect();
+        let minima = m.sample_minima(&views, 16);
+        let ei_near = m.expected_improvement(nearby.view());
+        let ei_far = m.expected_improvement(unseen.view());
+        let mes_near = m.max_value_entropy(nearby.view(), &minima);
+        let mes_far = m.max_value_entropy(unseen.view(), &minima);
+        assert!(ei_far > ei_near && mes_far > mes_near);
+        let ei_ratio = ei_far / ei_near.max(1e-12);
+        let mes_ratio = mes_far / mes_near.max(1e-12);
+        assert!(
+            ei_ratio > 2.0 * mes_ratio || mes_ratio > 2.0 * ei_ratio,
+            "EI ratio {ei_ratio} MES ratio {mes_ratio} (near EI {ei_near} MES {mes_near}, far EI {ei_far} MES {mes_far})"
+        );
+    }
+
+    #[test]
+    fn q_ei_puts_a_slot_on_the_defect() {
+        let mut m = FunnelModel::new(0.15, 20.0, 1e-2);
+        let ico = pt(&[1.0, 0.0, 0.0]);
+        let defect = pt(&[0.0, 1.0, 0.0]);
+        for _ in 0..6 {
+            m.observe(ico.view(), -396.28);
+        }
+        m.observe(defect.view(), -380.0);
+        let cands = [(0usize, ico.to_vec()), (1usize, defect.to_vec())];
+        let mean = m.assign_by_mean(&cands, 4);
+        assert!(
+            mean.iter().all(|&id| id == 0),
+            "mean-greedy WAVE {mean:?} stays on the ico floor"
+        );
+        let qei = m.assign_q_ei(&cands, 4);
+        assert!(
+            qei.contains(&1),
+            "q-EI WAVE {qei:?} must send a replica to the defect"
+        );
+    }
+
+    #[test]
+    fn hellinger_ranks_marks_farther_than_a_near_ico() {
+        let m = FunnelModel::new(0.15, 20.0, 1e-2);
+        let ico = pt(&[1.0, 0.0, 0.0]);
+        let near = pt(&[0.97, 0.03, 0.0]);
+        let marks = pt(&[0.0, 0.0, 1.0]);
+        let k_near = m.similarity(ico.view(), near.view());
+        let k_marks = m.similarity(ico.view(), marks.view());
+        assert!(
+            k_near > k_marks,
+            "near-ico kernel {k_near} must beat ico-Marks {k_marks}"
+        );
     }
 }

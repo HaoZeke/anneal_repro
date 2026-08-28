@@ -1,4 +1,6 @@
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 #[test]
@@ -12,6 +14,45 @@ fn hard_lj_arrays_default_to_the_partition_limit() {
     assert!(
         source.contains(r#"--time="${ELJA_TIME:-2-00:00:00}""#),
         "hard-LJ arrays must default to the s-normal two-day limit"
+    );
+}
+
+#[test]
+fn hard_lj_arrays_submit_causal_pairs_at_paper_budgets() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("scripts")
+        .join("elja_submit_jcc_lj.sh");
+    let source = fs::read_to_string(&script)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", script.display()));
+
+    assert!(
+        source.contains("RUNNER=$ROOT/scripts/elja_jcc_lj_causal_pair.sh"),
+        "hard-LJ arrays must use the paired shared/private causal runner"
+    );
+    assert!(
+        source.contains("for n in 38 55 75 98 102 104; do"),
+        "hard-LJ arrays must cover every analyzed cluster"
+    );
+    for (system, budget) in [
+        (38, 400_000),
+        (55, 1_000_000),
+        (75, 4_000_000),
+        (98, 4_000_000),
+        (102, 4_000_000),
+        (104, 4_000_000),
+    ] {
+        assert!(
+            source.contains(&format!("[{system}]={budget}")),
+            "LJ{system} must use a per-replica budget of {budget}"
+        );
+    }
+    assert!(
+        source.contains(r#""$RUNNER" "$n" "$budget" slurm-array "$radius" "$arm""#),
+        "the causal runner must receive system, budget, index, radius, and arm"
+    );
+    assert!(
+        source.contains(r#"--cpus-per-task="${ELJA_CPUS_PER_TASK:-8}""#),
+        "both arms must reserve capacity for four workers and four coordinators"
     );
 }
 
@@ -41,23 +82,70 @@ fn hard_lj_arrays_accept_an_isolated_campaign_name() {
 fn hard_lj_manifests_pin_every_scientific_input() {
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("scripts")
-        .join("elja_jcc_lj_ensemble.sh");
+        .join("elja_jcc_lj_causal_pair.sh");
     let source = fs::read_to_string(&script)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", script.display()));
 
     for required in [
         r#"source_commit=%s\n"#,
-        r#"requested_options=%s\n"#,
+        r#"catalog_topology=%s\n"#,
+        r#"brain_topology=%s\n"#,
+        r#"wave=%s\n"#,
         r#"resolved_config_sha256=%s\n"#,
         r#"binary_sha256=%s\n"#,
+        r#"server_sha256=%s\n"#,
         r#"runner_sha256=%s\n"#,
         r#"qualifier_sha256=%s\n"#,
         r#"calibration_sha256=%s\n"#,
         r#"ANNEAL_RESOLVED_CONFIG=$worker/resolved-config.json"#,
+        r#""$QUALIFIER_PYTHON" "$QUALIFIER""#,
     ] {
         assert!(
             source.contains(required),
             "hard-LJ manifest is missing provenance field {required}"
+        );
+    }
+}
+
+#[test]
+fn hard_lj_campaigns_bind_every_coordination_channel() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let submitter = fs::read_to_string(root.join("scripts/elja_submit_jcc_lj.sh"))
+        .unwrap_or_else(|error| panic!("failed to read LJ submitter: {error}"));
+    let runner = fs::read_to_string(root.join("scripts/elja_jcc_lj_causal_pair.sh"))
+        .unwrap_or_else(|error| panic!("failed to read LJ runner: {error}"));
+
+    for (name, value) in [
+        ("CATALOG_SHARED_SCREEN", "1"),
+        ("CATALOG_SHARED_BIAS", "0"),
+        ("CATALOG_ENTROPIC_BIAS", "0"),
+        ("CATALOG_HISTO_SCREEN", "0"),
+        ("CATALOG_SEAM_LADDER", "1"),
+        ("CATALOG_FRONTIER_EXCHANGE", "1"),
+        ("CATALOG_COOP_WELLS", "1"),
+        ("CATALOG_BRIDGE", "0"),
+        ("CATALOG_DIFFICULTY", "0"),
+        ("CATALOG_PACKING_PAVE", "0"),
+    ] {
+        assert!(
+            submitter.contains(&format!("{name}={value}")),
+            "the LJ submitter must bind {name}={value}"
+        );
+        assert!(
+            runner.contains(&format!("require_protocol_value {name} {value}")),
+            "the LJ runner must reject a conflicting {name}"
+        );
+        let manifest_name = name.strip_prefix("CATALOG_").unwrap().to_ascii_lowercase();
+        assert!(
+            runner.contains(&format!("{manifest_name}=%s\\n")),
+            "the LJ manifest must record {name}"
+        );
+    }
+
+    for forbidden in ["CATALOG_TEMP_LADDER", "CATALOG_MD_ENGINE"] {
+        assert!(
+            runner.contains(&format!("reject_protocol_variable {forbidden}")),
+            "the production LJ runner must reject inherited {forbidden}"
         );
     }
 }
@@ -88,6 +176,250 @@ fn molecular_build_produces_every_paired_campaign_executable() {
 }
 
 #[test]
+fn causal_campaigns_bind_source_to_built_artifacts() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let lj_build = fs::read_to_string(root.join("scripts/elja_build_lj.sh"))
+        .unwrap_or_else(|error| panic!("failed to read LJ build: {error}"));
+    assert!(
+        lj_build.contains("cargo build --offline --locked --release"),
+        "the LJ build must use the committed dependency graph"
+    );
+    let lj_submit = fs::read_to_string(root.join("scripts/elja_submit_jcc_lj.sh"))
+        .unwrap_or_else(|error| panic!("failed to read LJ submitter: {error}"));
+    let lj_runner = fs::read_to_string(root.join("scripts/elja_jcc_lj_causal_pair.sh"))
+        .unwrap_or_else(|error| panic!("failed to read LJ runner: {error}"));
+    for (name, source) in [("LJ submitter", lj_submit), ("LJ runner", lj_runner)] {
+        assert!(
+            source.contains("SOURCE_COMMIT=$SOURCE_COMMIT does not match HEAD=$HEAD"),
+            "{name} must compare the recorded source with Git HEAD"
+        );
+        assert!(
+            source.contains("sha256sum -c BUILD_SHA256SUMS"),
+            "{name} must verify the LJ build artifact seal"
+        );
+        assert!(
+            source.contains("git diff --quiet HEAD --"),
+            "{name} must reject tracked source changes"
+        );
+    }
+
+    let molecular_build = fs::read_to_string(root.join("scripts/elja_build_rgpot_ex.sh"))
+        .unwrap_or_else(|error| panic!("failed to read molecular build: {error}"));
+    assert!(
+        molecular_build.contains("git diff --quiet HEAD --")
+            && molecular_build.contains("git rev-parse HEAD >SOURCE_COMMIT"),
+        "the molecular build must bind its artifacts to a clean source commit"
+    );
+    assert!(
+        molecular_build.contains("MOLSLAB_BUILD_SHA256SUMS"),
+        "the molecular build must seal engines, drivers, bank, and inspector"
+    );
+    assert!(
+        molecular_build.contains("cargo build --offline --locked --release"),
+        "the molecular build must use the committed dependency graph"
+    );
+    for script in ["elja_submit_jcc_molslab.sh", "elja_jcc_molslab_ensemble.sh"] {
+        let source = fs::read_to_string(root.join("scripts").join(script))
+            .unwrap_or_else(|error| panic!("failed to read {script}: {error}"));
+        assert!(
+            source.contains("SOURCE_COMMIT=$SOURCE_COMMIT does not match HEAD=$HEAD"),
+            "{script} must compare the recorded source with Git HEAD"
+        );
+        assert!(
+            source.contains("sha256sum -c MOLSLAB_BUILD_SHA256SUMS"),
+            "{script} must verify the molecular build artifact seal"
+        );
+        assert!(
+            source.contains("git diff --quiet HEAD --"),
+            "{script} must reject tracked source changes"
+        );
+    }
+}
+
+#[test]
+fn production_builders_use_the_committed_dependency_graph() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for script in [
+        "elja_build_brains.sh",
+        "elja_build_lj.sh",
+        "elja_build_rgpot_ex.sh",
+        "terra_build_brains.sh",
+        "terra_build_lj.sh",
+    ] {
+        let source = fs::read_to_string(root.join("scripts").join(script))
+            .unwrap_or_else(|error| panic!("failed to read {script}: {error}"));
+        let logical_lines = source.replace("\\\n", " ");
+        for command in logical_lines
+            .lines()
+            .filter(|line| line.contains("cargo build ") || line.contains("cargo test "))
+        {
+            assert!(
+                command.contains("--locked"),
+                "{script} must use the committed dependency graph: {command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn terra_molecular_builder_seals_exact_sources_engines_and_drivers() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("scripts/terra_build_rgpot_ex.sh");
+    let source = fs::read_to_string(&script)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", script.display()));
+
+    for required in [
+        "SLURM_JOB_ID",
+        "EXPECTED_COMMIT",
+        "RGPOT_EXPECTED_COMMIT",
+        "git diff --quiet HEAD --",
+        "git -C \"$RGPOT\" diff --quiet HEAD --",
+        "install --locked -e xtbbld",
+        "run --locked -e xtbbld meson setup",
+        "run --locked -e xtbbld meson compile",
+        "-Dwith_xtb=true",
+        "-Dwith_fortran_pots=enabled",
+        "cargo build --locked --release",
+        "rgpot_xtb_force",
+        "rgpot_cuh2_force",
+        "engines/libxtb_engine.so",
+        "engines/librgpot_cuh2.so",
+        "git rev-parse HEAD >SOURCE_COMMIT",
+        "RGPOT_SOURCE_COMMIT",
+        "MOLSLAB_BUILD_SHA256SUMS",
+        "molecular_cluster\" 2 20 1",
+        "slab_adsorption\"",
+        "cuh2_fcc_slab.con\" 15 1",
+    ] {
+        assert!(
+            source.contains(required),
+            "Terra molecular builder is missing {required}"
+        );
+    }
+}
+
+#[test]
+fn molecular_builders_link_the_tracked_cuh2_c_abi() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let linker = root.join("scripts/link_rgpot_cuh2_engine.sh");
+    let linker_source = fs::read_to_string(&linker)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", linker.display()));
+
+    for required in [
+        "CppCore/rgpot/fortran/rgpot_cuh2_capi.f90",
+        "git ls-files --error-unmatch",
+        "librgpot_fortran_kernels.a",
+        "libvesin_fortran.a",
+        "libvesin_internal.a",
+        "-Wl,-u,rgpot_cuh2_force",
+        "--version-script",
+        "rgpot_cuh2_force",
+        "rgpot_fortran_last_error",
+        "nm -D --defined-only",
+    ] {
+        assert!(
+            linker_source.contains(required),
+            "CuH2 engine linker is missing {required}"
+        );
+    }
+
+    for builder in ["elja_build_rgpot_ex.sh", "terra_build_rgpot_ex.sh"] {
+        let source = fs::read_to_string(root.join("scripts").join(builder))
+            .unwrap_or_else(|error| panic!("failed to read {builder}: {error}"));
+        for required in [
+            "scripts/link_rgpot_cuh2_engine.sh",
+            "scripts/rgpot_cuh2.exports",
+            "run --locked -e xtbbld",
+        ] {
+            assert!(source.contains(required), "{builder} is missing {required}");
+        }
+    }
+
+    let exports = fs::read_to_string(root.join("scripts/rgpot_cuh2.exports"))
+        .expect("failed to read the CuH2 export map");
+    for symbol in [
+        "rgpot_cuh2_force;",
+        "rgpot_fortran_last_error;",
+        "local: *;",
+    ] {
+        assert!(
+            exports.contains(symbol),
+            "CuH2 export map is missing {symbol}"
+        );
+    }
+}
+
+#[test]
+fn molecular_builders_reject_nonignored_source_changes() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for builder in ["elja_build_rgpot_ex.sh", "terra_build_rgpot_ex.sh"] {
+        let source = fs::read_to_string(root.join("scripts").join(builder))
+            .unwrap_or_else(|error| panic!("failed to read {builder}: {error}"));
+        assert!(
+            source.contains("status --porcelain=v1 --untracked-files=all"),
+            "{builder} must reject tracked and nonignored untracked source changes"
+        );
+    }
+}
+
+#[test]
+fn molecular_builders_scan_complete_dynamic_symbol_tables() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for builder in ["elja_build_rgpot_ex.sh", "terra_build_rgpot_ex.sh"] {
+        let source = fs::read_to_string(root.join("scripts").join(builder))
+            .unwrap_or_else(|error| panic!("failed to read {builder}: {error}"));
+        assert!(
+            source.contains("dynamic_symbol_is_defined"),
+            "{builder} must inspect dynamic symbols without an early-exit pipeline"
+        );
+        assert!(
+            !source.lines().any(|line| {
+                line.contains("nm -D") && line.contains('|') && line.contains("grep")
+            }),
+            "{builder} must not combine nm with an early-exit grep under pipefail"
+        );
+    }
+}
+
+#[test]
+fn molecular_campaigns_bind_rgpot_source_and_lockfile() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for builder in ["elja_build_rgpot_ex.sh", "terra_build_rgpot_ex.sh"] {
+        let source = fs::read_to_string(root.join("scripts").join(builder))
+            .unwrap_or_else(|error| panic!("failed to read {builder}: {error}"));
+        for required in [
+            "RGPOT_EXPECTED_COMMIT",
+            "git -C \"$RGPOT\" diff --quiet HEAD --",
+            "install --locked -e xtbbld",
+            "run --locked -e xtbbld meson",
+            "RGPOT_SOURCE_COMMIT",
+            "RGPOT_PIXI_LOCK_SHA256",
+            "MOLSLAB_BUILD_SHA256SUMS",
+        ] {
+            assert!(source.contains(required), "{builder} is missing {required}");
+        }
+    }
+
+    for script in ["elja_submit_jcc_molslab.sh", "elja_jcc_molslab_ensemble.sh"] {
+        let source = fs::read_to_string(root.join("scripts").join(script))
+            .unwrap_or_else(|error| panic!("failed to read {script}: {error}"));
+        for required in [
+            "RGPOT_SOURCE_COMMIT",
+            "RGPOT_PIXI_LOCK_SHA256",
+            "git -C \"$RGPOT\" diff --quiet HEAD --",
+            "sha256sum \"$RGPOT/pixi.lock\"",
+        ] {
+            assert!(source.contains(required), "{script} is missing {required}");
+        }
+    }
+
+    let runner = fs::read_to_string(root.join("scripts/elja_jcc_molslab_ensemble.sh"))
+        .unwrap_or_else(|error| panic!("failed to read molecular runner: {error}"));
+    assert!(runner.contains(r#"rgpot_source_commit=%s\n"#));
+    assert!(runner.contains(r#"rgpot_pixi_lock_sha256=%s\n"#));
+}
+
+#[test]
 fn molecular_ensembles_are_isolated_paired_slurm_runs() {
     let runner = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("scripts")
@@ -101,6 +433,11 @@ fn molecular_ensembles_are_isolated_paired_slurm_runs() {
         r#"private_endpoints"#,
         r#"BANK_SHARING=$ARM"#,
         r#"BANK_RPC=${private_endpoints[$replica]}"#,
+        r#"export OMP_NUM_THREADS=1"#,
+        r#"export OPENBLAS_NUM_THREADS=1"#,
+        r#"export MKL_NUM_THREADS=1"#,
+        r#"grep -F -q "capnp bank ""#,
+        r#"grep -F -q " own walk""#,
         r#"source_commit=%s\n"#,
         r#"soap_mode=%s\n"#,
         r#"requested_options=%s\n"#,
@@ -109,9 +446,14 @@ fn molecular_ensembles_are_isolated_paired_slurm_runs() {
         r#"engine_sha256=%s\n"#,
         r#"ANNEAL_SOAP_MODE=$SOAP_MODE"#,
         r#"ANNEAL_RESOLVED_CONFIG=$worker/resolved-config.json"#,
+        r#"TARGET_TOLERANCE=1e-3"#,
+        r#"export TARGET_TOL=$TARGET_TOLERANCE"#,
+        r#"target_tolerance=%s\n"#,
         r#"bank_sync=charged_slices\n"#,
         r#"touch "$OUT/TERMINAL_OK""#,
-        r#"xargs -0 sha256sum >SHA256SUMS"#,
+        r#"mapfile -d '' artifacts"#,
+        r#"find . -type f ! -name SHA256SUMS -print0 | sort -z"#,
+        r#"sha256sum "${artifacts[@]}" >SHA256SUMS"#,
     ] {
         assert!(
             source.contains(required),
@@ -137,6 +479,10 @@ fn molecular_submission_pairs_every_system_and_arm() {
     assert!(source.contains("for arm in shared control"));
     assert!(source.contains("for soap_mode in flexible off"));
     assert!(source.contains(r#"CAMPAIGN=${JCC_CAMPAIGN:-jcc-2026-${STAGE}}"#));
+    assert!(
+        source.contains(r#"--cpus-per-task="${ELJA_CPUS_PER_TASK:-8}""#),
+        "both arms must reserve capacity for four workers and four banks"
+    );
 }
 
 #[test]
@@ -327,4 +673,146 @@ fn occupancy_brains_sbatch_require_family_floor_and_leftover_well_stop() {
             "{name} must grep the binary for Refuse or gt stop packing"
         );
     }
+}
+
+#[test]
+fn marks_submit_pins_the_crossing_floor_commit() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let submit = fs::read_to_string(root.join("scripts/elja_submit_occ_marks.sh"))
+        .unwrap_or_else(|error| panic!("failed to read marks submit: {error}"));
+    assert!(
+        submit.contains("NEED=9dde60d5130623c7862e29181697508af4dc2ba8"),
+        "marks submit must require a descendant of leftover-dwell 9dde60d"
+    );
+    assert!(
+        submit.contains("merge-base --is-ancestor"),
+        "marks submit must accept later walk-fix commits on that line"
+    );
+    assert!(
+        submit.contains("anneal-occ-9dde60d"),
+        "marks submit must use an isolated tree, not anneal-stop"
+    );
+    assert!(
+        !submit.contains("lj75-shared-0002"),
+        "marks submit must not write sealed ensemble 0002"
+    );
+    assert!(
+        !submit.contains("lj75-shared-0003"),
+        "marks submit must not write sealed ensemble 0003"
+    );
+    assert!(
+        submit.contains("lj75-occ-dwell"),
+        "marks submit must write the leftover-dwell campaign, not anneal-stop"
+    );
+    let hops = fs::read_to_string(root.join("scripts/elja_lj75_occ_marks.sbatch"))
+        .unwrap_or_else(|error| panic!("failed to read marks hops: {error}"));
+    assert!(
+        !hops.contains("--mem="),
+        "f2zw: omit --mem on the Marks hops allocation"
+    );
+    assert!(
+        hops.contains("elja_jcc_lj_many_chains.sh 75 4000000"),
+        "Marks hops must use the paper 4e6 budget"
+    );
+    assert!(
+        hops.contains("CATALOG_WAVE=24"),
+        "Marks hops must use WAVE 24"
+    );
+}
+
+#[test]
+fn marks_build_and_submit_bind_source_to_binaries() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let build = fs::read_to_string(root.join("scripts/elja_build_lj.sh"))
+        .unwrap_or_else(|error| panic!("failed to read LJ build: {error}"));
+    assert!(
+        build.contains("git diff --quiet HEAD --"),
+        "the build must reject tracked source changes"
+    );
+    assert!(
+        build.contains("git rev-parse HEAD >SOURCE_COMMIT"),
+        "the build must derive SOURCE_COMMIT from the checkout it compiles"
+    );
+    assert!(
+        build.contains("sha256sum") && build.contains("BUILD_SHA256SUMS"),
+        "the build must seal the campaign executables in a checksum manifest"
+    );
+
+    let submit = fs::read_to_string(root.join("scripts/elja_submit_occ_marks.sh"))
+        .unwrap_or_else(|error| panic!("failed to read Marks submit: {error}"));
+    assert!(
+        submit.contains("git -C \"$ROOT\" rev-parse HEAD")
+            && submit.contains("SOURCE_COMMIT=$SRC does not match HEAD=$HEAD"),
+        "submission must compare the recorded source to the checkout HEAD"
+    );
+    assert!(
+        submit.contains("sha256sum -c BUILD_SHA256SUMS"),
+        "submission must verify the exact executables emitted by the build"
+    );
+}
+
+#[test]
+fn terra_audit_build_binds_the_census_calibrator_to_source() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let build = fs::read_to_string(root.join("scripts/terra_build_brains.sh"))
+        .unwrap_or_else(|error| panic!("failed to read Terra build: {error}"));
+
+    assert!(
+        build.contains("--example lj_census_calibration"),
+        "the Terra audit build must compile the production census calibrator"
+    );
+    assert!(
+        build.contains("target/release/examples/lj_census_calibration"),
+        "the Terra audit build must hash the production census calibrator"
+    );
+    assert!(
+        build.contains("seeded-random-cluster-quench-v1"),
+        "the Terra audit build must reject a calibrator without target-blind provenance"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn census_calibration_runner_is_executable() {
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/elja_jcc_lj_calibration.sh");
+    let mode = fs::metadata(&script)
+        .unwrap_or_else(|error| panic!("failed to stat {}: {error}", script.display()))
+        .permissions()
+        .mode();
+    assert_ne!(
+        mode & 0o111,
+        0,
+        "the calibration submitter invokes the runner as an executable"
+    );
+}
+
+#[test]
+fn census_calibration_campaign_covers_every_analyzed_lj_system() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let runner = fs::read_to_string(root.join("scripts/elja_jcc_lj_calibration.sh"))
+        .unwrap_or_else(|error| panic!("failed to read calibration runner: {error}"));
+    let submitter = fs::read_to_string(root.join("scripts/elja_submit_jcc_calibration.sh"))
+        .unwrap_or_else(|error| panic!("failed to read calibration submitter: {error}"));
+    let finalizer = fs::read_to_string(root.join("scripts/elja_jcc_finalize_calibration.sh"))
+        .unwrap_or_else(|error| panic!("failed to read calibration finalizer: {error}"));
+
+    assert!(
+        runner.contains("38|55|75|98|102|104)"),
+        "the calibration runner must accept every hard-LJ analysis system"
+    );
+    for system in [38, 55, 75, 98, 102, 104] {
+        assert!(
+            submitter.contains(&format!("[{system}]={system}00000")),
+            "the calibration submitter must assign a deterministic LJ{system} seed"
+        );
+    }
+    assert!(
+        submitter.contains("for n in 38 55 75 98 102 104; do"),
+        "the calibration submitter must launch every hard-LJ analysis system"
+    );
+    assert!(
+        finalizer.contains("for n in 38 55 75 98 102 104; do"),
+        "the calibration finalizer must validate every hard-LJ analysis system"
+    );
 }

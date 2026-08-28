@@ -180,7 +180,8 @@ pub struct CatalogPolicyInput {
     pub interface_rank: u32,
     /// Threshold \(\lambda_i\) this extra must reach on Leave.
     pub interface_threshold: f64,
-    /// Occupied DECAF families on the book. Not leftover-SOAP basins.
+    /// Landfold communities on the sparsified book. OtherFamily
+    /// requires two; DECAF isomer bins of one packing are ArchiveHole.
     pub occupied_family_count: usize,
     /// DECAF-family Good--Turing: unseen packing mass is small.
     pub packing_saturated: bool,
@@ -327,6 +328,13 @@ impl CatalogPolicy {
             }
             _ if input.local_deepened => {
                 decision(PolicyAction::ContinueLocal, PolicyReason::LocalDescent)
+            }
+            _ if !input.leftover_dwell
+                && (matches!(input.relation, ActiveCatalogRelation::Incumbent)
+                    || (matches!(input.relation, ActiveCatalogRelation::SameBasin)
+                        && input.census.local_basin_visits() < LOCAL_CENSUS_LEAVE)) =>
+            {
+                decision(PolicyAction::ContinueLocal, PolicyReason::IsomerWalk)
             }
             _ if input.interface_rank != u32::MAX
                 && input.on_published_prize
