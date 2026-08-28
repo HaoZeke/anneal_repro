@@ -175,3 +175,4 @@ required-features = ["featomic"]
 [[example]]
 name = "lj_census_calibration"
 required-features = ["ira"]
+
