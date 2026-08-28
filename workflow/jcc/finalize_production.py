@@ -25,9 +25,10 @@ MOLSLAB_VARIANTS = {
     for soap_mode in MOLSLAB_MODES
 }
 SYSTEMS = tuple(analyze_hard_lj.REFERENCES) + tuple(MOLSLAB_VARIANTS)
+PRODUCTION_ENSEMBLES = 24
 ENSEMBLE_COUNTS = {
-    **{system: 4 for system in analyze_hard_lj.REFERENCES},
-    **{variant: 24 for variant in MOLSLAB_VARIANTS},
+    **{system: PRODUCTION_ENSEMBLES for system in analyze_hard_lj.REFERENCES},
+    **{variant: PRODUCTION_ENSEMBLES for variant in MOLSLAB_VARIANTS},
 }
 TERMINAL_PAYLOAD = b"sealed JCC production evidence\n"
 
@@ -347,8 +348,12 @@ def seal_production(
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("production_root", type=Path)
-    parser.add_argument("--hard-ensembles", type=int, default=4)
-    parser.add_argument("--molslab-ensembles", type=int, default=24)
+    parser.add_argument(
+        "--hard-ensembles", type=int, default=PRODUCTION_ENSEMBLES
+    )
+    parser.add_argument(
+        "--molslab-ensembles", type=int, default=PRODUCTION_ENSEMBLES
+    )
     parser.add_argument(
         "--verify-sealed",
         action="store_true",
