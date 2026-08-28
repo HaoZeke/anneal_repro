@@ -5,7 +5,7 @@ contract is intentionally independent of the active `anneal` checkout.
 
 | Component | Vendored reproducibility pin |
 | --- | --- |
-| `anneal` | `34fedcf208beed7557655ea2f78c108ef0f88d1f` |
+| `anneal` | `5a70f025a81f9ac0d2cc681cb346ea5822182285` |
 | `eindir-core` | `091c6f7d6ea70821c3374152481fb9500e799af2` |
 | `rgmin` | `1bbc5100a4b08270bd77d02cb7b6fbcaf906b94f` |
 | `rgpot-core` | `65d5488f202e0c7b1b3aeddeb388b3d3ba707fcf` |
