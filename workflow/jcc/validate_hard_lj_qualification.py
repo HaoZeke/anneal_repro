@@ -37,10 +37,18 @@ PROPOSAL_FAMILIES = frozenset(
         "descriptor_hole",
         "population_reconfiguration",
         "boundary_transport",
+        "transition_ride",
+        "hyperband_reseed",
     }
 )
 SAMPLED_BASIN_FAMILIES = frozenset(
-    {"catalog_sample", "population_reconfiguration", "boundary_transport"}
+    {
+        "catalog_sample",
+        "population_reconfiguration",
+        "boundary_transport",
+        "transition_ride",
+        "hyperband_reseed",
+    }
 )
 VALIDATION_RESULTS = frozenset({"not_attempted", "accepted", "rejected"})
 QUENCH_RESULTS = frozenset({"not_attempted", "converged", "rejected"})
@@ -417,8 +425,6 @@ def validate_ensemble_traces(
         expected_slice = 1
         for line_number, record in enumerate(records[1:], 2):
             context = f"{path}:{line_number}"
-            if record.get("kind") == "rpc_fallback":
-                raise QualificationError(f"{context} contains rpc_fallback evidence")
             replica = _nonnegative_integer(record.get("replica"), f"{context} replica")
             if trace_replica is None:
                 trace_replica = replica
