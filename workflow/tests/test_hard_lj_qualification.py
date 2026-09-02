@@ -106,6 +106,26 @@ def test_complete_four_replica_ensemble_is_accepted(tmp_path: Path) -> None:
     assert summary.roles == frozenset(roles)
 
 
+@pytest.mark.parametrize("family", ["transition_ride", "hyperband_reseed"])
+def test_basin_directed_stationary_search_families_are_accepted(
+    tmp_path: Path, family: str
+) -> None:
+    traces = []
+    for replica in range(4):
+        record = slice_record(replica, 1)
+        record.update(
+            slice_proposal_family=family,
+            slice_sampled_basin=replica,
+        )
+        trace = tmp_path / f"replica-{replica}.jsonl"
+        write_trace(trace, replica, [record])
+        traces.append(trace)
+
+    summary = validate_ensemble_traces(traces)
+
+    assert family in summary.proposal_families
+
+
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [
