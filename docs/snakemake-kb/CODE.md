@@ -105,7 +105,7 @@ Stochastic search outputs must not be cached. A cache hit would replay another s
 
 `checkpoints.py`: `Checkpoint.get` raises `IncompleteCheckpointException` until `created_output` covers the expanded outputs. The target it waits on is `output[0]` only. Downstream rules that read a later output of the same checkpoint are not what the exception tracks.
 
-Temp deletion is deferred while checkpoint jobs remain. `--allowed-rules` plus any checkpoint keeps all rules in the DAG and filters `needrun`. `immediate_submit` plus checkpoints is a `WorkflowError`. `until` / `omit-from` are re-evaluated after checkpoint updates (9.13.0, `#3773`).
+Temp deletion is deferred while checkpoint jobs remain. `--allowed-rules` plus any checkpoint keeps all rules in the DAG and filters `needrun`. `immediate_submit` plus checkpoints is a `WorkflowError`. `until` / `omit-from` are re-evaluated after checkpoint updates (9.13.0, `#3773`). `checkpoints.get()` expands wildcard lists as a Cartesian product, the same way `expand()` does (`#3562`). From 9.21.1 a missing checkpoint job leaves a downstream file that already exists (`#4124`). 9.20.0 is before that change, and the pin includes it.
 
 Checkpoints are the wrong tool for a fixed benchmark matrix (system × method × seed). The matrix is known at parse time. Use wildcards or `Paramspace`.
 
@@ -119,7 +119,7 @@ Metadata older than version 7 warns and is not itself a rerun trigger (8.28.0, `
 
 Script and notebook mtime triggers a rerun even when no metadata record exists.
 
-Default backend is sqlite `metadata.db`. A file backend stores JSON under `.snakemake`. 9.17.0 (`#4012`) allows either. 9.21.0 (`#4152`) changes sqlite PRAGMAs when the metadata directory is on a network filesystem. On terra and elja, put `.snakemake` on the shared filesystem the jobs can see, and expect the network-FS pragmas.
+Default backend is sqlite `metadata.db`. A file backend stores JSON under `.snakemake`. 9.17.0 (`#4012`) allows either. 9.21.0 (`#4152`) changes sqlite PRAGMAs when the metadata directory is on a network filesystem. On terra and elja, put `.snakemake` on the shared filesystem the jobs can see, and expect the network-FS pragmas. The record has a `software` JSON column. Startup calls `create_all()` and does not add columns to an existing file. An older 9.x `metadata.db` fails with `no such column: snakemake_metadata.software` (`#4359`, `#4355`). Delete `.snakemake` when moving onto this tree.
 
 `params:` values that are derived callables are not all stored. Put commit, seed, budget, and mechanism in `params` as concrete values if they must invalidate the job. An unused `params` entry still enters the metadata record. `sota_shard`'s `vendor_pin` uses that on purpose.
 
@@ -151,9 +151,13 @@ Pixi in the 9.x changelog is Snakemake's own packaging (`#3369`), not a Snakefil
 
 `dag.py` builds jobs, applies checkpoint incompleteness, and decides `needrun` from persistence. `#4342` (the checkout commit) fixes inventory propagation during recursive DAG construction. Storage inputs are retrieved immediately before scheduling, not before the whole workflow (9.14.0, `#3850`).
 
-Temp files: flagged outputs are deleted when no longer needed. `--notemp` keeps them. `#4362` (open) says `--notemp` is ignored for remote group jobs, a regression reported against 9.11.4. Group jobs are inactive on the local executor, so this bites only a remote group. Do not group the long cluster benchmarks.
+Before a job runs, `Job.remove_existing_output` (`jobs.py`) deletes every output that is not flagged `update`, and every log. `remove_non_empty_dir=False`, so a non-empty directory that is not `directory()` stays. A seal that already exists is removed at job start and has to be rewritten as the last step. A raw trace that is not a declared output is not removed by this function. The changelog entry is 3.8.0; the function is still there in 9.27.
 
-`ancient` ignores mtime. `protected` refuses overwrite. `update` / `before_update` are IO flags, not rerun triggers by themselves.
+Temp files: flagged outputs are deleted when no longer needed. `--notemp` keeps them on the main process. `tests/test_remote_temp_cleanup.py` locks the remote case: under `remote_exec`, an empty `unneeded_temp_files` set treats every temp file as still needed, and `subprocess_exec` never cleans them. The temp flag lives on the output object. An equal path stored as an input in `_dependencies` does not carry it, and the cleanup intersection has to keep the output object. `#4362` (open) says `--notemp` is ignored for remote group jobs, a regression reported against 9.11.4. Group jobs are inactive on the local executor, so this bites only a remote group. Do not group the long cluster benchmarks.
+
+`tests/test_dag_storage_sanitize.py` locks `DAG.sanitize_local_storage_copies`. An unfinished job's local storage copy is deleted because this run will recreate it. The copy is kept when that job is in `_running`, and when a running group contains the job. A different running group does not protect it. This is the 9.26.0 behaviour (`#4284`, `#4285`).
+
+`ancient` ignores mtime. `protected` refuses overwrite. `update` / `before_update` are IO flags, not rerun triggers by themselves. `#4166` reports that `ancient()` stopped the need-run walk, so a job downstream of a rerun and linked only through an ancient input stayed out of the DAG when its own output was missing. `#4338` is reported to recheck those jobs. Checkout `1c67a66` still returns early in `dag.py` when every file on that link is ancient.
 
 9.22.0 (`#4108`) adds `temp` to the default pathvars. 9.12.0 (`#3760`) introduced pathvars. Defining pathvars in the config file is documented as discouraged.
 
@@ -161,7 +165,7 @@ Temp files: flagged outputs are deleted when no longer needed. `--notemp` keeps 
 
 ## 11. Reports and provenance inside Snakemake
 
-The built-in report is an HTML/zip produced by `snakemake --report`. Rules opt in with a `report` caption (rst) and category/label. That report is not the same thing as a scientific `PROVENANCE.txt`.
+The built-in report is an HTML/zip produced by `snakemake --report`. Rules opt in with a `report` caption (rst) and category/label. That report is not the same thing as a scientific `PROVENANCE.txt`. `--stats` is not a flag in this checkout (`#3523`).
 
 Snakemake provenance for reruns is the metadata record (code, params, input checksums, software env). The report embeds software env and rule provenance for annotated outputs. It does not record Slurm job ids, CPU model, or a closed-world hash of a raw trace tree.
 
@@ -226,8 +230,9 @@ Other behaviour at 2.8.0:
 - `slurm-no-account` is declared and never read.
 - `slurm-init-seconds-before-status` default is 40. A profile value of 5 polls earlier.
 - `slurm-keep-successful-logs` default is false. `true` also disables age-based log cleanup.
-- Array jobs inherit the first job's resources.
+- Array jobs inherit the first job's resources. On top of that, `apply_mem_fudge` (`submit_string.py`) adds megabytes to `--mem` or `--mem-per-cpu` so the jobstep can hold the base64 array payload (about three times the payload size, at least 1 MB). If neither flag is in the command, it appends `--mem`. `mem_mb: 0` omits `--mem`, so an array of those jobs receives a small `--mem` and the omitted-flag behaviour is gone. The profile key is `slurm-disable-memory-fudge: true` (`--slurm-disable-memory-fudge`). The fudge runs only on the array submit path. A single `sbatch` of `occupancy_ensemble` still omits `--mem`. Do not submit that rule as an array.
 - Inner group jobs use `--executor slurm-jobstep --jobs 1`.
+- 2.8.0 added `slurm-no-requeue` and the fudge switch. 2.6.0 added job arrays. 2.6.1 stringifies an integer `slurm_account` that YAML produced. 2.0.0 is the breaking dynamic partition selection. The plugin changelog (862 lines) does not name terra or elja. The lockfile's test environment resolves Snakemake 9.23.1, not 9.27.0. CI is ruff format, ruff lint, and pytest via pixi, with a local Slurm action and MySQL.
 - There is no `profiles/` directory in the plugin. Examples live in `docs/further.md`.
 - Status uses `squeue` and `sacct`, with backoff. `scontrol` is not the status backend.
 
@@ -271,13 +276,22 @@ Catalog `data.json` has 6565 repository records. They were not read entry by ent
 - `unpack()` is rejected inside `params`.
 - Duplicate output patterns in one rule fail.
 - Human-friendly resources and the inferred `*_mib` versus `*_mb` conversion are tested, including the decimal-megabyte convention.
-- Benchmark TSV columns and the JSONL extension switch are tested. A vanished child process does not by itself mark the benchmark failed (`test_benchmark_process_gone`).
-- Conda, apptainer/singularity, `software:`, storage, and scripts have dedicated suites. No test in the files read mentions Pixi.
+- Benchmark TSV columns and the JSONL extension switch are tested. A vanished child process does not by itself mark the benchmark failed (`test_benchmark_process_gone`). The benchmark scripts themselves only sleep and write stderr.
+- Conda, apptainer/singularity, `software:`, storage, and scripts have dedicated suites. None of the 86 Python files mentions Pixi.
 - `#2099` (config integer lists becoming strings) is still open. Tests do not treat `--config` lists as a typed schema. Validate in a schema after parsing, and do not pass integer arrays only through `--config` strings if a schema requires integers.
+- A script's `__real_file__` lives under `.snakemake/scripts`. Imports still see the original tree, including relative imports (`test_issue916`, `test_github_issue_14`, `test_github_issue4003`). A `TYPE_CHECKING` import of `snakemake` from `snakemake.iocontainers` must not be what provides the injected object (`#4116`).
+- `notebook:` accepts a `pathlib.Path` (`test_jupyter_notebook_pathlike.py`).
+- Numpy arrays, pandas frames, and polars frames survive as `params` into a script (`test_params_pickling`). Paramspace values arrive as numpy scalars and need `.item()` before JSON.
+- `snakemake.resources.mem_mb` inside a script is the integer resource (`test_handover` expects 20).
+- String resources such as `gpu_model` arrive in cluster job properties unchanged (`test_string_resources`).
+- `OutputIndex` and `PrefixLookup` are case-sensitive literal prefix and suffix sets. An empty pattern matches every name. A longer prefix does not hide a shorter one.
+- Cluster tests in this tree are fake `qsub` programs. `test_github_issue1158` fails the wrapper if the jobscript's strace opens `.snakemake/incomplete`.
+- Generated per-rule unit tests (the checked-in 9.16.2 output) run with `--notemp`, `--allowed-rules`, and byte comparison via `cmp` or a compression-specific `*cmp`.
+- `log_fmt_shell(stdout=, stderr=, append=)` is per stream. The no-append form truncates. The append form does not.
 
 ## 16. What changed across 7, 8, and 9
 
-The changelog from `## [9.27.0]` through `## [7.0.0]` (lines 1–3355 of `CHANGELOG.md`) is catalogued in `DOCS.md` and `ISSUES-PRS.md`. The breaks a port must assume:
+The changelog from `## [9.27.0]` through `## [3.4]` (all 5230 lines) is catalogued in `DOCS.md`. The 7–9 breaks a port must assume:
 
 - 7.0.0: Python `>=3.7`.
 - 7.8.0 (`#1663`): automatic rerun on params, code, input set, software stack.

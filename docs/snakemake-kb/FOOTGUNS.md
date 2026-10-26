@@ -18,7 +18,7 @@ Each item is behaviour that will silently change a result, reject a job, or look
 
 7. **`runtime` is excluded from generic resource scopes.** The Slurm plugin is what turns it into `-t`. An executor that does not know `runtime` will not see a walltime.
 
-8. **Threads are `_cores`, not a Slurm flag by themselves.** `cpus_per_task` is a separate resource. Setting `threads: 4` does not set `--cpus-per-task`. The elja `sota_shard` override sets `cpus_per_task: 4`. A new rule that only sets `threads` will run with the default `cpus_per_task: 1` and four Snakemake threads inside one CPU.
+8. **Threads are `_cores`, not a Slurm flag by themselves.** `cpus_per_task` is a separate resource. Setting `threads: 4` does not set `--cpus-per-task`. The elja `sota_shard` override sets `cpus_per_task: 4`. A new rule that only sets `threads` will run with the default `cpus_per_task: 1` and four Snakemake threads inside one CPU. The other direction is the same trap: `shell.py` sets `OMP_NUM_THREADS` and the BLAS and MKL variables from `threads`, which defaults to 1. A rule that only raises `cpus_per_task` still runs OpenMP on one thread ([#521](https://github.com/snakemake/snakemake/issues/521)). Set `threads` and `cpus_per_task` to the same integer.
 
 9. **QoS and constraint names.** The resource is `constraint`, not `slurm_constraint`. QoS may be the resource `qos` or the profile key `slurm-qos`. Both emit `--qos`.
 
@@ -28,11 +28,11 @@ Each item is behaviour that will silently change a result, reject a job, or look
 
 12. **`slurm-keep-successful-logs: true` keeps logs and disables age cleanup.** Useful for provenance, unbounded on a long campaign. `slurm-init-seconds-before-status` defaults to 40. A value of 5 marks jobs visible sooner and increases `squeue` traffic. `max-jobs-per-second` is the other throttle.
 
-13. **Array jobs copy the first job's resources.** Do not put heterogeneous `runtime` or `mem_mb` in one Slurm array.
+13. **Array jobs copy the first job's resources, then the memory fudge may add `--mem`.** `apply_mem_fudge` increases `--mem` or `--mem-per-cpu` by enough to hold the base64 array payload (about three times the payload, at least 1 MB). If the command has neither flag, it appends `--mem`. `mem_mb: 0` is how `occupancy_ensemble` omits `--mem`. An array of those jobs would receive a small `--mem` and stop meaning "let the 48-task allocation size memory". `slurm-disable-memory-fudge: true` turns the addition off. Do not submit `occupancy_ensemble` as an array. The fudge does not run for a single `sbatch`. Do not put heterogeneous `runtime` or `mem_mb` in one Slurm array either.
 
-14. **Group jobs are off on the local executor.** A profile that groups rules will group them on Slurm and run them separately on `profiles/builder`. `#4362` (open) says `--notemp` is ignored for remote group jobs (regression reported in 9.11.4). Do not group these benchmarks.
+14. **Group jobs are off on the local executor.** A profile that groups rules will group them on Slurm and run them separately on `profiles/builder`. A local dry-run still draws the groups ([#3435](https://github.com/snakemake/snakemake/issues/3435)). `#4362` (open) says `--notemp` is ignored for remote group jobs (regression reported in 9.11.4). A group-local `service()` or `pipe` whose consumers have wildcards fails on a remote executor ("marked as pipe or service but it has no consumer"), reported on 9.27.0 ([#4329](https://github.com/snakemake/snakemake/issues/4329), [#4333](https://github.com/snakemake/snakemake/issues/4333)). Do not group these benchmarks, and do not use pipes or service jobs.
 
-15. **Non-interactive job shells.** `precommand` is where `module load` belongs. `.bashrc` is not read. The Slurm plugin's `docs/further.md` states this. terra and elja jobs that assume a login-shell module will fail looking for a binary the login node can see.
+15. **Non-interactive job shells.** `precommand` is where `module load` belongs. `.bashrc` is not read. The Slurm plugin's `docs/further.md` states this. terra and elja jobs that assume a login-shell module will fail looking for a binary the login node can see. Bash shell commands start with `set -euo pipefail` ([#138](https://github.com/snakemake/snakemake/issues/138)). `shell.prefix` replaces that string. A prefix that only sources a file turns pipefail off.
 
 ## Caching, benchmarks, metadata
 
@@ -60,7 +60,7 @@ Each item is behaviour that will silently change a result, reject a job, or look
 
 ## DAG and language
 
-27. **Checkpoint target is `output[0]`.** Extra checkpoint outputs are not what `IncompleteCheckpointException` waits for.
+27. **Checkpoint target is `output[0]`.** Extra checkpoint outputs are not what `IncompleteCheckpointException` waits for. `checkpoints.get()` expands wildcard lists as a Cartesian product ([#3562](https://github.com/snakemake/snakemake/issues/3562)). From 9.21.1 a missing checkpoint leaves a downstream file that already exists ([#4124](https://github.com/snakemake/snakemake/issues/4124)). 9.20.0, which the pin includes, is before that change.
 
 28. **`immediate_submit` plus checkpoints is `WorkflowError`.** `until` / `omit-from` are recomputed after a checkpoint (`#3773`). `--allowed-rules` does not drop checkpoint rules from the DAG.
 
@@ -120,6 +120,36 @@ Each item is behaviour that will silently change a result, reject a job, or look
 
 55. **Builder `keep-going: false` versus cluster `keep-going: true`.** A failed shard stops the workstation and does not stop the cluster. Paper tables can be built from a partial cluster run if a downstream rule does not check the matrix. `sota_combine` rejects incomplete matrices. New paper rules must do the same.
 
-56. **Greedy temp priority.** The scheduler prefers jobs that free temp inputs. A rule that marks a large raw trace `temp()` will be scheduled for deletion as soon as its consumer finishes. Do not mark the only copy of a raw trace `temp` unless a zstd archive rule has already declared it as an input and the archive is the surviving output.
+56. **Greedy temp priority.** The scheduler prefers jobs that free temp inputs. A rule that marks a large raw trace `temp()` will be scheduled for deletion as soon as its consumer finishes. Do not mark the only copy of a raw trace `temp` unless a zstd archive rule has already declared it as an input and the archive is the surviving output. A `temp()` file that is an input of a target rule with no outputs is kept ([#3537](https://github.com/snakemake/snakemake/issues/3537)). On a remote executor the cleanup is stricter in the other direction: an empty `unneeded_temp_files` set means the remote job must not delete temp files, and `subprocess_exec` never does (`test_remote_temp_cleanup.py`). `#4362` says `--notemp` is ignored for remote group jobs.
 
-57. **Storage `exists()` returns the first object.** Irrelevant while these campaigns stay on a shared POSIX filesystem. If raw archives move to an S3-compatible store, do not use a single `exists` as a per-file seal. Keep `SHA256SUMS`.
+57. **Existing outputs and logs are deleted when the job starts.** `Job.remove_existing_output` removes every output that is not flagged `update`, and every log. A non-empty directory that is not `directory()` is left (`remove_non_empty_dir=False`). A `.sealed` file that already exists is deleted and must be created again as the last step. Raw data that is not a declared output is not deleted. This has been the behaviour since 3.8.0 and is still the function in 9.27. A directory output that is not marked `directory()` has been wrong since the 5.2.0 break.
+
+58. **Storage `exists()` returns the first object.** Irrelevant while these campaigns stay on a shared POSIX filesystem. If raw archives move to an S3-compatible store, do not use a single `exists` as a per-file seal. Keep `SHA256SUMS`. Local copies of storage outputs are deleted for unfinished jobs this run will redo, and kept when the job or its group is already running (`test_dag_storage_sanitize.py`, 9.26.0). A different running group does not protect the file.
+
+59. **A failed job deletes its outputs.** `--keep-incomplete` keeps them and still marks the job incomplete ([#164](https://github.com/snakemake/snakemake/issues/164)). Ctrl-C does the same ([#1871](https://github.com/snakemake/snakemake/issues/1871)). Removing `.snakemake` afterwards makes a partial trace look finished. Do not clear `.snakemake` to "unstick" a cell.
+
+60. **Clock skew is a hard error after the job.** `dag.py` touches existing outputs, then raises `WorkflowError` if an output is still older than the newest input ([#3261](https://github.com/snakemake/snakemake/issues/3261)). A future-dated input is not fixed by that touch. The failure then takes the output with it (item 59). Do not copy inputs onto outputs with `cp -p` and expect the preserved mtime to win. The post-job touch is what makes a normal run safe.
+
+61. **`profiles/default` is loaded automatically.** A `workflow/Snakefile` run looks for `profiles/default` and `workflow/profiles/default` unless `--workflow-profile none` ([#2310](https://github.com/snakemake/snakemake/issues/2310)). The named profiles in this repo are not on that path. Do not add `profiles/default` as a convenience copy of elja.
+
+62. **One failed `sbatch` may stop the run even with `keep-going`.** That is the report in [#2536](https://github.com/snakemake/snakemake/issues/2536). The 9.27 scheduler stores `keep_going`. This note did not re-trace the submit-failure branch. Treat a submission error as fatal until a run shows otherwise, and do not rely on `keep-going` to skip a rejected occupancy job.
+
+63. **`slurm_extra` may not repeat a flag the plugin already sets.** Plugin 2.8.0 raises `WorkflowError` for `--job-name`, `--mem`, `--time`, `--account`, `--partition`, `--cpus-per-task`, `--gres`, and the other flags in `validation.py`. Status queries use the run UUID as the job name. `--hint=nomultithread` is allowed. Do not smuggle `--mem` in through `slurm_extra`. That would undo `mem_mb: 0`.
+
+64. **`--cores` caps `threads` on Slurm jobs.** `rules.py` applies that cap even when the executor is remote. `cores: all` is the login node's CPU count, so a 48-thread occupancy rule submitted from a smaller login node is silently reduced, and OpenMP follows. Leave `cores` unset on the Slurm profiles. [#3092](https://github.com/snakemake/snakemake/issues/3092).
+
+65. **An old `.snakemake/metadata.db` does not gain the `software` column.** `create_all()` does not migrate. The error is `no such column: snakemake_metadata.software` ([#4359](https://github.com/snakemake/snakemake/issues/4359), [#4355](https://github.com/snakemake/snakemake/issues/4355)). Delete `.snakemake` when the campaign moves onto this 9.27 tree. Do not hand-edit the sqlite file, and do not delete `.snakemake` to hide a partial run (item 59).
+
+66. **A CLI `--default-resources` key replaces the whole profile map.** [#3429](https://github.com/snakemake/snakemake/issues/3429). Pass the full map, or edit the profile. A one-key override drops `slurm_partition` and `slurm_account`.
+
+67. **A comma in a wildcard is split on the cluster path.** Seeds, methods, and system names stay free of commas. [#2659](https://github.com/snakemake/snakemake/issues/2659).
+
+68. **The vendor pin has to be a plain string in `params`, and it has to be the value itself.** `workflow.source_path()` changes every run ([#1805](https://github.com/snakemake/snakemake/issues/1805)). A config string that contains braces is parsed as wildcards unless a lambda returns it ([#2166](https://github.com/snakemake/snakemake/issues/2166)). Params that follow the first function have been omitted from the rerun record ([#3895](https://github.com/snakemake/snakemake/issues/3895)). `--benchmark-extended` cannot encode a `Path` or a numpy scalar ([#3916](https://github.com/snakemake/snakemake/issues/3916)).
+
+69. **`--stats` is not a flag on 9.27.** `cli.py` in this checkout has no `--stats` argument. Snakemake 9 removed it. The thread names `--report` as the replacement ([#3523](https://github.com/snakemake/snakemake/issues/3523)). Paper tables come from rule outputs, not from that flag.
+
+70. **A Snakefile that ends on an f-string needs a final newline.** Until 9.25.1 that file raises `SyntaxError` ([#3918](https://github.com/snakemake/snakemake/issues/3918), [#4269](https://github.com/snakemake/snakemake/pull/4269)). The pin includes that range. End every Snakefile with a newline.
+
+71. **Overriding one imported rule can substitute the module's last rule.** Reported on 9.23.1 ([#4238](https://github.com/snakemake/snakemake/issues/4238), [#4147](https://github.com/snakemake/snakemake/issues/4147)). Keep each benchmark rule in the workflow that runs it.
+
+72. **`ancient()` can hide a job whose own output is missing.** Reported when the only link from a rerun is an ancient input ([#4166](https://github.com/snakemake/snakemake/issues/4166)). [#4338](https://github.com/snakemake/snakemake/pull/4338) is the reported recheck and was not confirmed in checkout `1c67a66`. A missing seal behind an ancient calibration file may need a second invocation.
