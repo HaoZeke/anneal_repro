@@ -97,7 +97,29 @@ Suggested starting points, taken from the profiles and rules that already run. M
 
 elja account `chem-ui` stays in `default-resources`, not in the Snakefile. terra has no account line today. Do not invent one.
 
-`slurm-no-requeue: true` on both Slurm profiles if `restart-times` stays above 0. Prefer `restart-times: 0` for search rules. Incomplete jobs are rerun because `rerun-incomplete: true` and the seal is absent.
+`slurm-no-requeue: true` on both Slurm profiles if `restart-times` stays above 0. Prefer `restart-times: 0` for search rules. Incomplete jobs are rerun because `rerun-incomplete: true` and the seal is absent. Plugin 2.8.0 is the release that added `slurm-no-requeue` and `slurm-disable-memory-fudge`.
+
+Do not submit `occupancy_ensemble` as a Slurm array. The default array path calls `apply_mem_fudge`, and a job that omitted `--mem` (`mem_mb: 0`) then gets `--mem` appended. Set `slurm-disable-memory-fudge: true` on any profile that does use arrays on a partition whose memory comes from the allocation rather than from `--mem`.
+
+Set `threads` to the same integer as `cpus_per_task` on every cluster rule. Snakemake exports `OMP_NUM_THREADS` and the BLAS and MKL variables from `threads`, and the default is 1. A rule that only raises `cpus_per_task` still runs the search on one OpenMP thread. Do not set `cores:` on the Slurm profiles. `--cores` still caps `threads` on the remote job, and `cores: all` is the login node's CPU count.
+
+Keep `slurm_extra` to flags the plugin does not already emit. `--hint=nomultithread` is fine. `--job-name`, `--mem`, `--time`, `--account`, and `--partition` are rejected in 2.8.0.
+
+The vendor pin in `params` is a plain commit string, not a path from `workflow.source_path()` and not a value that contains braces. Wildcard values do not contain commas.
+
+Submit Snakemake from the host environment, not from inside an Apptainer image. A 9.22 image has been reported to hand the image's Python path to the compute node.
+
+Do not add `profiles/default`. A bare run of `workflow/Snakefile` loads that directory on its own. Keep using `--profile` with the named directories.
+
+Shell commands run under `set -euo pipefail` unless `shell.prefix` replaces it. Do not set `shell.prefix` in these Snakefiles. A pipeline that should tolerate a non-zero status has to spell that itself.
+
+`--stats` is not a flag on this checkout. Paper tables come from rule outputs. Do not put `--stats` in a profile.
+
+Every Snakefile ends with a newline. Through 9.25.0, a file whose last line is an f-string and that lacks the newline raises `SyntaxError`.
+
+Do not import a module and override a single rule from it. On 9.23.1 that override has been reported to run the module's last rule. Do not use `pipe()` or `service()` with wildcard consumers. A remote group job of that shape fails on 9.27.0. A local dry-run can draw groups that the local executor will run as separate jobs. Do not group these benchmarks.
+
+Snakemake deletes declared outputs and logs before the job body runs, unless the output is flagged `update`. The seal script must recreate `SHA256SUMS`, `hw.json`, and `TERMINAL_OK` every attempt. Do not declare the raw trace directory as the rule output. A non-empty directory that is not marked `directory()` is not removed.
 
 `keep-going: false` on every profile, or the paper rule requires every cell's seal and fails if one is missing. The second is already how `sota_combine` works. Use it for the new combiners and set `keep-going: true` only on the cluster profiles if a multi-day matrix should not abort on the first bad cell. Document the choice in `profiles/README.md`. Builder is `false` today. Do not silently flip it.
 
@@ -134,7 +156,7 @@ Two rule shapes, because the runners differ:
 - `lj_cell`: one seed of `cluster_bench` (`lj`) or `lj_cluster_search` for sizes that are not the paired ensemble. Output is one seal. Budget and seed come from config.
 - `lj_ensemble`: today's paired shared/control campaign (hard LJ75/98/102/104) and the occupancy ensembles (LJ38/75/98, 48 replicas). Keep the shell of `elja_jcc_lj_ensemble.sh` / `occupancy_pilot.py`. Fix the seal touch, the commit file, and the paths. Ensemble index is a wildcard. Arms `shared` and `control` (or `on`/`off` for mechanism probes) are wildcards, not a Python dict closed over at parse time from a single global.
 
-Calibration radii in `results_jcc/calibration/lj*.json` are **inputs** of the ensemble rule, `ancient()` so a retouch does not rerun, and their digest is already in `SHA256SUMS`. The rule fails if the JSON is absent. It does not recompute the radius inside an untracked `$HOME` path.
+Calibration radii in `results_jcc/calibration/lj*.json` are **inputs** of the ensemble rule, `ancient()` so a retouch does not rerun, and their digest is already in `SHA256SUMS`. The rule fails if the JSON is absent. It does not recompute the radius inside an untracked `$HOME` path. `ancient()` has been reported to hide a downstream job whose own output is missing when the only link from a rerun is that ancient file. If a seal is absent after an upstream rerun and the dry-run skips the cell, run once more before treating the cell as done. The recheck in `#4338` was not confirmed in checkout `1c67a66`.
 
 Reference point files under `development/jcc/reference/` are inputs of the calibrator only. Search rules must not list them. The development README says held-out searches never read them. Keep that.
 

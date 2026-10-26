@@ -114,7 +114,7 @@ Deposited provenance is `write_provenance.py` plus per-job `hw.json`:
 - Benchmark JSONL hash and `hw.json` hash.
 - No node name. `platform.platform()` includes one. Record kernel release and machine arch from `uname` fields that are not the nodename, or omit the platform line and keep CPU model inside `hw.json`.
 
-`ancient()` is appropriate for Cambridge Cluster Database point files and other published references that must not rerun the search when their mtime changes. Their bytes are already pinned by `development/jcc/reference/SHA256SUMS`. Declare them as inputs so the metadata records the checksum (they are small).
+`ancient()` is appropriate for Cambridge Cluster Database point files and other published references that must not rerun the search when their mtime changes. Their bytes are already pinned by `development/jcc/reference/SHA256SUMS`. Declare them as inputs so the metadata records the checksum (they are small). `#4166` reports that an ancient-only link can leave a downstream job out of the DAG when that job's own output is missing. If a dry-run skips a cell whose seal is absent, run once more. `#4338` is the reported recheck and was not confirmed in checkout `1c67a66`.
 
 ## Paper outputs
 

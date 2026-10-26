@@ -92,6 +92,78 @@ The checkout commit itself is [#4342](https://github.com/snakemake/snakemake/pul
 
 `CODE.md`, `DOCS.md`, and `FOOTGUNS.md` expand the same changes into the mechanics a rule author hits. This section is the link list.
 
+## From full threads
+
+All sixteen thread files were read through their `BATCH COMPLETE` marker. Marker counts are in `COVERAGE.md`. They are lines that start with `===== #` (one body line plus one end line per record), rechecked against the files. `read-50` was recounted after a first pass reported 1090; the file has 545. `read-01` has 541 (`BATCH 01 COMPLETE`, 270 body markers and 271 end markers). The index below is still the title-and-first-line index of all 4356 records.
+
+Items already listed above are not repeated. Where the 9.27 tree disagrees with an older report, the code wins.
+
+Still true in the 9.27 tree, and new relative to the list above:
+
+- Shell commands under bash start with `set -euo pipefail` (`shell.py`). `shell.prefix` replaces that string. A prefix that only sources a login file drops pipefail, so a failing command in a pipeline can exit 0. [#138](https://github.com/snakemake/snakemake/issues/138).
+- `threads` (default 1) is written into `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`, `GOTO_NUM_THREADS`, `VECLIB_MAXIMUM_THREADS`, and `NUMEXPR_NUM_THREADS` (`shell.py`). `cpus_per_task` does not. [#521](https://github.com/snakemake/snakemake/issues/521), [#249](https://github.com/snakemake/snakemake/issues/249). A cluster rule that sets only `cpus_per_task` runs OpenMP and BLAS on one thread.
+- After a job, existing outputs are touched and then compared with the newest input. An output that is still older raises `WorkflowError` and names clock skew (`dag.py`). A future-dated input survives the touch. [#3261](https://github.com/snakemake/snakemake/issues/3261). A failed job deletes its outputs ([#164](https://github.com/snakemake/snakemake/issues/164), [#1871](https://github.com/snakemake/snakemake/issues/1871)). Deleting `.snakemake` afterwards makes those partial files look finished.
+- A resource callable must return `int` or `str`, not `float`. [#1047](https://github.com/snakemake/snakemake/issues/1047).
+- From 9.22.0 the config is JSON-encoded for a checksum. A `Path`, a dataframe, or another non-JSON object crashes that step. [#4215](https://github.com/snakemake/snakemake/issues/4215).
+- `workflow/Snakefile` auto-loads `profiles/default` and `workflow/profiles/default` unless `--workflow-profile none`. [#2310](https://github.com/snakemake/snakemake/issues/2310). This repo's named profiles are not on that path. Adding `profiles/default` would change every bare `snakemake` invocation.
+- The rate limiter runs only when `max-jobs-per-second` or `max-jobs-per-timespan` is set (`job_scheduler.py`). The 8.17 report that an unset limit submits one job at a time ([#3042](https://github.com/snakemake/snakemake/issues/3042)) is not the 9.27 default. [#4361](https://github.com/snakemake/snakemake/issues/4361) fixed the `ms` versus `m` parse of `--max-jobs-per-timespan`.
+- `set-threads` overwrites `_cores` even when the rule omitted `threads:` (`workflow.py`). The older report that `set-threads` is a no-op without a `threads:` line ([#1983](https://github.com/snakemake/snakemake/issues/1983)) does not match this tree.
+- `runtime: 0` is still falsy in the Slurm plugin and omits `-t`. Threads that say a zero runtime is raised to one minute ([#2701](https://github.com/snakemake/snakemake/issues/2701)) describe an older path. `mem_mb: 0` is unchanged.
+
+Reported in these threads and not re-traced in the 9.27 scheduler, so treat them as open until a run shows otherwise:
+
+- One failed cluster submission stops the scheduler even with `--keep-going`. [#2536](https://github.com/snakemake/snakemake/issues/2536).
+- Since 9.10 the greedy scheduler has been reported to start jobs whose `threads` sum past `--cores`, especially after a shared upstream job. [#3913](https://github.com/snakemake/snakemake/issues/3913). 9.11.3 restored a CBC fallback ([#3736](https://github.com/snakemake/snakemake/pull/3736)) after 9.10 started raising `PulpSolverError` when `cbc` was missing ([#3719](https://github.com/snakemake/snakemake/issues/3719)).
+- Nested checkpoints plus Slurm or `cluster-generic` have been reported to run the wrong rule inside the allocation. Still open after 9.6.2. [#3634](https://github.com/snakemake/snakemake/issues/3634), [#4202](https://github.com/snakemake/snakemake/issues/4202). Do not use a checkpoint for these benchmarks.
+- A group job's `runtime` assumes members run together. The jobstep path can run them one after another and hit the walltime. [#2060](https://github.com/snakemake/snakemake/issues/2060). Arrays do not cover group jobs. A resource lambda of `attempt` inside a group can be cached so a retry does not grow memory. [#2045](https://github.com/snakemake/snakemake/issues/2045).
+- `srun` has been reported not to inherit the `sbatch` CPU count, so `{threads}` becomes 1 inside the step. Still seen on 9.16.2 with Slurm plugin 2.1.0. [#2339](https://github.com/snakemake/snakemake/issues/2339). Plugin 2.8.0 is what this port pins. Do not group the jobs.
+- Human-friendly `mem: "2G"` has been reported to leave `mem_mib` at a default that blocks group scheduling. [#2774](https://github.com/snakemake/snakemake/issues/2774). Spell integer `mem_mb`. The 9.27 decimal-megabyte conversion is in `CODE.md`.
+- A `script:` that starts multiprocessing or dask re-executes the file and raises `NameError` on `snakemake` unless it is guarded by `if __name__ == "__main__"`. [#2678](https://github.com/snakemake/snakemake/issues/2678).
+- A conda `script:` on Python below 3.10 fails on `snakemake.params` after [#4098](https://github.com/snakemake/snakemake/pull/4098). [#4354](https://github.com/snakemake/snakemake/issues/4354). [#4357](https://github.com/snakemake/snakemake/issues/4357) is the fix. This port does not use a per-rule conda env.
+- `directory()` is not created for you. The rule must `mkdir`. A trailing slash is stripped. An existing `directory()` output counts as done, so a rule that only updates files inside it does not run. [#427](https://github.com/snakemake/snakemake/issues/427), [#774](https://github.com/snakemake/snakemake/issues/774), [#508](https://github.com/snakemake/snakemake/issues/508).
+- `--force` on an upstream file does not invalidate downstream jobs. A missing intermediate that is not a target is ignored when later outputs exist. [#3095](https://github.com/snakemake/snakemake/issues/3095), [#2160](https://github.com/snakemake/snakemake/issues/2160).
+- `temp()` files created before a checkpoint can be left behind after the DAG rebuild, including on 9.13.7. [#2982](https://github.com/snakemake/snakemake/issues/2982).
+- Report runtimes in 9.23.1 can be zero or negative because the metadata record has no real start time. Benchmark files are unaffected. [#517](https://github.com/snakemake/snakemake/issues/517).
+- JSONL benchmark field `s` is a float. Older files stored a string. [#3814](https://github.com/snakemake/snakemake/issues/3814).
+- 9.25.1 warns that running Snakemake from inside a Slurm allocation is unsupported. [#4280](https://github.com/snakemake/snakemake/issues/4280).
+- `workdir:` does not move `.snakemake/`. The log is opened from `--directory` before the Snakefile is parsed. [#4271](https://github.com/snakemake/snakemake/issues/4271), [#4188](https://github.com/snakemake/snakemake/issues/4188).
+
+From `read-11`, `read-40`, `read-41`, `read-50`, `read-51`, and `read-61`, still true in this tree:
+
+- Plugin 2.8.0 rejects `slurm_extra` that contains `--job-name`, `--mem`, `--mem-per-cpu`, `--time`, `--account`, `--partition`, `--cpus-per-task`, `--nodes`, `--gres`, `--constraint`, `--qos`, or the short forms of those flags (`validation.py`). Status polling uses the run UUID as the job name. `occupancy`'s `--hint=nomultithread` is not on that list. [#2496](https://github.com/snakemake/snakemake/issues/2496).
+- `threads` is capped by `--cores` and by `--max-threads` even when the executor is Slurm (`rules.py`). `cores` left unset does not cap them (`Resource.constrain` returns the value when the other side is `None`). `cores: all` is the CPU count of the machine that parsed the profile. Do not put `cores:` on the Slurm profiles. [#3092](https://github.com/snakemake/snakemake/issues/3092).
+- The metadata record has a `software` column (`persistence/__init__.py`). Startup calls `create_all()` and does not add columns to an existing sqlite file (`persistence/db.py`). An older 9.x `.snakemake/metadata.db` fails with `no such column: snakemake_metadata.software`. [#4359](https://github.com/snakemake/snakemake/issues/4359). Delete `.snakemake` when the db was written by an older release.
+- A custom jobscript that puts text after `{exec_job}` does not run that text. Cluster jobscripts are finished with `&& exit 0 || exit 1`. [#316](https://github.com/snakemake/snakemake/issues/316).
+
+Reported in those six files and not re-traced line by line:
+
+- In a group, integer-like resources are summed. A numeric `slurm_partition` or `slurm_account` is doubled and `sbatch` rejects it. [#3992](https://github.com/snakemake/snakemake/issues/3992). One member that hits its walltime fails the group and deletes outputs of members that already finished (reported on 9.23.1). [#4248](https://github.com/snakemake/snakemake/issues/4248).
+- A CLI `--default-resources` entry replaces the whole profile `default-resources` map. [#3429](https://github.com/snakemake/snakemake/issues/3429).
+- Braces in a config string that is copied into `params` are parsed as wildcards. A lambda keeps them literal. [#2166](https://github.com/snakemake/snakemake/issues/2166). `workflow.source_path()` returns a new cache path each run, so putting that path in `params` reruns the job every time. [#1805](https://github.com/snakemake/snakemake/issues/1805). A params function that closes over `input`, and params that follow the first function, have been left out of the rerun record (9.16.3). [#3895](https://github.com/snakemake/snakemake/issues/3895).
+- `--keep-incomplete` skips cleanup after a failure. The next run still deletes outputs before the job starts. [#2234](https://github.com/snakemake/snakemake/issues/2234). On 9.13.4 a failed job was stored with `"incomplete": false`, so the partial output was treated as done. [#3808](https://github.com/snakemake/snakemake/issues/3808).
+- `temp()` is deleted once every consumer finishes, including when `rule all` lists the file. [#1271](https://github.com/snakemake/snakemake/issues/1271).
+- A comma inside a wildcard value is split during cluster target parsing. Still described as present in the 9.26 parser. [#2659](https://github.com/snakemake/snakemake/issues/2659), [#4298](https://github.com/snakemake/snakemake/issues/4298).
+- `retries: 0` does not override `--restart-times`. A `run:` rule is retried in the parent and in the child, so `retries: 1` can mean three executions. [#2047](https://github.com/snakemake/snakemake/issues/2047).
+- Submitting from Snakemake 9.22 inside an Apptainer image makes the worker call the image's Python, which is not on the compute node. [#4226](https://github.com/snakemake/snakemake/issues/4226).
+- `--benchmark-extended` raises when `params` contain a `Path` or a numpy scalar (9.14.6). [#3916](https://github.com/snakemake/snakemake/issues/3916). Pandas 3 support was reverted in 9.25.0. The optional dependency stays `pandas < 3`. [#4250](https://github.com/snakemake/snakemake/issues/4250).
+- On 9.27.0, `import parse` (and the same pattern for `os`, `re`, `sys`, `copy`) in a Snakefile was reported to rebind a name the parser uses. [#4320](https://github.com/snakemake/snakemake/issues/4320). This checkout execs the Snakefile into a dict copied from the workflow module. Do not add a top-level `import parse`.
+
+From `read-01`:
+
+- `--stats` is gone in Snakemake 9. This checkout's `cli.py` has no such flag. The thread names `--report` as the replacement. [#3523](https://github.com/snakemake/snakemake/issues/3523).
+- `mem` together with `mem_mb` is `ResourceDuplicationError`. [#3421](https://github.com/snakemake/snakemake/issues/3421).
+- `checkpoints.get()` expands wildcard lists as a Cartesian product, the same way `expand()` does. [#3562](https://github.com/snakemake/snakemake/issues/3562). From 9.21.1 a missing checkpoint job leaves a downstream file that already exists. [#4124](https://github.com/snakemake/snakemake/issues/4124). The pin `>=9.20,<10` still includes 9.20.0, which is before that change.
+- A `temp()` file that is an input of a target rule with no outputs is kept. [#3537](https://github.com/snakemake/snakemake/issues/3537).
+- A local dry-run draws groups. The local executor still runs the members separately. [#3435](https://github.com/snakemake/snakemake/issues/3435).
+- On 9.23.1, overriding one rule imported from a module has been reported to substitute the module's last rule. [#4238](https://github.com/snakemake/snakemake/issues/4238), [#4147](https://github.com/snakemake/snakemake/issues/4147). This port does not use that pattern.
+- A Snakefile whose last line is an f-string, with no final newline, raises `SyntaxError` until 9.25.1. [#3918](https://github.com/snakemake/snakemake/issues/3918), [#4269](https://github.com/snakemake/snakemake/pull/4269). Every Snakefile in this port ends with a newline.
+- `ancient()` was reported to stop the need-run walk. A job downstream of a rerun, linked only through an ancient input, stayed out of the DAG when its own output was missing. [#4166](https://github.com/snakemake/snakemake/issues/4166). [#4338](https://github.com/snakemake/snakemake/pull/4338) is reported to recheck those jobs. Checkout `1c67a66` still returns early in `dag.py` when every file on the link is ancient. A missing seal behind an ancient calibration file needs a second invocation until a run shows the recheck.
+- A group-local `service()` or `pipe` whose consumers have wildcards fails on a remote executor with "marked as pipe or service but it has no consumer". Reported present on 9.27.0. [#4329](https://github.com/snakemake/snakemake/issues/4329), [#4333](https://github.com/snakemake/snakemake/issues/4333).
+- [#4355](https://github.com/snakemake/snakemake/issues/4355) is the same missing `software` column as [#4359](https://github.com/snakemake/snakemake/issues/4359). The thread's workaround is `ALTER TABLE snakemake_metadata ADD COLUMN software JSON`. The port deletes `.snakemake` when moving onto this tree.
+- Remote jobs skipped schema validation from 9.5.1 until 9.14.8. [#3614](https://github.com/snakemake/snakemake/issues/3614), [#3927](https://github.com/snakemake/snakemake/issues/3927). That range sits below the pin.
+- `sqlmodel` stays below 0.0.38. [#4308](https://github.com/snakemake/snakemake/issues/4308). A later lockfile that wants a newer `sqlmodel` will conflict with this pin.
+- `shutil` is available inside `--default-resources` and `--set-resources`. [#3535](https://github.com/snakemake/snakemake/issues/3535).
+
 ## Index
 
 The table follows. 4356 rows.
