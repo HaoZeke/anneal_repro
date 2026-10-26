@@ -60,7 +60,7 @@ rule seal_audit:
     output:
         SEALED + "/SHA256SUMS",
     shell:
-        f"python -m workflow.lj_csm.seal_audit --sealed {SEALED}"
+        f"python3 -m workflow.lj_csm.seal_audit --sealed {SEALED}"
 
 
 rule seal_anneal:
@@ -85,7 +85,7 @@ rule seal_anneal:
         export RUSTUP_HOME="${{RUSTUP_HOME:-/usr/local/rustup}}"
         export CARGO_HOME="${{CARGO_HOME:-/usr/local/cargo}}"
         rustc_ver=$(rustc --version)
-        python -m workflow.lj_csm.seal_campaign \
+        python3 -m workflow.lj_csm.seal_campaign \
             --name {wildcards.system}-{wildcards.arm} \
             --kind anneal \
             --arm {wildcards.arm} \
@@ -123,7 +123,7 @@ rule seal_gmin:
         r"""
         set -euo pipefail
         gfortran_ver=$(gfortran --version | head -1)
-        python -m workflow.lj_csm.seal_campaign \
+        python3 -m workflow.lj_csm.seal_campaign \
             --name {params.name} \
             --kind gmin \
             --arm sym \
@@ -182,7 +182,7 @@ rule lj_seed:
         paper=PAPER_CPU,
     shell:
         """
-        python -m workflow.lj_csm.run_seed \
+        python3 -m workflow.lj_csm.run_seed \
             --binary {input.binary} \
             --n {params.spec[n]} \
             --arm {wildcards.arm} \
@@ -214,7 +214,7 @@ rule gmin_start:
     shell:
         """
         test -x /tmp/gmin-2014/wales/GMIN/bin/GMIN
-        python -m workflow.lj_csm.run_gmin_start \
+        python3 -m workflow.lj_csm.run_gmin_start \
             --script {input.script} \
             --tag {params.tag} \
             --n {params.n} \
