@@ -73,7 +73,13 @@ elif "FC = gfortran" not in make:
     raise SystemExit("makefile compiler block not found")
 makefile.write_text(make)
 PY
-  make -C "$src" -j1
+  # GNU make keeps the caller's PWD, and this makefile turns that into
+  # include paths. Build from the source directory so PWD is that directory.
+  (
+    cd "$src"
+    export PWD="$src"
+    make -j1
+  )
 fi
 mkdir -p "$(dirname "$output")"
 cp "$binary" "$output"
