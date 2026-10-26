@@ -1,4 +1,7 @@
 import os
+import sys
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "ext")))
 
 # -- Project information -----------------------------------------------------
 project = "anneal"
@@ -14,6 +17,8 @@ extensions = [
     "sphinx_sitemap",
     "sphinxcontrib_rust",
     "sphinx_rustdoc_postprocess",
+    "anneal_docutils",
+    "sphinx.ext.mathjax",
 ]
 
 templates_path = ["_templates"]
@@ -22,7 +27,6 @@ exclude_patterns = []
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
     "numpy": ("https://numpy.org/doc/stable", None),
-    "eindir": ("https://eindir.rgoswami.me", None),
 }
 
 # -- sphinxcontrib-rust configuration ----------------------------------------
@@ -49,9 +53,6 @@ Rust API (``anneal-core``)
 html_theme = "shibuya"
 html_static_path = ["_static"]
 html_favicon = "_static/favicon.png"
-html_js_files = [
-    ("https://antics-api.turtletech.us/antics.js", {"defer": "defer"}),
-]
 
 html_theme_options = {
     "github_url": "https://github.com/HaoZeke/anneal",

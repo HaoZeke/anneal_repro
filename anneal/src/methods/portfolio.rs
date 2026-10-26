@@ -9,6 +9,28 @@
 //! least `1/(Km)`. The divergent harmonic mass keeps every arm scheduled
 //! infinitely often and preserves the randomized restart guarantee.
 //!
+//! Under [`PortfolioPolicy::Auto`] a run with neither a gradient nor a
+//! declared noise scale takes a smaller loop, whatever its box
+//! (`run_values_only_portfolio`), over CMA-ES, a finite-difference
+//! quasi-Newton descent, GSA, DE, the additive surrogate and the restart
+//! arm. An opening descent from the start, then GSA and CMA-ES phases
+//! from its minimum, run while they pay; short of the budget the opening
+//! needs, CMA-ES takes a slice from the start, the descent keeps the turn
+//! until its gain per evaluation falls, and GSA then keeps it while it
+//! gains as fast as the descent would have gone on to, before the
+//! phases. Each arm not yet played then takes a turn while the budget
+//! holds one beyond the closing reserve, later rounds keep the same
+//! decaying floor, and the descent closes the run, going on with its
+//! current descent unless another arm has lowered the incumbent since it
+//! last played, in which case it restarts there. In this loop the floor
+//! the guarantee needs is asymptotic in the budget: the opening, the
+//! phases and the descent's turns go on only while they lower the
+//! incumbent, or the descent's value, by the success threshold, which a
+//! positive resolution fixed early in the run floors, so on a bounded
+//! objective they last a number of slices that does not grow with the
+//! budget, while the number of slices does (`values_only_slice`), and
+//! every arm keeps a uniform share and is pulled infinitely often.
+//!
 //! Scheduler quantities derive from the problem and the budget rather
 //! than from tuning knobs: the slice size affords a few gradient-
 //! equivalents and at least several expected rounds per arm; the
@@ -31,7 +53,13 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use rand_distr::{Beta, Distribution};
 
-use eindir_core::{AdditiveSurrogate, Bounds, Gradient, Objective, ReducedObjective};
+use eindir_core::{AdditiveSurrogate, Bounds, FPair, Gradient, Objective, ReducedObjective};
+
+mod ensemble;
+pub use ensemble::{
+    PortfolioEnsembleConfig, PortfolioEnsembleResult, portfolio_ensemble_optimize,
+    portfolio_values_ensemble_optimize,
+};
 
 use crate::bias::Bias;
 use crate::cool::{Cooling, LogCool, TsallisCool};
@@ -39,16 +67,24 @@ use crate::exchange::TsallisExchange;
 use crate::hmc::{HmcSaSampler, OmelyanIntegrator, QGaussianMomentum};
 use crate::methods::amsa::{AM_ALPHA_TARGET, AM_BARRIER_EMA, AM_STAGNANT_RESEED, AmSaState};
 use crate::methods::bayesian_pilot::{
-    LaplacePosterior, PilotObservation, PilotPrior, fit_laplace, pilot_draws_qmc,
+    LaplacePosterior, PilotObservation, PilotPrior, empirical_prior_from_observations,
+    fit_laplace_skew_corrected, pilot_draws_qmc,
 };
+use crate::methods::cma_es::{
+    Bipop, CmaEs, CmaRegime, covariance_learning_evaluations, default_lambda,
+};
+use crate::methods::fd_bfgs::{FdBfgs, FdBfgsOptions};
 use crate::methods::gle_langevin::gle_langevin_preconditioned_sa;
 use crate::methods::local_polish::{
-    QmcPolishResult, projected_gradient_polish, qmc_gsa_global_search,
-    qmc_projected_gradient_polish, qmc_trust_region_poll, shifted_qmc_projected_gradient_polish,
+    QmcPolishResult, projected_gradient_polish, qmc_gsa_global_search, qmc_trust_region_poll,
+    shifted_qmc_projected_gradient_polish,
 };
 use crate::methods::parallel_tempering::{ParallelTemperingSampler, geometric_ladder};
 use crate::movekernel::{MoveKernel, TsallisVisit};
 use crate::runner::{qmc_skip_from_seed, run_rs, run_rs_variant_resumed};
+
+mod values_polish;
+pub use values_polish::values_local_polish;
 
 // ---------------------------------------------------------------------------
 // Scheduler constants. Two numbers govern the allocation; everything
@@ -361,6 +397,81 @@ const DE_WEIGHT_SPAN: f64 = 0.5;
 const HOP_STEP0: f64 = 0.25;
 const HOP_GROW: f64 = 1.3;
 const HOP_SHRINK: f64 = 0.75;
+/// CMA-ES step sizes as fractions of each box side: the first run searches
+/// around the incumbent, large-population restarts search the whole box.
+const CMA_FIRST_SIGMA: f64 = 0.025;
+const CMA_LARGE_SIGMA: f64 = 0.3;
+/// IPOP stops doubling once a run could no longer afford this many
+/// generations of the budget.
+const CMA_MIN_GENERATIONS: usize = 40;
+/// Largest dimension at which CMA-ES runs keep a full covariance. Its Jacobi
+/// refresh costs O(n^3) every O(n) evaluations, about a millisecond of
+/// driver time per evaluation at this size and growing as n^2; above it, and
+/// whenever the budget is shorter than the covariance's learning horizon,
+/// runs are separable.
+const CMA_FULL_MAX_DIM: usize = 100;
+/// Stream tags: arms built from the same seed draw from independent
+/// generators.
+const CMA_STREAM: u64 = 0xC3A5_C85C_97CB_3127;
+const QN_STREAM: u64 = 0xB492_B66F_BE98_F273;
+const START_STREAM: u64 = 0x9AE1_6A3B_2F90_404F;
+/// Kick radius, as a fraction of each box side, that restarts a converged
+/// finite-difference descent from the incumbent; adapted like the hop step.
+const QN_KICK0: f64 = 0.05;
+const QN_KICK_MIN: f64 = 1e-3;
+const QN_KICK_MAX: f64 = 0.5;
+/// Relative decrease per iteration below which an iteration of the
+/// values-only descent is slow: a few units in the last place of its value,
+/// so the descent turns to central differences and stops on the resolution
+/// of its values rather than on a fraction of their size, which a constant
+/// added to the objective would change.
+const QN_FTOL: f64 = 8.0 * f64::EPSILON;
+/// Fraction of the success threshold at or below which an iteration of the
+/// values-only descent is slow even where [`QN_FTOL`] would not call it so:
+/// near a minimum whose value is small against the gains that set the
+/// threshold, units in the last place would keep the descent going long
+/// after its gains stopped counting. Gains and thresholds are differences
+/// of values, so neither a constant added to the objective nor a power of
+/// two multiplying it moves the floor.
+const QN_FATOL_RTOL: f64 = 1e-7;
+/// Gradients per dimension a finite-difference descent needs to converge;
+/// the values-only loop opens with one only when the budget affords it.
+const QN_AFFORDABLE_GRADIENTS: usize = 5;
+/// Short of the opening budget, until GSA has played, a descent turn ends
+/// once fewer than this many slices are left beyond the closing reserve,
+/// and GSA takes over. At twenty to twenty-six evaluations per gradient a
+/// descent that kept the turn to the last slice would leave GSA, whose
+/// quenched visits settle separable multimodal objectives one coordinate
+/// at a time, only part of one.
+const GSA_LAST_SLICES: usize = 3;
+/// Factor by which a values-only GSA phase's gain per evaluation must fall
+/// below its best slice's before the phase lends CMA-ES a slice.
+const PHASE_SLOWDOWN: f64 = 8.0;
+/// Most values-only phases before the bandit rounds. GSA's phase and
+/// CMA-ES's come first; the two then alternate while a phase hands the
+/// other the turn or ends one that CMA-ES took from GSA.
+const PHASE_TURNS: usize = 8;
+/// Opening slices whose gains set the bar for the next: the values-only
+/// opening ends at the first slice that gains no more than
+/// [`IMPROVEMENT_RTOL`] times the largest of the last this many gains from
+/// below the start's value. One steep slice early on then does not end an
+/// opening whose descent still pays at the slower pace of a narrow valley.
+const OPENING_GAINS: usize = 3;
+/// Opening slices judged together: the values-only opening also ends at
+/// the first slice after which the last this many slices have gained no
+/// more, together, than [`IMPROVEMENT_RTOL`] times the largest gain an
+/// opening slice has made from below the start's value. A descent whose
+/// every slice gains a little less than the few before it, as one that
+/// creeps along the floor of a side basin does, beats the bar those few
+/// set until it converges; this ends it.
+const OPENING_SPAN: usize = 4;
+/// Fewest gradients worth a closing finite-difference polish.
+const QN_MIN_POLISH_GRADIENTS: usize = 3;
+/// The values-only loop holds this many gradients back for its closing
+/// descent, enough for one finite-difference descent to converge, but
+/// never more than the budget share below.
+const LOCAL_FIRST_POLISH_GRADIENTS: usize = 10;
+const LOCAL_FIRST_POLISH_MAX_SHARE: f64 = 0.4;
 /// Omelyan trajectory length for the HMC arm.
 const HMC_L_STEPS: usize = 5;
 /// Additive-surrogate fit degree and inverse-CDF grid, matching the
@@ -413,6 +524,12 @@ pub struct PortfolioResult {
     pub n_grads: usize,
     /// Per-arm allocation statistics.
     pub arm_stats: Vec<ArmStat>,
+    /// Terminal occupied pair of the gradient-enabled hop arm.
+    ///
+    /// This diagnostic is distinct from the best-seen incumbent and is not
+    /// a resumable checkpoint. It is absent when the hop arm has no state,
+    /// including values-only runs. Reading it performs no objective calls.
+    pub hop_state: Option<FPair<f64>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -421,6 +538,9 @@ pub struct PortfolioResult {
 
 struct LedgerInner {
     best_pos: Option<Array1<f64>>,
+    /// The first in-bounds point evaluated, whatever its value: the
+    /// incumbent while no evaluation has been finite.
+    first_pos: Option<Array1<f64>>,
     archive_x: Vec<f64>,
     archive_y: Vec<f64>,
 }
@@ -434,6 +554,7 @@ struct BudgetLedger {
     inner: Mutex<LedgerInner>,
     archive_cap: usize,
     dim: usize,
+    peer: Option<ensemble::Peer>,
 }
 
 impl BudgetLedger {
@@ -446,6 +567,7 @@ impl BudgetLedger {
             best_val: AtomicU64::new(f64::INFINITY.to_bits()),
             inner: Mutex::new(LedgerInner {
                 best_pos: None,
+                first_pos: None,
                 archive_x: Vec::new(),
                 archive_y: Vec::new(),
             }),
@@ -453,6 +575,13 @@ impl BudgetLedger {
             // itself bounds the archive.
             archive_cap: budget,
             dim,
+            peer: None,
+        }
+    }
+
+    fn checkpoint(&self, bounds: &Bounds<f64>) {
+        if let Some(peer) = &self.peer {
+            peer.checkpoint(self.incumbent(bounds).view(), self.best_get());
         }
     }
 
@@ -473,11 +602,14 @@ impl BudgetLedger {
     }
 
     fn remaining(&self) -> usize {
+        if crate::caller_stop::raised() {
+            return 0;
+        }
         self.cap_get().saturating_sub(self.used_get())
     }
 
     fn exhausted(&self) -> bool {
-        self.used_get() >= self.cap_get()
+        crate::caller_stop::raised() || self.used_get() >= self.cap_get()
     }
 
     /// Atomically reserve `work` units without overshooting the cap.
@@ -485,6 +617,9 @@ impl BudgetLedger {
     /// Uses compare-exchange so concurrent chargers cannot pass the check
     /// then both `fetch_add` past `cap` (TOCTOU on the naive remaining/add path).
     fn try_charge(&self, work: usize) -> bool {
+        if crate::caller_stop::raised() {
+            return false;
+        }
         if work == 0 {
             return true;
         }
@@ -519,10 +654,19 @@ impl BudgetLedger {
     /// Archive a candidate only if `value` is finite **and** `x` lies inside
     /// `bounds` (GJQ-style feasibility choke-point: never promote OOB bests).
     fn record(&self, x: ArrayView1<f64>, value: f64, bounds: &Bounds<f64>) {
-        if !value.is_finite() || !bounds.contains(x) {
+        if let Some(peer) = &self.peer {
+            peer.evaluated(x, value);
+        }
+        if !bounds.contains(x) {
             return;
         }
         let mut inner = self.inner.lock().expect("ledger lock");
+        if inner.first_pos.is_none() {
+            inner.first_pos = Some(x.to_owned());
+        }
+        if !value.is_finite() {
+            return;
+        }
         // Re-read under the lock so two sequential records cannot promote a
         // worse best_val after a better one (relaxed atomic alone is racy
         // with the mutex-held position write).
@@ -538,10 +682,24 @@ impl BudgetLedger {
     }
 
     fn incumbent(&self, bounds: &Bounds<f64>) -> Array1<f64> {
-        match self.inner.lock().expect("ledger lock").best_pos.as_ref() {
-            // Defensive clip: best_pos is only written for in-bounds points.
+        let inner = self.inner.lock().expect("ledger lock");
+        match inner.best_pos.as_ref().or(inner.first_pos.as_ref()) {
+            // Defensive clip: both positions are only written in bounds.
             Some(pos) => bounds.clip(pos.view()),
             None => (&bounds.low + &bounds.high) * 0.5,
+        }
+    }
+
+    /// Value at [`BudgetLedger::incumbent`] once that point has been
+    /// evaluated: the best value, or `+inf` while no evaluation has been
+    /// finite. `None` before any evaluation, when the incumbent is the box
+    /// centre.
+    fn incumbent_value(&self) -> Option<f64> {
+        let inner = self.inner.lock().expect("ledger lock");
+        if inner.best_pos.is_some() {
+            Some(self.best_get())
+        } else {
+            inner.first_pos.as_ref().map(|_| f64::INFINITY)
         }
     }
 }
@@ -550,6 +708,46 @@ impl BudgetLedger {
 struct BudgetedObjective<'a, O: Objective<f64>> {
     inner: &'a O,
     ledger: &'a BudgetLedger,
+}
+
+impl<O: Objective<f64>> BudgetedObjective<'_, O> {
+    /// Correct global candidates, never raw objective values or local probes.
+    fn prepare_proposal(
+        &self,
+        anchor: Option<ArrayView1<f64>>,
+        proposal: &mut Array1<f64>,
+    ) -> bool {
+        if self.ledger.exhausted() {
+            return false;
+        }
+        let Some(peer) = &self.ledger.peer else {
+            return false;
+        };
+        let incumbent;
+        let anchor = match anchor {
+            Some(anchor) => anchor,
+            None => {
+                incumbent = self.ledger.incumbent(self.bounds());
+                incumbent.view()
+            }
+        };
+        peer.prepare(anchor, proposal, None)
+    }
+
+    /// Coordinate strategies retain every inactive design coordinate.
+    fn prepare_coordinate_proposal(
+        &self,
+        anchor: ArrayView1<f64>,
+        proposal: &mut Array1<f64>,
+        axis: usize,
+    ) -> bool {
+        !self.ledger.exhausted()
+            && self
+                .ledger
+                .peer
+                .as_ref()
+                .is_some_and(|peer| peer.prepare(anchor, proposal, Some(axis)))
+    }
 }
 
 impl<O: Objective<f64>> Objective<f64> for BudgetedObjective<'_, O> {
@@ -566,13 +764,28 @@ impl<O: Objective<f64>> Objective<f64> for BudgetedObjective<'_, O> {
             return f64::INFINITY;
         }
         self.ledger.n_evals.fetch_add(1, Ordering::Relaxed);
-        // Reflect (not bare-clip) into the box before eval+record: clipping
-        // piles mass on the wall; reflection keeps a feasible point while
-        // preserving more of the proposal structure. Archive is always in-bounds.
+        // A non-finite coordinate has no image in the box. The arm that made
+        // it is charged and told the point is worthless; the caller's
+        // objective never sees it.
+        if x.iter().any(|v| !v.is_finite()) {
+            return f64::INFINITY;
+        }
+        // Reflect into the box before eval and record. A feasible proposal
+        // keeps its coordinates. Reflection folds only an out-of-box proposal.
         let bounds = self.inner.bounds();
-        let x_feas = crate::movekernel::reflect_into_box(x, bounds);
-        let value = self.inner.eval(x_feas.view());
-        self.ledger.record(x_feas.view(), value, bounds);
+        let reflected;
+        let strictly_feasible = x.len() == bounds.dims
+            && x.iter()
+                .enumerate()
+                .all(|(i, &value)| value >= bounds.low[i] && value <= bounds.high[i]);
+        let x_feas = if strictly_feasible {
+            x
+        } else {
+            reflected = crate::movekernel::reflect_into_box(x, bounds);
+            reflected.view()
+        };
+        let value = self.inner.eval(x_feas);
+        self.ledger.record(x_feas, value, bounds);
         value
     }
 }
@@ -599,12 +812,78 @@ impl<O: Objective<f64>> Objective<f64> for LocalBoxBudgetedObjective<'_, O> {
             return f64::INFINITY;
         }
         self.ledger.n_evals.fetch_add(1, Ordering::Relaxed);
+        if x.iter().any(|v| !v.is_finite()) {
+            return f64::INFINITY;
+        }
         // Reflect into the local box; archive only if also globally feasible.
         let x_local = crate::movekernel::reflect_into_box(x, &self.bounds);
         let value = self.inner.eval(x_local.view());
         self.ledger
             .record(x_local.view(), value, self.inner.bounds());
         value
+    }
+}
+
+/// Objective proxy reporting the inner objective's values in a unit, a
+/// power of two, so that each reported value is the inner value rescaled
+/// without rounding.
+struct UnitObjective<'a, O: Objective<f64>> {
+    inner: &'a O,
+    unit: f64,
+}
+
+impl<O: Objective<f64>> Objective<f64> for UnitObjective<'_, O> {
+    fn dim(&self) -> usize {
+        self.inner.dim()
+    }
+
+    fn bounds(&self) -> &Bounds<f64> {
+        self.inner.bounds()
+    }
+
+    fn eval(&self, x: ArrayView1<f64>) -> f64 {
+        self.inner.eval(x) / self.unit
+    }
+}
+
+/// Gradient of `x -> f(reflect_into_box(x))`, the function the budgeted
+/// objective evaluates: the caller's gradient at the reflected point, with the
+/// sign of each coordinate the fold reverses flipped. The caller's gradient is
+/// therefore only ever called inside the box; inside it this is `grad f(x)`.
+struct ReflectedGradient<'a, G: Gradient<f64>> {
+    inner: &'a G,
+    bounds: &'a Bounds<f64>,
+}
+
+impl<G: Gradient<f64>> Gradient<f64> for ReflectedGradient<'_, G> {
+    fn dim(&self) -> usize {
+        self.inner.dim()
+    }
+
+    fn grad(&self, x: ArrayView1<f64>) -> Array1<f64> {
+        if x.iter().any(|v| !v.is_finite()) {
+            return Array1::zeros(x.len());
+        }
+        let inside = x
+            .iter()
+            .enumerate()
+            .all(|(k, &xk)| (self.bounds.low[k]..=self.bounds.high[k]).contains(&xk));
+        if inside {
+            return self.inner.grad(x);
+        }
+        let (folded, slopes): (Vec<f64>, Vec<f64>) = x
+            .iter()
+            .enumerate()
+            .map(|(k, &xk)| {
+                crate::movekernel::reflect_coord_with_slope(
+                    xk,
+                    self.bounds.low[k],
+                    self.bounds.high[k],
+                )
+            })
+            .unzip();
+        let g = self.inner.grad(ArrayView1::from(&folded));
+        g * &Array1::from(slopes)
     }
 }
 
@@ -703,6 +982,10 @@ enum ArmKind {
     AmSa,
     /// Classical population-controlled diffusion (DMC-inspired walkers).
     DmcPop,
+    /// BIPOP CMA-ES restarted from the incumbent.
+    Cma,
+    /// Projected BFGS on finite-difference gradients from the incumbent.
+    Qn,
 }
 
 impl ArmKind {
@@ -724,6 +1007,8 @@ impl ArmKind {
             ArmKind::Tps => "tps",
             ArmKind::AmSa => "am_sa",
             ArmKind::DmcPop => "dmc_pop",
+            ArmKind::Cma => "cma",
+            ArmKind::Qn => "qn",
         }
     }
 
@@ -738,8 +1023,7 @@ const RESTART_ARM: ArmKind = ArmKind::Explore;
 
 struct HopState {
     step: f64,
-    x_cur: Option<Array1<f64>>,
-    f_cur: f64,
+    current: Option<FPair<f64>>,
     generation: usize,
 }
 
@@ -764,6 +1048,133 @@ struct GsaState {
     t_init: f64,
     /// Strategy-chain step counter (dual_annealing uses T/(step+1) accept).
     strategy_step: usize,
+    /// Chains keep only improvements and visit one coordinate at a time.
+    quenched: bool,
+}
+
+/// Persistent CMA-ES arm. Runs live in box-normalised coordinates, so one
+/// step size is the same fraction of every side; a stopped run is replaced
+/// by the BIPOP planner's next run, centred on the incumbent.
+struct CmaArmState {
+    es: CmaEs,
+    regime: CmaRegime,
+    planner: Bipop,
+    unit: Bounds<f64>,
+    rng: StdRng,
+    /// Whether runs centred on the incumbent keep it as an elite.
+    elitist: bool,
+    /// Whether runs keep only the diagonal of their covariance.
+    separable: bool,
+}
+
+impl CmaArmState {
+    /// First run centred on the incumbent with step `sigma` (a fraction of
+    /// each box side), charged to the small (local) regime, so the planner's
+    /// first restart searches the whole box; large-population restarts are
+    /// never elitist. Runs are separable above [`CMA_FULL_MAX_DIM`] or when
+    /// the budget is shorter than the full covariance's learning horizon.
+    /// `threshold` is the success threshold the first run stops at.
+    fn new(
+        ledger: &BudgetLedger,
+        bounds: &Bounds<f64>,
+        budget: usize,
+        seed: u64,
+        sigma: f64,
+        elitist: bool,
+        threshold: f64,
+    ) -> Self {
+        let dim = bounds.dims;
+        let lambda = default_lambda(dim);
+        let unit = Bounds::new(Array1::zeros(dim), Array1::ones(dim), 0.0);
+        let separable = dim > CMA_FULL_MAX_DIM
+            || (budget as f64) < covariance_learning_evaluations(dim, lambda);
+        let mean = to_unit_box(&ledger.incumbent(bounds), bounds);
+        let mut es = Self::run(
+            mean.view(),
+            sigma,
+            lambda,
+            &unit,
+            seed ^ CMA_STREAM,
+            separable,
+            threshold,
+        );
+        if elitist {
+            es = es.with_elite(mean.view(), ledger.best_get());
+        }
+        Self {
+            es,
+            regime: CmaRegime::Small,
+            planner: Bipop::new(
+                lambda,
+                (budget / CMA_MIN_GENERATIONS).max(lambda),
+                CMA_LARGE_SIGMA,
+                CmaRegime::Small,
+            ),
+            unit,
+            rng: StdRng::seed_from_u64((seed ^ CMA_STREAM).rotate_left(17)),
+            elitist,
+            separable,
+        }
+    }
+
+    /// One run from the incumbent. It ends once its recent best values span
+    /// less than `threshold`, the success threshold: past that point no
+    /// slice of it can count as a success.
+    fn run(
+        mean: ArrayView1<f64>,
+        sigma: f64,
+        lambda: usize,
+        unit: &Bounds<f64>,
+        seed: u64,
+        separable: bool,
+        threshold: f64,
+    ) -> CmaEs {
+        let es = CmaEs::new(mean, sigma, lambda, unit, seed).with_tol_fun_hist(threshold);
+        if separable { es.separable() } else { es }
+    }
+}
+
+fn to_unit_box(x: &Array1<f64>, bounds: &Bounds<f64>) -> Array1<f64> {
+    Array1::from_iter(
+        (0..bounds.dims)
+            .map(|i| ((x[i] - bounds.low[i]) / (bounds.high[i] - bounds.low[i])).clamp(0.0, 1.0)),
+    )
+}
+
+/// Persistent finite-difference quasi-Newton arm: one descent at a time,
+/// moved to the incumbent when another arm improves on it and kicked from
+/// the incumbent once it converges.
+struct QnArmState {
+    engine: FdBfgs,
+    kick: f64,
+    /// Incumbent value when the current descent began.
+    base_val: f64,
+    /// Incumbent value when the arm last yielded its slice.
+    seen_best: f64,
+    rng: StdRng,
+    /// Descent value at the last [`QnArmState::paid`] check; infinite once
+    /// the descent restarts or is kicked.
+    checked: f64,
+    /// Whether a descent converged inside a slice since the last check and
+    /// a kick replaced it there.
+    replaced: bool,
+}
+
+impl QnArmState {
+    /// Whether the descent has lowered its value by more than `threshold`
+    /// since the last check. A new descent pays its first check once it has
+    /// a finite value; a converged one never pays, nor does the descent
+    /// that replaced it inside the same slice.
+    fn paid(&mut self, threshold: f64) -> bool {
+        let value = self.engine.value();
+        let paid = !self.engine.is_done()
+            && !self.replaced
+            && value.is_finite()
+            && value < self.checked - threshold;
+        self.checked = value;
+        self.replaced = false;
+        paid
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -822,6 +1233,23 @@ struct ArmStates {
     basins: BasinRegistry,
     /// Persistent D6 adaptive-Metropolis descent chain.
     am: Option<AmSaState>,
+    /// Persistent CMA-ES run and restart planner.
+    cma: Option<CmaArmState>,
+    /// Persistent finite-difference quasi-Newton descent.
+    qn: Option<QnArmState>,
+    /// Set by the values-only loop. Without a gradient, the GSA arm then
+    /// starts its first chain (the only one from 10 dimensions) at the
+    /// incumbent and runs its chains quenched, without a local search, and
+    /// the DE population starts with the incumbent, as SciPy's
+    /// differential_evolution places its `x0`.
+    values_only: bool,
+    /// The values-only loop's scale of success, started once the start is
+    /// evaluated and fed every slice.
+    success: SuccessScale,
+    /// Evaluation counts before and after each values-only turn, with its
+    /// arm.
+    #[cfg(test)]
+    turns: Vec<(ArmKind, usize, usize)>,
 }
 
 /// Persistent adaptive-Metropolis descent chain (D6 + D11 BFWT).
@@ -1015,6 +1443,12 @@ fn ladder_temperature(temp0: f64, generation: usize) -> f64 {
 }
 
 fn archive_temp0(ledger: &BudgetLedger) -> f64 {
+    archive_temp0_in(ledger, 1.0)
+}
+
+/// [`archive_temp0`] in units of `unit`, a power of two, with its floor and
+/// its fallback in that unit.
+fn archive_temp0_in(ledger: &BudgetLedger, unit: f64) -> f64 {
     let inner = ledger.inner.lock().expect("ledger lock");
     let mut finite: Vec<f64> = inner
         .archive_y
@@ -1031,7 +1465,7 @@ fn archive_temp0(ledger: &BudgetLedger) -> f64 {
     // variance overflows to infinity on them).
     let q25 = finite[finite.len() / 4];
     let q75 = finite[(3 * finite.len()) / 4];
-    let spread = q75 - q25;
+    let spread = (q75 - q25) / unit;
     if spread.is_finite() && spread > 0.0 {
         spread.max(1e-6)
     } else {
@@ -1063,6 +1497,156 @@ fn arm_success_threshold(arm: ArmKind, before: f64) -> f64 {
         _ => IMPROVEMENT_RTOL,
     };
     rtol * scale.max(1.0)
+}
+
+/// Scale of success in the values-only loop. A gain counts once it exceeds
+/// [`IMPROVEMENT_RTOL`] times the gain of the last slice that lowered the
+/// incumbent, floored at the run's resolution `s`, where
+/// [`arm_success_threshold`] scales with `|f|` and floors at 1.
+///
+/// Gains are differences of values, so a constant added to the objective
+/// changes them only by the rounding of the shifted values, and a power of
+/// two multiplying it multiplies every threshold exactly. Slices that begin
+/// at or above the start's value record nothing, so neither the start's
+/// value nor the drop from it sets the scale. `s` is `f64::MIN_POSITIVE`
+/// until the run first finds a value below the start's and the resolution
+/// `eps |f|` of that value from then on, but never less than
+/// `f64::MIN_POSITIVE` (which it stays if that value is zero): positive and
+/// fixed once set, it bounds the number of successes on a bounded objective
+/// as the unit floor of [`arm_success_threshold`] does, and it scales with
+/// the objective.
+#[derive(Clone, Debug)]
+struct SuccessScale {
+    /// The start's value, infinite when there is none or it is not finite.
+    start: f64,
+    /// The run's resolution `s`.
+    floor: f64,
+    /// Whether `floor` has been set from a value below the start's.
+    fixed: bool,
+    /// Gain of the last slice that lowered the incumbent from below the
+    /// start's value; zero before the first.
+    gain: f64,
+}
+
+impl Default for SuccessScale {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl SuccessScale {
+    fn new(start: Option<f64>) -> Self {
+        Self {
+            start: start.filter(|v| v.is_finite()).unwrap_or(f64::INFINITY),
+            floor: f64::MIN_POSITIVE,
+            fixed: false,
+            gain: 0.0,
+        }
+    }
+
+    /// The least drop of the incumbent that counts as a success.
+    fn threshold(&self) -> f64 {
+        IMPROVEMENT_RTOL * self.gain.max(self.floor)
+    }
+
+    /// The power of two at or below [`Self::threshold`], but at least
+    /// `f64::MIN_POSITIVE`: a unit of value that scales with the objective
+    /// and that a value divides by without rounding, short of overflow.
+    fn unit(&self) -> f64 {
+        f64::from_bits(self.threshold().to_bits() & 0x7ff0_0000_0000_0000).max(f64::MIN_POSITIVE)
+    }
+
+    /// Whether `value` lies below the start's value.
+    fn below_start(&self, value: f64) -> bool {
+        value < self.start
+    }
+
+    /// Records a slice that moved the incumbent from `before` to `after`.
+    fn record(&mut self, before: f64, after: f64) {
+        if !after.is_finite() || after >= self.start {
+            return;
+        }
+        if !self.fixed {
+            self.fixed = true;
+            self.floor = (f64::EPSILON * after.abs()).max(f64::MIN_POSITIVE);
+        }
+        if before < self.start && after < before {
+            self.gain = before - after;
+        }
+    }
+}
+
+/// Gain per evaluation of a slice that took a value from `before` to
+/// `after` in `used` evaluations; zero if it used none or either value is
+/// not finite.
+fn gain_rate(before: f64, after: f64, used: usize) -> f64 {
+    if used > 0 && before.is_finite() && after.is_finite() {
+        (before - after).max(0.0) / used as f64
+    } else {
+        0.0
+    }
+}
+
+/// Pace of the values-only descent short of the opening budget, timed slice
+/// by slice on the descent's own values (a kick climbs before it descends,
+/// so its gains count from where it starts). It decides when the descent
+/// hands the turn to GSA and how fast GSA must gain to keep it.
+#[derive(Clone, Copy, Debug, Default)]
+struct DescentPace {
+    /// Gain per evaluation of the last timed slice of the current turn.
+    last: f64,
+    /// Slices timed in the current turn.
+    slices: usize,
+    /// Whether the current turn ended because the descent slowed.
+    slowed: bool,
+    /// Gain per evaluation the descent would make on its next slice if it
+    /// went on slowing as it did: `last` times its ratio to the slice
+    /// before.
+    next: f64,
+    /// Evaluations of the run before which a slowing descent keeps the turn.
+    hold: usize,
+    /// Whether GSA has had a turn.
+    handed: bool,
+}
+
+impl DescentPace {
+    /// Starts timing a descent turn.
+    fn begin(&mut self) {
+        self.last = 0.0;
+        self.slices = 0;
+        self.slowed = false;
+    }
+
+    /// Times a slice that took the descent's value from `from` to `to` in
+    /// `used` evaluations, the run having used `spent` by its end, and
+    /// returns whether the descent slowed past its hold: a slice gaining
+    /// less per evaluation than the one before, from the second slice of
+    /// the turn on.
+    fn time(&mut self, from: f64, to: f64, used: usize, spent: usize) -> bool {
+        if used == 0 || !from.is_finite() || !to.is_finite() {
+            return false;
+        }
+        let rate = (from - to).max(0.0) / used as f64;
+        let previous = std::mem::replace(&mut self.last, rate);
+        self.slices += 1;
+        if self.slices >= 2 && previous > 0.0 && rate < previous && spent >= self.hold {
+            self.next = rate * rate / previous;
+            return true;
+        }
+        false
+    }
+}
+
+/// How a values-only phase begins.
+#[derive(Clone, Copy, Debug)]
+enum PhaseTurn {
+    /// On its own.
+    Fresh,
+    /// CMA-ES takes the turn from GSA with a lent slice that gained `gain`,
+    /// faster per evaluation than the `pace` it had to beat.
+    Taken { gain: f64, pace: f64 },
+    /// GSA resumes after CMA-ES took the turn from it.
+    Resumed,
 }
 
 fn scheduler_success_threshold(arm: ArmKind, ledger: &BudgetLedger) -> f64 {
@@ -1136,7 +1720,8 @@ where
         if obj.ledger.exhausted() {
             break;
         }
-        let pos = bounds.clip(start);
+        let mut pos = bounds.clip(start);
+        obj.prepare_proposal(None, &mut pos);
         let value = obj.eval(pos.view());
         if value.is_finite() && value < best_val {
             best_val = value;
@@ -1168,7 +1753,8 @@ fn coordinate_opposition_scout<O>(
         let center = 0.5 * (bounds.low[coordinate] + bounds.high[coordinate]);
         let opposite = (center - COORDINATE_OPPOSITION_WEIGHT * (incumbent[coordinate] - center))
             .clamp(bounds.low[coordinate], bounds.high[coordinate]);
-        if !opposite.is_finite() {
+        // Opposition at the centre produces no candidate displacement.
+        if !opposite.is_finite() || opposite == incumbent[coordinate] {
             continue;
         }
         let mut candidate = incumbent.clone();
@@ -1331,10 +1917,17 @@ where
     stationary
 }
 
+/// Starts the GSA chains. With `anchor`, an evaluated point and its value,
+/// chain 0 starts there without another evaluation (dual_annealing's `x0`);
+/// the other chains start at seeded low-discrepancy points. `quenched`
+/// chains keep only improvements and visit one coordinate at a time
+/// ([`run_persistent_gsa`]).
 fn initialize_gsa_state<O>(
     obj: &BudgetedObjective<'_, O>,
     slice: usize,
     seed: u64,
+    anchor: Option<(Array1<f64>, f64)>,
+    quenched: bool,
 ) -> Option<GsaState>
 where
     O: Objective<f64>,
@@ -1352,23 +1945,30 @@ where
     } else {
         (slice / 8).clamp(2, 4).min(slice)
     };
-    let starts = eindir_core::shifted_low_discrepancy_points(
-        &bounds,
-        chain_count,
-        qmc_skip_from_seed(seed),
-        seed,
-    );
     let mut xs = Vec::with_capacity(chain_count);
     let mut vals = Vec::with_capacity(chain_count);
-
-    for start in starts.outer_iter() {
-        if obj.ledger.exhausted() {
-            break;
-        }
-        let pos = bounds.clip(start);
-        let value = obj.eval(pos.view());
-        xs.push(pos);
+    if let Some((x, value)) = anchor {
+        xs.push(bounds.clip(x.view()));
         vals.push(value);
+    }
+    let sampled = chain_count - xs.len();
+    if sampled > 0 {
+        let starts = eindir_core::shifted_low_discrepancy_points(
+            &bounds,
+            sampled,
+            qmc_skip_from_seed(seed),
+            seed,
+        );
+        for start in starts.outer_iter() {
+            if obj.ledger.exhausted() {
+                break;
+            }
+            let mut pos = bounds.clip(start);
+            obj.prepare_proposal(None, &mut pos);
+            let value = obj.eval(pos.view());
+            xs.push(pos);
+            vals.push(value);
+        }
     }
 
     // SciPy dual_annealing default initial_temp=5230 (translation-invariant).
@@ -1381,14 +1981,19 @@ where
         rng: StdRng::seed_from_u64(seed),
         t_init,
         strategy_step: 0,
+        quenched,
     })
 }
 
 /// Central finite differences through a budgeted objective (dual_annealing
 /// L-BFGS-B without analytic jac). Each stencil pair charges real evals.
+///
+/// A coordinate whose bounds coincide, or whose two stencil points round to
+/// the same value, keeps a zero component and costs no evaluation.
 struct BudgetedFiniteDiffGradient<'a, O: Objective<f64>> {
     obj: &'a BudgetedObjective<'a, O>,
-    /// Relative step: h_i = h_frac * box_width_i (clamped).
+    /// Relative step: h_i = h_frac * box_width_i, at least 1e-8 and at most
+    /// a twentieth of the width.
     h_frac: f64,
 }
 
@@ -1402,17 +2007,70 @@ impl<O: Objective<f64>> Gradient<f64> for BudgetedFiniteDiffGradient<'_, O> {
         let bounds = self.obj.bounds();
         let mut g = Array1::zeros(dim);
         for i in 0..dim {
-            let w = (bounds.high[i] - bounds.low[i]).abs().max(1e-12);
-            let h = (self.h_frac * w).clamp(1e-8, 0.05 * w);
+            let (low, high) = (bounds.low[i], bounds.high[i]);
+            let w = high - low;
+            if !(w > 0.0) {
+                continue;
+            }
+            if self.obj.ledger.exhausted() {
+                return Array1::from_elem(dim, f64::NAN);
+            }
+            // The cap wins over the floor: on a box narrower than 2e-7 the
+            // 1e-8 floor is wider than a twentieth of the box.
+            let h = (self.h_frac * w).max(1e-8).min(0.05 * w);
+            let mut plus = x[i] + h;
+            let mut minus = x[i] - h;
+            // A nominal step that rounds onto the centre still has a
+            // neighbour in the float grid. Use it when it lies inside the
+            // open box; a neighbour on the bound is not an interior step.
+            if plus == x[i] {
+                let neighbour = x[i].next_up();
+                if neighbour > low && neighbour < high {
+                    plus = neighbour;
+                }
+            }
+            if minus == x[i] {
+                let neighbour = x[i].next_down();
+                if neighbour > low && neighbour < high {
+                    minus = neighbour;
+                }
+            }
+            if plus == x[i] && minus == x[i] {
+                continue;
+            }
+            if plus == x[i] || minus == x[i] {
+                // One neighbour remains inside the box. The difference is
+                // one-sided from the centre.
+                let probe = if plus != x[i] { plus } else { minus };
+                let mut xs = x.to_owned();
+                xs[i] = probe.clamp(low, high);
+                if xs[i] == x[i] {
+                    continue;
+                }
+                let fs = self.obj.eval(xs.view());
+                let fc = self.obj.eval(x);
+                if fs.is_finite() && fc.is_finite() {
+                    g[i] = (fs - fc) / (xs[i] - x[i]);
+                } else {
+                    g[i] = f64::NAN;
+                }
+                continue;
+            }
             let mut xp = x.to_owned();
             let mut xm = x.to_owned();
-            xp[i] = (x[i] + h).clamp(bounds.low[i], bounds.high[i]);
-            xm[i] = (x[i] - h).clamp(bounds.low[i], bounds.high[i]);
+            xp[i] = plus.clamp(low, high);
+            xm[i] = minus.clamp(low, high);
+            let den = xp[i] - xm[i];
+            if !den.is_finite() || !(den > 0.0) {
+                continue;
+            }
             let fp = self.obj.eval(xp.view());
             let fm = self.obj.eval(xm.view());
-            let den = (xp[i] - xm[i]).abs().max(1e-16);
             if fp.is_finite() && fm.is_finite() {
                 g[i] = (fp - fm) / den;
+            } else {
+                // A non-finite probe is not a zero slope.
+                g[i] = f64::NAN;
             }
         }
         g
@@ -1437,12 +2095,16 @@ fn dual_style_local_search<O, G, R>(
     R: Rng,
 {
     let work_units = work_units.min(ledger.remaining());
-    if work_units < 8 {
+    let dim = bounds.dims.max(1);
+    let has_analytic = grad.is_some();
+    // A scalar start needs its value, a full central stencil, and a trial.
+    // Unfunded starts leave the residual work for global proposals.
+    let minimum_start_work = dim.saturating_mul(2).saturating_add(2);
+    if work_units < 8 || (!has_analytic && work_units < minimum_start_work) {
         return;
     }
-    let dim = bounds.dims.max(1);
+    ledger.checkpoint(bounds);
     let wide = mean_width(bounds) >= 50.0;
-    let has_analytic = grad.is_some();
     // Analytic grad: global multi-start is cheap enough to hunt Schwefel basins.
     // FD grad costs 2d evals per step — prefer *depth* on incumbent (+ few
     // restarts); shallow global FD multi-start regressed schwefel_nograd_d10.
@@ -1457,7 +2119,7 @@ fn dual_style_local_search<O, G, R>(
             5
         }
     } else {
-        3 // deep FD: incumbent + 2 restarts near best
+        (work_units / minimum_start_work).clamp(1, 3)
     };
     let per_start = (work_units / n_starts).max(if has_analytic { 8 } else { 24 });
     let x_inc = ledger.incumbent(bounds);
@@ -1473,7 +2135,7 @@ fn dual_style_local_search<O, G, R>(
         if ledger.remaining() < 8 {
             break;
         }
-        let start = if s == 0 {
+        let mut start = if s == 0 {
             x_inc.clone()
         } else if has_analytic && wide {
             // Global QMC sample — needs cheap analytic polish to pay off.
@@ -1499,6 +2161,9 @@ fn dual_style_local_search<O, G, R>(
             }
             y
         };
+        if s > 0 {
+            obj.prepare_proposal(Some(x_inc.view()), &mut start);
+        }
         // FD: spend most of per_start as polish depth (grad is expensive).
         let maxf = if has_analytic {
             (per_start / 2).max(4)
@@ -1517,8 +2182,7 @@ fn dual_style_local_search<O, G, R>(
                 let _ = projected_gradient_polish(obj, g, start, start_budget, 0.1, 1e-12);
             }
             None => {
-                let fd = BudgetedFiniteDiffGradient { obj, h_frac: 1e-5 };
-                let _ = projected_gradient_polish(obj, &fd, start, start_budget, 0.1, 1e-12);
+                let _ = values_polish::refine_with_ledger(obj, start, start_budget, 0.1, 1e-12);
             }
         }
         ledger.cap_set(outer_cap);
@@ -1547,6 +2211,16 @@ fn dual_accept_prob(delta: f64, temperature_step: f64, accept_param: f64) -> f64
 /// chain (all-coordinate visit then per-coordinate visits) with reflection.
 /// Optional local polish after a strategy chain when `grad` is provided
 /// (mirrors dual_annealing local_search on improvement).
+///
+/// A quenched state skips the all-coordinate visits and accepts only
+/// improvements, so each temperature step tries every coordinate once at
+/// the cooling visit scale, box-wide early and local late. Without a local
+/// search, Metropolis moves at dual_annealing's temperatures take most of
+/// a few hundred evaluations per coordinate uphill, and an all-coordinate
+/// visit from a good point in many dimensions almost never improves it,
+/// while a single-coordinate visit can drop that coordinate into a lower
+/// basin without disturbing the others. A slice that ends mid-strategy
+/// finishes the temperature step and the next slice starts the next one.
 fn run_persistent_gsa<O, G>(
     obj: &BudgetedObjective<'_, O>,
     grad: Option<&BudgetedGradient<'_, G>>,
@@ -1563,7 +2237,6 @@ fn run_persistent_gsa<O, G>(
     let visit = TsallisVisit::new(GSA_Q_V);
     let start_used = obj.ledger.used_get();
     let reanneal_floor = t0 * DUAL_RESTART_TEMP_RATIO;
-
     while obj.ledger.used_get().saturating_sub(start_used) < slice && !obj.ledger.exhausted() {
         let mut temp = cooling.temperature(state.epoch).max(1e-300);
         // dual_annealing reannealing when T drops below initial * ratio.
@@ -1584,14 +2257,15 @@ fn run_persistent_gsa<O, G>(
             let before = state.vals[chain];
             // Strategy chain length 2*dim (all-dim + each single coord), dual_annealing.
             let n_strategy = (2 * dim).max(2);
-            for j in 0..n_strategy {
+            let first = if state.quenched { dim } else { 0 };
+            for j in first..n_strategy {
                 if obj.ledger.used_get().saturating_sub(start_used) >= slice
                     || obj.ledger.exhausted()
                 {
                     break;
                 }
                 let x = &state.xs[chain];
-                let proposal = if j < dim {
+                let mut proposal = if j < dim {
                     // All coordinates: full Tsallis visit in physical space.
                     let y = visit.propose(x.view(), temp, &mut state.rng);
                     crate::movekernel::reflect_into_box(y.view(), &bounds)
@@ -1607,11 +2281,18 @@ fn run_persistent_gsa<O, G>(
                     y[axis] = y1[0];
                     crate::movekernel::reflect_into_box(y.view(), &bounds)
                 };
+                if j < dim {
+                    obj.prepare_proposal(Some(x.view()), &mut proposal);
+                } else {
+                    obj.prepare_coordinate_proposal(x.view(), &mut proposal, j - dim);
+                }
                 let proposal_val = obj.eval(proposal.view());
                 let accepted = if !proposal_val.is_finite() {
                     false
                 } else if !state.vals[chain].is_finite() {
                     true
+                } else if state.quenched {
+                    proposal_val < state.vals[chain]
                 } else {
                     let delta = proposal_val - state.vals[chain];
                     // dual_annealing accept_reject (accept=-5), not Tsallis q_a.
@@ -1673,7 +2354,8 @@ fn run_persistent_gsa<O, G>(
                 let hi = bounds.high[i];
                 x[i] = lo + (hi - lo) * state.rng.random::<f64>();
             }
-            let x = bounds.clip(x.view());
+            let mut x = bounds.clip(x.view());
+            obj.prepare_proposal(None, &mut x);
             let v = obj.eval(x.view());
             if v.is_finite() {
                 // Prefer replacing the current chain when worse; keep elite if multi.
@@ -1738,78 +2420,90 @@ where
     let bounds = obj.bounds().clone();
     let dim = bounds.dims;
     let width_scale = mean_width(&bounds) / 10.0;
-    let prior = PilotPrior::default();
-    let draws = pilot_draws_qmc(&prior, PILOT_CHAINS, seed);
+    let fallback_prior = PilotPrior::default();
+    let scout_draws = pilot_draws_qmc(&fallback_prior, PILOT_CHAINS, seed);
     let per_chain = bayesian_pilot_steps_per_chain(pilot_budget, min_steps_per_chain);
     let start_used = ledger.used_get();
     let mut observations = Vec::with_capacity(PILOT_CHAINS);
     let mut best_anchor = None;
     let mut best_anchor_val = f64::INFINITY;
 
-    for (t_init, sigma, q_v) in draws {
-        if ledger.exhausted() || ledger.used_get().saturating_sub(start_used) >= pilot_budget {
-            break;
-        }
-        let mut cur = Array1::from_iter((0..dim).map(|j| {
-            let w = bounds.high[j] - bounds.low[j];
-            bounds.low[j] + rng.random::<f64>() * if w > 0.0 { w } else { 0.0 }
-        }));
-        let mut cur_val = obj.eval(cur.view());
-        let mut best_val = cur_val;
-        let mut chain_best = cur.clone();
-        let mut accepts = 0usize;
-        let mut steps = 0usize;
-        for step in 0..per_chain {
+    let mut run_draws = |draws: Vec<(f64, f64, f64)>,
+                         steps_per_chain: usize,
+                         observations: &mut Vec<PilotObservation>| {
+        for (t_init, sigma, q_v) in draws {
             if ledger.exhausted() || ledger.used_get().saturating_sub(start_used) >= pilot_budget {
                 break;
             }
-            let temp = ladder_temperature(t_init, step / 10);
-            let mut prop = cur.clone();
-            for value in prop.iter_mut() {
-                let noise: f64 = rand_distr::StandardNormal.sample(rng);
-                *value += sigma * width_scale * noise;
-            }
-            // Reflect (not clip) the symmetric Gaussian random-walk proposal
-            // back into the box so the Metropolis test below keeps detailed
-            // balance: clipping piles mass on the boundary and breaks symmetry.
-            let prop = crate::movekernel::reflect_into_box(prop.view(), &bounds);
-            let prop_val = obj.eval(prop.view());
-            steps += 1;
-            let accepted = accept_move(
-                noise_sigma,
-                |_r| energy_delta(obj.eval(prop.view()), obj.eval(cur.view())),
-                energy_delta(prop_val, cur_val),
-                temp,
-                rng,
-            );
-            if prop_val.is_finite() && accepted {
-                cur = prop;
-                cur_val = prop_val;
-                accepts += 1;
-                if prop_val < best_val {
-                    best_val = prop_val;
-                    chain_best = cur.clone();
+            let mut cur = Array1::from_iter((0..dim).map(|j| {
+                let w = bounds.high[j] - bounds.low[j];
+                bounds.low[j] + rng.random::<f64>() * if w > 0.0 { w } else { 0.0 }
+            }));
+            let mut cur_val = obj.eval(cur.view());
+            let mut best_val = cur_val;
+            let mut chain_best = cur.clone();
+            let mut accepts = 0usize;
+            let mut steps = 0usize;
+            let cooling = TsallisCool::new(t_init, q_v);
+            for step in 0..steps_per_chain {
+                if ledger.exhausted()
+                    || ledger.used_get().saturating_sub(start_used) >= pilot_budget
+                {
+                    break;
+                }
+                let temp = cooling.temperature(step / 10);
+                let mut prop = cur.clone();
+                for value in prop.iter_mut() {
+                    let noise: f64 = rand_distr::StandardNormal.sample(rng);
+                    *value += sigma * width_scale * noise;
+                }
+                // Reflect (not clip) the symmetric Gaussian random-walk proposal
+                // back into the box so the Metropolis test below keeps detailed
+                // balance: clipping piles mass on the boundary and breaks symmetry.
+                let prop = crate::movekernel::reflect_into_box(prop.view(), &bounds);
+                let prop_val = obj.eval(prop.view());
+                steps += 1;
+                let accepted = accept_move(
+                    noise_sigma,
+                    |_r| energy_delta(obj.eval(prop.view()), obj.eval(cur.view())),
+                    energy_delta(prop_val, cur_val),
+                    temp,
+                    rng,
+                );
+                if prop_val.is_finite() && accepted {
+                    cur = prop;
+                    cur_val = prop_val;
+                    accepts += 1;
+                    if prop_val < best_val {
+                        best_val = prop_val;
+                        chain_best = cur.clone();
+                    }
                 }
             }
-        }
-        if steps > 0 && best_val.is_finite() {
-            if best_val < best_anchor_val {
-                best_anchor_val = best_val;
-                best_anchor = Some(chain_best);
+            if steps > 0 && best_val.is_finite() {
+                if best_val < best_anchor_val {
+                    best_anchor_val = best_val;
+                    best_anchor = Some(chain_best);
+                }
+                observations.push(PilotObservation {
+                    t_init,
+                    sigma,
+                    q_v,
+                    accept_rate: accepts as f64 / steps as f64,
+                    best_val,
+                    final_pos: cur.to_vec(),
+                });
             }
-            observations.push(PilotObservation {
-                t_init,
-                sigma,
-                q_v,
-                accept_rate: accepts as f64 / steps as f64,
-                best_val,
-                final_pos: cur.to_vec(),
-            });
         }
-    }
+    };
+
+    run_draws(scout_draws, (per_chain / 4).max(1), &mut observations);
+    let prior = empirical_prior_from_observations(&observations, &fallback_prior);
+    let main_draws = pilot_draws_qmc(&prior, PILOT_CHAINS, seed.wrapping_add(1));
+    run_draws(main_draws, per_chain, &mut observations);
 
     (observations.len() >= 2).then(|| PilotState {
-        posterior: fit_laplace(&observations, &PilotPrior::default()),
+        posterior: fit_laplace_skew_corrected(&observations, &prior),
         anchor: best_anchor,
     })
 }
@@ -1945,9 +2639,14 @@ fn run_arm<O, G>(
     G: Gradient<f64>,
 {
     let bounds = obj.bounds().clone();
+    ledger.checkpoint(&bounds);
     let dim = bounds.dims;
     states.seed_counter += 1;
-    let seed = rng.random::<u64>() ^ states.seed_counter;
+    let drawn = rng.random::<u64>();
+    // One draw per arm call. Later arms keep the same sequence, and the
+    // first quenched chain is this draw, so a replay names it by taking
+    // the same draws the opening took.
+    let seed = drawn ^ states.seed_counter;
     match arm {
         ArmKind::Explore => {
             // QMC restart arm: screened Cranley-Patterson Halton starts,
@@ -1963,9 +2662,23 @@ fn run_arm<O, G>(
                 let n_starts = (slice / 3).max(4);
                 let per_start = slice.saturating_sub(n_starts) / 2;
                 if per_start >= 2 {
-                    let res = qmc_projected_gradient_polish(
-                        obj, grad, n_starts, per_start, seed, 1.0, 1e-8, 1,
-                    );
+                    let prepare = |anchor: ArrayView1<f64>, proposal: &mut Array1<f64>| {
+                        obj.prepare_proposal(Some(anchor), proposal)
+                    };
+                    let res =
+                        crate::methods::local_polish::qmc_projected_gradient_polish_with_proposals(
+                            obj,
+                            grad,
+                            n_starts,
+                            per_start,
+                            seed,
+                            1.0,
+                            1e-8,
+                            1,
+                            obj.ledger.peer.as_ref().map(|_| {
+                                &prepare as &dyn Fn(ArrayView1<f64>, &mut Array1<f64>) -> bool
+                            }),
+                        );
                     states
                         .basins
                         .register(res.best_pos.view(), res.best_val, &bounds);
@@ -1974,10 +2687,37 @@ fn run_arm<O, G>(
             }
             if slice >= 8 {
                 let chains = (slice / 8).clamp(2, 4 * dim.max(1));
-                let res = qmc_gsa_global_search(obj, slice, seed, chains, 1.0, GSA_Q_V, GSA_Q_A);
+                // Tsallis acceptance weighs a rise against a temperature that
+                // starts at one. A values-only run measures the rise in its
+                // unit, so the chains move alike on the objective times a
+                // power of two, and a rise as large as the last gain is all
+                // but never taken.
+                let unit = if states.values_only {
+                    states.success.unit()
+                } else {
+                    1.0
+                };
+                let prepare = |anchor: ArrayView1<f64>, proposal: &mut Array1<f64>| {
+                    obj.prepare_proposal(Some(anchor), proposal)
+                };
+                let scaled = UnitObjective { inner: obj, unit };
+                let res = crate::methods::local_polish::qmc_gsa_global_search_with_proposals(
+                    &scaled,
+                    slice,
+                    seed,
+                    chains,
+                    1.0,
+                    GSA_Q_V,
+                    GSA_Q_A,
+                    None,
+                    obj.ledger
+                        .peer
+                        .as_ref()
+                        .map(|_| &prepare as &dyn Fn(ArrayView1<f64>, &mut Array1<f64>) -> bool),
+                );
                 states
                     .basins
-                    .register(res.best_pos.view(), res.best_val, &bounds);
+                    .register(res.best_pos.view(), res.best_val * unit, &bounds);
             }
         }
         ArmKind::Shift => {
@@ -1994,21 +2734,21 @@ fn run_arm<O, G>(
             let Some(grad) = grad else { return };
             let state = states.hop.get_or_insert_with(|| HopState {
                 step: HOP_STEP0,
-                x_cur: None,
-                f_cur: f64::INFINITY,
+                current: None,
                 generation: 0,
             });
-            let mut x_cur = state
-                .x_cur
-                .clone()
-                .unwrap_or_else(|| ledger.incumbent(&bounds));
-            let mut f_cur = state.f_cur.min(ledger.best_get());
+            // Archive improvements do not change the occupied hop state.
+            // The acceptance energy belongs to the retained coordinates.
+            let mut current = state.current.clone().unwrap_or_else(|| FPair {
+                pos: ledger.incumbent(&bounds),
+                val: ledger.best_get(),
+            });
             let temp = ladder_temperature(archive_temp0(ledger), state.generation);
             let width = &bounds.high - &bounds.low;
             // One full-depth descent per slice: ill-conditioned valleys
             // reward depth over hop count.
             if ledger.remaining() >= 4 {
-                let mut trial = x_cur.clone();
+                let mut trial = current.pos.clone();
                 for j in 0..dim {
                     let w = if width[j] > 0.0 { width[j] } else { 1.0 };
                     let noise: f64 = rand_distr::StandardNormal.sample(rng);
@@ -2017,7 +2757,8 @@ fn run_arm<O, G>(
                 // Reflect the symmetric basin-hop perturbation into the box
                 // (keeps the hop proposal symmetric for the Metropolis guard
                 // below; clipping would bias hops toward the boundary).
-                let trial = crate::movekernel::reflect_into_box(trial.view(), &bounds);
+                let mut trial = crate::movekernel::reflect_into_box(trial.view(), &bounds);
+                obj.prepare_proposal(Some(current.pos.view()), &mut trial);
                 // Descent-dominated valleys reward one full-depth descent
                 // per slice (basin-hopping depth); multimodal boxes keep
                 // the half-slice cap so hops stay frequent.
@@ -2029,18 +2770,19 @@ fn run_arm<O, G>(
                 let res = projected_gradient_polish(obj, grad, trial, hop_depth, 1.0, 1e-8);
                 if !res.best_val.is_finite() {
                     state.step = (state.step * HOP_SHRINK).max(1e-4);
-                } else if res.best_val < f_cur
-                    || metropolis(energy_delta(res.best_val, f_cur), temp, rng)
+                } else if res.best_val < current.val
+                    || metropolis(energy_delta(res.best_val, current.val), temp, rng)
                 {
-                    x_cur = res.best_pos;
-                    f_cur = res.best_val;
+                    current = FPair {
+                        pos: res.best_pos,
+                        val: res.best_val,
+                    };
                     state.step = (state.step * HOP_GROW).min(1.0);
                 } else {
                     state.step = (state.step * HOP_SHRINK).max(1e-4);
                 }
             }
-            state.x_cur = Some(x_cur);
-            state.f_cur = f_cur;
+            state.current = Some(current);
             state.generation += 1;
         }
         ArmKind::Surrogate => {
@@ -2069,7 +2811,14 @@ fn run_arm<O, G>(
                 return;
             }
             let x_arr = Array2::from_shape_vec((ys.len(), dim), xs).expect("archive shape");
-            let y_arr = Array1::from_vec(ys);
+            // A values-only run fits and anneals in its unit, so the fit, the
+            // temperatures and their floors scale with the objective.
+            let unit = if states.values_only {
+                states.success.unit()
+            } else {
+                1.0
+            };
+            let y_arr = Array1::from_vec(ys) / unit;
             let surr = AdditiveSurrogate::fit(
                 x_arr.view(),
                 y_arr.view(),
@@ -2081,7 +2830,8 @@ fn run_arm<O, G>(
             // global candidate, tested at the cost of one evaluation.
             let modal = surr.sample(1, 1e-15, SURROGATE_GRID, rng);
             let before_modal = ledger.best_get();
-            let modal_x = bounds.clip(modal.row(0));
+            let mut modal_x = bounds.clip(modal.row(0));
+            obj.prepare_proposal(None, &mut modal_x);
             let modal_val = obj.eval(modal_x.view());
             if let Some(grad) = grad
                 && modal_val.is_finite()
@@ -2094,20 +2844,21 @@ fn run_arm<O, G>(
             // regime regardless of how often the arm is pulled.
             let progress = ledger.used_get() as f64 / budget.max(1) as f64;
             let exponent = (12.0 * progress) as i32 + states.surrogate_gen as i32;
-            let temp = (archive_temp0(ledger) * 0.5_f64.powi(exponent)).max(1e-12);
+            let temp = (archive_temp0_in(ledger, unit) * 0.5_f64.powi(exponent)).max(1e-12);
             let proposals = surr.sample(slice, temp, SURROGATE_GRID, rng);
             let mut f_cur = ledger.best_get();
-            let noise_sigma = states.noise_sigma;
+            let noise_sigma = states.noise_sigma.map(|sigma| sigma / unit);
             for i in 0..proposals.nrows() {
                 if ledger.exhausted() {
                     break;
                 }
-                let trial = bounds.clip(proposals.row(i));
+                let mut trial = bounds.clip(proposals.row(i));
+                obj.prepare_proposal(None, &mut trial);
                 let ft = obj.eval(trial.view());
                 let accepted = accept_move(
                     noise_sigma,
-                    |_r| energy_delta(obj.eval(trial.view()), f_cur),
-                    energy_delta(ft, f_cur),
+                    |_r| energy_delta(obj.eval(trial.view()), f_cur) / unit,
+                    energy_delta(ft, f_cur) / unit,
                     temp,
                     rng,
                 );
@@ -2118,6 +2869,7 @@ fn run_arm<O, G>(
             states.surrogate_gen += 1;
         }
         ArmKind::De => {
+            let mut used = 0usize;
             if states.de.is_none() {
                 let pop_size = (DE_POP_PER_DIM * dim)
                     .clamp(DE_POP_MIN, DE_POP_MAX)
@@ -2130,12 +2882,28 @@ fn run_arm<O, G>(
                 );
                 let mut pop = Vec::with_capacity(pop_size);
                 let mut vals = Vec::with_capacity(pop_size);
+                let anchor = if states.values_only {
+                    ledger
+                        .incumbent_value()
+                        .map(|value| (ledger.incumbent(&bounds), value))
+                } else {
+                    None
+                };
                 for i in 0..points.nrows() {
                     if ledger.exhausted() {
                         break;
                     }
-                    let x = points.row(i).to_owned();
+                    if i == 0
+                        && let Some((x, value)) = anchor.as_ref()
+                    {
+                        pop.push(x.clone());
+                        vals.push(*value);
+                        continue;
+                    }
+                    let mut x = points.row(i).to_owned();
+                    obj.prepare_proposal(None, &mut x);
                     let v = obj.eval(x.view());
+                    used += 1;
                     pop.push(x);
                     vals.push(v);
                 }
@@ -2144,7 +2912,11 @@ fn run_arm<O, G>(
                     return;
                 }
                 states.de = Some(DeState { pop, vals });
-                return;
+                // The values-only loop scores a pull by the incumbent it
+                // leaves, so its first pull also evolves the population.
+                if !states.values_only {
+                    return;
+                }
             }
             let state = states.de.as_mut().expect("de state initialised");
             let n = state.pop.len();
@@ -2159,7 +2931,6 @@ fn run_arm<O, G>(
                 return;
             }
             let mut best_x = state.pop[best_i].clone();
-            let mut used = 0usize;
             while used < slice && !ledger.exhausted() {
                 let weight = DE_WEIGHT_MIN + DE_WEIGHT_SPAN * rng.random::<f64>();
                 for i in 0..n {
@@ -2181,7 +2952,8 @@ fn run_arm<O, G>(
                             trial[j] = best_x[j] + weight * (state.pop[r0][j] - state.pop[r1][j]);
                         }
                     }
-                    let trial = bounds.clip(trial.view());
+                    let mut trial = bounds.clip(trial.view());
+                    obj.prepare_proposal(Some(state.pop[i].view()), &mut trial);
                     let ft = obj.eval(trial.view());
                     used += 1;
                     if ft.is_finite() && (!state.vals[i].is_finite() || ft < state.vals[i]) {
@@ -2251,8 +3023,36 @@ fn run_arm<O, G>(
             if slice < 8 {
                 return;
             }
+            let values_only = states.values_only && grad.is_none();
             if states.gsa.is_none() {
-                states.gsa = initialize_gsa_state(obj, slice, seed);
+                let anchor = if values_only {
+                    ledger
+                        .incumbent_value()
+                        .map(|value| (ledger.incumbent(&bounds), value))
+                } else {
+                    None
+                };
+                states.gsa = initialize_gsa_state(obj, slice, seed, anchor, values_only);
+            } else if values_only
+                && let (Some(state), Some(value)) = (states.gsa.as_mut(), ledger.incumbent_value())
+            {
+                // Once another arm has lowered the incumbent below every
+                // chain, the worst chain (one not finite first) goes on from
+                // there, so the quenched visits leave the run's best basin
+                // and not only the basins the chains reached.
+                let lowest = state.vals.iter().copied().fold(f64::INFINITY, f64::min);
+                if value < lowest {
+                    let worst = (0..state.vals.len()).fold(0, |worst, i| {
+                        let v = state.vals[i];
+                        if !(v <= state.vals[worst]) || !v.is_finite() {
+                            i
+                        } else {
+                            worst
+                        }
+                    });
+                    state.xs[worst] = ledger.incumbent(&bounds);
+                    state.vals[worst] = value;
+                }
             }
             if let Some(state) = states.gsa.as_mut() {
                 // Keep T₀ at box scale (do not re-inflate from |f|).
@@ -2512,12 +3312,19 @@ fn run_arm<O, G>(
                 ledger,
             };
             let mut local_rng = StdRng::seed_from_u64(seed.wrapping_add(0xd1c_00b00));
+            let prepare = |anchor: ArrayView1<f64>, proposal: &mut Array1<f64>, axis| match axis {
+                Some(axis) => obj.prepare_coordinate_proposal(anchor, proposal, axis),
+                None => obj.prepare_proposal(Some(anchor), proposal),
+            };
+            let prepare = ledger.peer.as_ref().map(|_| {
+                &prepare as &dyn Fn(ArrayView1<f64>, &mut Array1<f64>, Option<usize>) -> bool
+            });
             if let Some(g) = grad {
                 let fresh_grad = BudgetedGradient {
                     inner: g.inner,
                     ledger,
                 };
-                let _ = crate::methods::dmc_population::run_dmc_population_seeded(
+                let _ = crate::methods::dmc_population::run_dmc_population_seeded_with_proposals(
                     &fresh_obj,
                     Some(&fresh_grad),
                     maxf,
@@ -2527,9 +3334,10 @@ fn run_arm<O, G>(
                     crate::methods::dmc_population::DEFAULT_BETA0,
                     Some(seed_pos.view()),
                     &mut local_rng,
+                    prepare,
                 );
             } else {
-                let _ = crate::methods::dmc_population::run_dmc_population_seeded::<
+                let _ = crate::methods::dmc_population::run_dmc_population_seeded_with_proposals::<
                     _,
                     BudgetedGradient<'_, G>,
                     _,
@@ -2543,9 +3351,12 @@ fn run_arm<O, G>(
                     crate::methods::dmc_population::DEFAULT_BETA0,
                     Some(seed_pos.view()),
                     &mut local_rng,
+                    prepare,
                 );
             }
         }
+        ArmKind::Cma => run_cma_arm(obj, ledger, states, slice, seed, budget),
+        ArmKind::Qn => run_qn_arm(obj, ledger, states, slice, seed, false),
         ArmKind::Reduced => {
             // Active-subspace collapse: charged pilot gradients estimate
             // the dominant gradient-covariance directions, then GSA
@@ -2611,6 +3422,866 @@ fn run_arm<O, G>(
     }
 }
 
+/// One slice of the CMA-ES arm. Each candidate is one charged evaluation and
+/// the arm never asks past the slice or the ledger cap.
+fn run_cma_arm<O>(
+    obj: &BudgetedObjective<'_, O>,
+    ledger: &BudgetLedger,
+    states: &mut ArmStates,
+    slice: usize,
+    seed: u64,
+    budget: usize,
+) where
+    O: Objective<f64>,
+{
+    let bounds = obj.bounds();
+    let dim = bounds.dims;
+    let values_only = states.values_only;
+    let success = states.success.threshold();
+    let threshold = |best: f64| {
+        if values_only {
+            success
+        } else if best.is_finite() {
+            IMPROVEMENT_RTOL * best.abs()
+        } else {
+            0.0
+        }
+    };
+    let state = states.cma.get_or_insert_with(|| {
+        CmaArmState::new(
+            ledger,
+            bounds,
+            budget,
+            seed,
+            CMA_FIRST_SIGMA,
+            true,
+            threshold(ledger.best_get()),
+        )
+    });
+    // The values-only scale of success moves with every slice, so the run
+    // stops at the threshold in force when it plays.
+    if values_only && state.es.stop_reason().is_none() {
+        state.es.set_tol_fun_hist(success);
+    }
+    let start = ledger.used_get();
+    while ledger.used_get() - start < slice && ledger.remaining() > 0 {
+        if state.es.stop_reason().is_some() {
+            state.planner.record(state.regime, state.es.evaluations());
+            let plan = state.planner.next_run(&mut state.rng);
+            let mean = to_unit_box(&ledger.incumbent(bounds), bounds);
+            let run_seed = state.rng.random::<u64>();
+            let mut es = CmaArmState::run(
+                mean.view(),
+                plan.sigma,
+                plan.lambda,
+                &state.unit,
+                run_seed,
+                state.separable,
+                threshold(ledger.best_get()),
+            );
+            if state.elitist && plan.regime == CmaRegime::Small {
+                es = es.with_elite(mean.view(), ledger.best_get());
+            }
+            state.es = es;
+            state.regime = plan.regime;
+        }
+        let u = state.es.ask();
+        let x = Array1::from_iter((0..dim).map(|i| {
+            (bounds.low[i] + (bounds.high[i] - bounds.low[i]) * u[i])
+                .clamp(bounds.low[i], bounds.high[i])
+        }));
+        state.es.tell(obj.eval(x.view()));
+    }
+}
+
+/// One slice of the finite-difference quasi-Newton arm. Stencil points and
+/// line-search trials are each one charged evaluation. With `settle` the
+/// slice ends when the current descent converges instead of kicking a new
+/// one.
+fn run_qn_arm<O>(
+    obj: &BudgetedObjective<'_, O>,
+    ledger: &BudgetLedger,
+    states: &mut ArmStates,
+    slice: usize,
+    seed: u64,
+    settle: bool,
+) where
+    O: Objective<f64>,
+{
+    let bounds = obj.bounds();
+    let best = ledger.best_get();
+    let options = if states.values_only {
+        FdBfgsOptions {
+            ftol: QN_FTOL,
+            ..FdBfgsOptions::default()
+        }
+    } else {
+        FdBfgsOptions::default()
+    };
+    // An evaluated incumbent is not evaluated again; one whose value is not
+    // finite ends the descent at once, so the first slice kicks from it.
+    let state = states.qn.get_or_insert_with(|| QnArmState {
+        engine: FdBfgs::new(
+            ledger.incumbent(bounds).view(),
+            ledger.incumbent_value(),
+            bounds,
+            options,
+        ),
+        kick: QN_KICK0,
+        base_val: best,
+        seen_best: best,
+        rng: StdRng::seed_from_u64(seed ^ QN_STREAM),
+        checked: f64::INFINITY,
+        replaced: false,
+    });
+    if states.values_only {
+        state
+            .engine
+            .set_fatol(QN_FATOL_RTOL * states.success.threshold());
+    }
+    if best < state.seen_best && best < state.engine.value() {
+        state
+            .engine
+            .restart_at(ledger.incumbent(bounds).view(), Some(best), false);
+        state.base_val = best;
+        state.checked = f64::INFINITY;
+    }
+    let start = ledger.used_get();
+    while ledger.used_get() - start < slice && ledger.remaining() > 0 {
+        if state.engine.is_done() {
+            if settle {
+                break;
+            }
+            let best = ledger.best_get();
+            state.kick = if best < state.base_val {
+                (state.kick * HOP_GROW).min(QN_KICK_MAX)
+            } else {
+                (state.kick * HOP_SHRINK).max(QN_KICK_MIN)
+            };
+            let mut x = ledger.incumbent(bounds);
+            for i in 0..x.len() {
+                let noise: f64 = rand_distr::StandardNormal.sample(&mut state.rng);
+                x[i] += state.kick * (bounds.high[i] - bounds.low[i]) * noise;
+            }
+            let x = crate::movekernel::reflect_into_box(x.view(), bounds);
+            state.engine.restart_at(x.view(), None, true);
+            state.base_val = best;
+            state.checked = f64::INFINITY;
+            state.replaced |= ledger.used_get() > start;
+        }
+        let x = state.engine.ask();
+        state.engine.tell(obj.eval(x.view()));
+    }
+    state.seen_best = ledger.best_get();
+}
+
+/// Arms of the values-only loop in warm-up order: the two arms that start
+/// from the incumbent, the two global visitors that keep one member there,
+/// the additive surrogate fitted to every evaluation so far, and the
+/// restart arm.
+const VALUES_ONLY_ARMS: [ArmKind; 6] = [
+    ArmKind::Cma,
+    ArmKind::Qn,
+    ArmKind::Gsa,
+    ArmKind::De,
+    ArmKind::Surrogate,
+    ArmKind::Explore,
+];
+
+/// Evaluations per values-only slice: four gradients' worth, or one
+/// [`ROUNDS_PER_ARM`]-th of each arm's share of the budget if that is
+/// larger, but at most the geometric mean of the budget and four
+/// gradients' worth. The cap binds past 48 times 48 minimal slices; from
+/// there the slice and the number of slices both grow as the square root
+/// of the budget, so the rounds keep growing with it.
+fn values_only_slice(dim: usize, budget: usize) -> usize {
+    let minimal = SLICE_GRAD_EQUIVALENTS * (dim + 1);
+    let share = budget / (ROUNDS_PER_ARM * VALUES_ONLY_ARMS.len());
+    minimal.max(share.min(budget.saturating_mul(minimal).isqrt()))
+}
+
+/// Values-only allocation under the Auto policy (no gradient, no declared
+/// noise), whatever the box width.
+///
+/// Without `x0`, the start is the best of a seeded low-discrepancy design of
+/// `dim + 1` points (one gradient's worth, at most a tenth of the budget),
+/// so seeds vary it. When the budget affords one
+/// ([`QN_AFFORDABLE_GRADIENTS`]), a finite-difference descent from the
+/// incumbent opens the run and goes on, up to convergence, while each
+/// slice succeeds, gains more than [`IMPROVEMENT_RTOL`] times the largest
+/// of the last [`OPENING_GAINS`] gains opening slices have made from below
+/// the start's value, and leaves the last [`OPENING_SPAN`] slices with more,
+/// together, than that times the largest such gain (the first slice from
+/// below the start is held to the gain from the start).
+/// Short of that budget the descent would converge only by
+/// taking most of the run: CMA-ES takes one slice from the start, the
+/// descent keeps the turn until a slice gains less per evaluation than the
+/// one before ([`DescentPace`]), and GSA then keeps it while each of its
+/// slices gains at least as fast as the descent would have gone on to (its
+/// last gain per evaluation times the ratio to the one before). Until GSA
+/// has played, the descent also hands it the turn once fewer than
+/// [`GSA_LAST_SLICES`] slices are left beyond the closing reserve. If
+/// GSA's first slice falls short, the descent keeps the turn until the run
+/// has used twice the evaluations it had, and the hand-over repeats until
+/// the descent stops paying or only the reserve is left. From there GSA
+/// and then CMA-ES each keep the turn while they pay: a phase ends once it
+/// has gone [`ROUNDS_PER_ARM`] slices without a success that gains more
+/// than [`IMPROVEMENT_RTOL`] times the phase's largest gain, or as long as
+/// the last such success took if that is longer. GSA's first phase also
+/// ends once its gain per evaluation since it began is no more than that
+/// of the descent's last timed slice (at its first slice if neither gained
+/// anything), and a CMA-ES phase that follows it without taking the turn
+/// ends the same way from its [`ROUNDS_PER_ARM`]-th slice on. A GSA slice
+/// past the phase's first `ROUNDS_PER_ARM / 2` that gains less than
+/// `1 / PHASE_SLOWDOWN` of the phase's best per evaluation lends CMA-ES a
+/// slice, and CMA-ES takes the turn if that slice gains faster than both
+/// the GSA slice and `1 / PHASE_SLOWDOWN` of the phase's gain per
+/// evaluation so far ([`PHASE_SLOWDOWN`]); GSA lends no other slice until
+/// the run has used twice the evaluations it had, and none after a lent
+/// slice that gained nothing. A phase CMA-ES took likewise lends GSA a
+/// slice when its last two slices gain less per evaluation than its lent
+/// slice had to beat, and hands the turn back if GSA's slice gains faster
+/// than those two did.
+/// The two alternate while a phase hands the other the turn, GSA resuming
+/// after a phase CMA-ES took from it, up to [`PHASE_TURNS`] phases. If the
+/// bar on the first slice from below the start ended the opening before
+/// the descent converged, and GSA's first phase ends at its first slice,
+/// the descent takes a turn before CMA-ES's phase. A phase, and that turn,
+/// leave the closing reserve and one slice for each other arm not yet
+/// played (short of the opening budget, a phase leaves one for DE only
+/// while it has not played). Bandit rounds over [`VALUES_ONLY_ARMS`]
+/// follow until only the closing reserve remains.
+/// As in the main bandit, each arm not yet played takes one slice first, in
+/// list order, while a slice beyond the reserve is left. A descent's turn
+/// holds back only the reserve, so a short budget or a descent that keeps
+/// paying can leave an arm without a turn: on Lennard-Jones positions at 39
+/// dimensions and 1000 evaluations the first turns leave only the reserve,
+/// and DE, the surrogate and the restart arm do not play. After the warm-up
+/// a round picks uniformly with probability `1/round` (rounds counted from
+/// the run's first slice); otherwise the arm whose last turn succeeded
+/// plays again, and failing that a discounted Thompson draw picks. A turn
+/// is one slice, except that the descent keeps the turn, short of the
+/// closing reserve, while each slice lowers its own value by more than the
+/// success threshold, until it converges ([`QnArmState::paid`]). A turn
+/// succeeds when it lowers the incumbent by more than the success threshold
+/// in force when it began: [`IMPROVEMENT_RTOL`] times the gain of the last
+/// slice that lowered the incumbent from below the start's value, floored
+/// at the run's resolution ([`SuccessScale`]), so the start's value sets no
+/// threshold and a constant added to the objective moves one only through
+/// the resolution of the shifted values.
+/// The descent closes the run with what is left, a reserve of the
+/// evaluations one descent needs to converge
+/// ([`LOCAL_FIRST_POLISH_GRADIENTS`]) when the budget affords it. It goes
+/// on with its current descent, which may be a kick from the incumbent,
+/// and restarts at the incumbent only if another arm has lowered it since
+/// the descent last played.
+fn run_values_only_portfolio<O, G>(
+    obj: &BudgetedObjective<'_, O>,
+    ledger: &BudgetLedger,
+    states: &mut ArmStates,
+    seed: u64,
+    budget: usize,
+) -> Vec<ArmStat>
+where
+    O: Objective<f64>,
+    G: Gradient<f64>,
+{
+    let bounds = obj.bounds().clone();
+    let dim = bounds.dims;
+    let gradient = dim + 1;
+    // A budget that cannot fund one central stencil cannot fund an arm.
+    // One checkpoint exchanges the incumbent, and the rest is prepared
+    // global candidates, which is what a direct-neighbour sample count measures.
+    if budget <= dim.saturating_mul(2).saturating_add(2) {
+        if ledger.incumbent_value().is_none() {
+            let candidate = ledger.incumbent(&bounds);
+            let _ = obj.eval(candidate.view());
+        }
+        if !ledger.exhausted() {
+            ledger.checkpoint(&bounds);
+        }
+        let mut rng = StdRng::seed_from_u64(seed);
+        while !ledger.exhausted() {
+            let mut candidate = Array1::from_iter(bounds.low.iter().zip(bounds.high.iter()).map(
+                |(&low, &high)| {
+                    let fraction = rng.random::<f64>();
+                    ((1.0 - fraction) * low + fraction * high).clamp(low, high)
+                },
+            ));
+            obj.prepare_proposal(None, &mut candidate);
+            let _ = obj.eval(candidate.view());
+        }
+        return VALUES_ONLY_ARMS
+            .iter()
+            .map(|arm| ArmStat {
+                name: arm.name(),
+                pulls: 0,
+                successes: 0,
+            })
+            .collect();
+    }
+    states.values_only = true;
+    if ledger.incumbent_value().is_none() {
+        let count = gradient.min(budget.div_ceil(10));
+        let design = eindir_core::shifted_low_discrepancy_points(
+            &bounds,
+            count,
+            qmc_skip_from_seed(seed ^ START_STREAM),
+            seed ^ START_STREAM,
+        );
+        for row in design.outer_iter() {
+            if ledger.exhausted() {
+                break;
+            }
+            let _ = obj.eval(bounds.clip(row).view());
+        }
+    }
+    states.success = SuccessScale::new(ledger.incumbent_value());
+
+    let arms = VALUES_ONLY_ARMS;
+    let k = arms.len();
+    let slice = values_only_slice(dim, budget);
+    let n_slices = (budget / slice).max(1);
+    let discount = 1.0 - 1.0 / (n_slices.max(2) as f64);
+    let mut posteriors: Vec<ArmPosterior> = arms
+        .iter()
+        .map(|_| ArmPosterior::with_prior(discount, 1.0, 1.0))
+        .collect();
+    let index = |arm: ArmKind| arms.iter().position(|&a| a == arm).expect("arm listed");
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut round = 0usize;
+    let mut winner = None;
+    // The value the descent goes on from: the incumbent if another arm has
+    // lowered it below the descent since the descent last played (the
+    // descent restarts there), the descent's own value otherwise.
+    let descent_value = |states: &ArmStates| match states.qn.as_ref() {
+        None => ledger.best_get(),
+        Some(qn) => {
+            let best = ledger.best_get();
+            if best < qn.seen_best && best < qn.engine.value() {
+                best
+            } else {
+                qn.engine.value()
+            }
+        }
+    };
+    let qn_value = |states: &ArmStates| states.qn.as_ref().map_or(f64::NAN, |qn| qn.engine.value());
+    // With a `pace`, a descent turn is timed and also ends once the descent
+    // slows, or, until GSA has played, once fewer than `GSA_LAST_SLICES`
+    // slices are left beyond `reserve`.
+    let play = |choice: usize,
+                take: usize,
+                reserve: usize,
+                states: &mut ArmStates,
+                rng: &mut StdRng,
+                posteriors: &mut [ArmPosterior],
+                mut pace: Option<&mut DescentPace>|
+     -> bool {
+        let arm = arms[choice];
+        let before = ledger.best_get();
+        let threshold = states.success.threshold();
+        #[cfg(test)]
+        let used = ledger.used_get();
+        let mut take = take;
+        if arm == ArmKind::Qn
+            && let Some(pace) = pace.as_deref_mut()
+        {
+            pace.begin();
+        }
+        loop {
+            let from = ledger.best_get();
+            let (spent, descent) = (ledger.used_get(), descent_value(states));
+            ledger.cap_set((ledger.used_get() + take).min(budget));
+            run_arm::<O, G>(arm, obj, None, ledger, states, rng, take, budget);
+            ledger.cap_set(budget);
+            states.success.record(from, ledger.best_get());
+            // A kicked descent climbs before it can beat the incumbent, and
+            // one from a poor start takes many slices to settle: the turn
+            // is scored on the basin the descent reaches once it stops
+            // paying, not where a slice boundary cuts it.
+            if arm != ArmKind::Qn {
+                break;
+            }
+            let slowed = pace.as_deref_mut().is_some_and(|pace| {
+                let spent_now = ledger.used_get();
+                pace.time(descent, qn_value(states), spent_now - spent, spent_now)
+            });
+            let paying = states.success.threshold();
+            if !states.qn.as_mut().is_some_and(|qn| qn.paid(paying)) {
+                break;
+            }
+            if ledger.remaining() < reserve + 8 {
+                break;
+            }
+            if let Some(pace) = pace.as_deref_mut() {
+                let last = !pace.handed && ledger.remaining() - reserve < GSA_LAST_SLICES * slice;
+                if slowed || last {
+                    pace.slowed = true;
+                    if !slowed {
+                        pace.next = 0.0;
+                    }
+                    break;
+                }
+            }
+            take = take.min(ledger.remaining() - reserve);
+        }
+        #[cfg(test)]
+        states.turns.push((arm, used, ledger.used_get()));
+        let after = ledger.best_get();
+        let improved = after.is_finite() && after < before - threshold;
+        posteriors[choice].update(improved);
+        improved
+    };
+
+    let opened = budget >= QN_AFFORDABLE_GRADIENTS * dim * gradient;
+    // Gain per evaluation of the descent's last timed slice before the
+    // phases: GSA's phase keeps the turn only while it gains as fast.
+    let mut displaced = 0.0f64;
+    // Whether the bar on the first slice from below the start's value ended
+    // the opening before the descent converged.
+    let mut barred = false;
+    if opened {
+        let qn = index(ArmKind::Qn);
+        // A descent that gains a little less on every slice would hold the
+        // whole run, since each gain beats a threshold scaled by the one
+        // before it: the opening also ends at the first slice that gains no
+        // more than `IMPROVEMENT_RTOL` times the largest of its last
+        // `OPENING_GAINS` gains from below the start's value, or after which
+        // its last `OPENING_SPAN` slices have gained no more, together, than
+        // that times its largest such gain. The first slice from below the
+        // start is held to the gain of the slice from the start, which a
+        // descent into a side basin of a multimodal objective makes nearly
+        // all at once. From a far start on a curved valley the slice from
+        // the start can also gain more than `1 / IMPROVEMENT_RTOL` times the
+        // next, though the descent is far from converged; the phases below
+        // hand such a descent the turn back.
+        let mut gains: Vec<f64> = Vec::new();
+        let mut from_start = None;
+        let (mut descended, mut retried) = (false, false);
+        while ledger.remaining() > 0 {
+            round += 1;
+            let before = ledger.best_get();
+            let threshold = states.success.threshold();
+            let (spent, descent) = (ledger.used_get(), descent_value(states));
+            ledger.cap_set((ledger.used_get() + slice).min(budget));
+            run_qn_arm(obj, ledger, states, slice, seed, true);
+            ledger.cap_set(budget);
+            let (used, to) = (ledger.used_get() - spent, qn_value(states));
+            if used > 0 && descent.is_finite() && to.is_finite() {
+                displaced = gain_rate(descent, to, used);
+            }
+            let after = ledger.best_get();
+            states.success.record(before, after);
+            let improved = after.is_finite() && after < before - threshold;
+            let largest = |gains: &[f64]| {
+                if gains.is_empty() {
+                    from_start.unwrap_or(0.0)
+                } else {
+                    gains.iter().copied().fold(0.0f64, f64::max)
+                }
+            };
+            let recent = largest(&gains[gains.len().saturating_sub(OPENING_GAINS)..]);
+            let all = largest(&gains);
+            let first_below = gains.is_empty() && from_start.is_some();
+            if from_start.is_none() && before.is_finite() && after.is_finite() {
+                from_start = Some((before - after).max(0.0));
+            }
+            let span = gains[gains.len().saturating_sub(OPENING_SPAN - 1)..]
+                .iter()
+                .sum::<f64>()
+                + (before - after);
+            let keep = improved
+                && before - after > IMPROVEMENT_RTOL * recent
+                && span > IMPROVEMENT_RTOL * all;
+            if states.success.below_start(before) && after.is_finite() {
+                gains.push((before - after).max(0.0));
+            }
+            posteriors[qn].update(improved);
+            winner = improved.then_some(qn);
+            let done = states
+                .qn
+                .as_ref()
+                .is_none_or(|state| state.engine.is_done());
+            // A descent whose first curvature pair spans a steep wall stalls
+            // short of convergence, and one from a start whose neighbours all
+            // share its value (a sentinel) stops there. Until the descent has
+            // lowered its own value from below the start's, either means it
+            // has not descended at all: CMA-ES then takes the slice it takes
+            // first short of the opening budget, and the opening goes on
+            // from the incumbent it leaves, where the descent restarts.
+            let stuck =
+                !descended && to >= descent && (!done || !states.success.below_start(after));
+            descended |= states.success.below_start(descent) && to < descent;
+            if stuck && !retried && ledger.remaining() >= 8 {
+                retried = true;
+                round += 1;
+                let cma = index(ArmKind::Cma);
+                let take = slice.min(ledger.remaining());
+                winner = play(cma, take, 0, states, &mut rng, &mut posteriors, None).then_some(cma);
+                continue;
+            }
+            if !keep || done {
+                barred = first_below && improved && !done;
+                break;
+            }
+        }
+        // The opening's successes show the start was no minimum, not that
+        // kicks from the minimum pay: QN enters the rounds on the prior.
+        posteriors[qn].alpha = 1.0;
+        posteriors[qn].beta = 1.0;
+    }
+    let share = |fraction: f64| (budget as f64 * fraction).round() as usize;
+    let polish = (LOCAL_FIRST_POLISH_GRADIENTS * gradient)
+        .min(share(LOCAL_FIRST_POLISH_MAX_SHARE))
+        .min(ledger.remaining());
+    let polish = if polish >= QN_MIN_POLISH_GRADIENTS * gradient {
+        polish
+    } else {
+        0
+    };
+    if !opened {
+        // Short of the opening budget a descent from the start converges
+        // only by taking most of the run. CMA-ES takes a slice from the
+        // start, the descent keeps the turn until its gain per evaluation
+        // falls, and GSA's quenched visits, which leave the descent's basin
+        // one coordinate at a time, take over while each of their slices
+        // gains at least as fast as the descent would have gone on to. If
+        // GSA's first slice falls short, the descent goes on with its own
+        // descent, not restarting at what GSA found, and keeps the turn
+        // until the run has used twice the evaluations it had.
+        let (cma, qn, gsa) = (index(ArmKind::Cma), index(ArmKind::Qn), index(ArmKind::Gsa));
+        if ledger.remaining() >= polish + 8 {
+            round += 1;
+            let take = slice.min(ledger.remaining() - polish);
+            winner =
+                play(cma, take, polish, states, &mut rng, &mut posteriors, None).then_some(cma);
+        }
+        let mut pace = DescentPace::default();
+        while ledger.remaining() >= polish + 8 {
+            round += 1;
+            let take = slice.min(ledger.remaining() - polish);
+            winner = play(
+                qn,
+                take,
+                polish,
+                states,
+                &mut rng,
+                &mut posteriors,
+                Some(&mut pace),
+            )
+            .then_some(qn);
+            displaced = pace.last;
+            if !pace.slowed {
+                break;
+            }
+            let mut first = true;
+            while ledger.remaining() >= polish + 8 {
+                round += 1;
+                let take = slice.min(ledger.remaining() - polish);
+                let (from, spent) = (ledger.best_get(), ledger.used_get());
+                let gained = play(gsa, take, polish, states, &mut rng, &mut posteriors, None);
+                winner = gained.then_some(gsa);
+                pace.handed = true;
+                let rate = gain_rate(from, ledger.best_get(), ledger.used_get() - spent);
+                if rate <= 0.0 || rate < pace.next {
+                    if first {
+                        pace.hold = 2 * ledger.used_get();
+                        if let Some(qn) = states.qn.as_mut() {
+                            qn.seen_best = ledger.best_get();
+                        }
+                    }
+                    break;
+                }
+                first = false;
+            }
+        }
+    }
+    // After an opening a phase that keeps paying must still leave the
+    // warm-up round a slice for every other arm not yet played, the next
+    // phase's included. Short of the opening budget, slices held for the
+    // surrogate and the restart arm cost the phases more than those arms
+    // return there, and DE keeps one until it has played.
+    let hold = |choice: usize, posteriors: &[ArmPosterior]| {
+        let unplayed = posteriors
+            .iter()
+            .enumerate()
+            .filter(|&(i, posterior)| i != choice && posterior.pulls == 0)
+            .count();
+        if opened {
+            polish + unplayed * slice
+        } else if posteriors[index(ArmKind::De)].pulls == 0 {
+            polish + slice
+        } else {
+            polish
+        }
+    };
+    // A phase keeps the turn while its arm pays. It ends at the reserve
+    // `hold` leaves, or once the arm has gone `ROUNDS_PER_ARM` slices
+    // without a success that gains more than `IMPROVEMENT_RTOL` times the
+    // phase's largest gain, or as long as the last such success took if
+    // that is longer. A GSA phase that begins on its own also ends once its
+    // gain per evaluation since it began is no more than the descent's last
+    // (`displaced`), which is nothing when the descent's last slice
+    // converged or kicked, so a phase that has gained nothing then ends at
+    // its first slice. A CMA-ES phase that begins on its own ends the same
+    // way, but only from its `ROUNDS_PER_ARM`-th slice: on a rotated
+    // objective CMA-ES gains nothing until its step size and covariance
+    // have adapted, which takes it a few slices. A GSA slice past the
+    // phase's first `ROUNDS_PER_ARM / 2` that gains less than
+    // `1 / PHASE_SLOWDOWN` of the phase's best per evaluation lends CMA-ES a
+    // slice, and CMA-ES takes the turn if that slice gains faster than both
+    // the GSA slice and `1 / PHASE_SLOWDOWN` of the phase's gain per
+    // evaluation so far, so a lent slice that gains a little while GSA's
+    // records pause does not take it. Records come in bursts and the slice
+    // after one often gains nothing, while a CMA-ES slice from a record just
+    // made gains by refining it: lent early in the phase, such a slice
+    // would end a phase still finding lower basins, as on separable
+    // multimodal objectives at 10 dimensions. GSA lends no other
+    // slice until the run has used twice the evaluations it had, and none
+    // after a lent slice that gained nothing. Once CMA-ES has taken the
+    // turn, its phase likewise lends GSA a slice when its last two slices
+    // gain less per evaluation than its lent slice had to beat, and hands
+    // the turn back if GSA's slice gains faster than those two did.
+    let phase = |choice: usize,
+                 turn: PhaseTurn,
+                 states: &mut ArmStates,
+                 rng: &mut StdRng,
+                 posteriors: &mut [ArmPosterior],
+                 round: &mut usize,
+                 winner: &mut Option<usize>|
+     -> Option<PhaseTurn> {
+        let start = ledger.used_get();
+        let mut last_gain = start;
+        let gsa = arms[choice] == ArmKind::Gsa;
+        let other = index(if gsa { ArmKind::Cma } else { ArmKind::Gsa });
+        let limit = matches!(turn, PhaseTurn::Fresh).then_some(displaced);
+        let (mut largest, pace) = match turn {
+            PhaseTurn::Taken { gain, pace } => (gain, Some(pace)),
+            _ => (0.0f64, None),
+        };
+        let mut peak = 0.0f64;
+        let mut lend_from = 0usize;
+        let (mut phase_gain, mut phase_used, mut slices) = (0.0f64, 0usize, 0usize);
+        let mut previous = (0.0f64, 0usize);
+        loop {
+            let reserve = hold(choice, posteriors);
+            if ledger.remaining() < reserve + 8 {
+                break;
+            }
+            let idle = ledger.used_get() - last_gain;
+            if idle >= (ROUNDS_PER_ARM * slice).max(last_gain - start) {
+                break;
+            }
+            *round += 1;
+            let take = slice.min(ledger.remaining() - reserve);
+            let (from, spent) = (ledger.best_get(), ledger.used_get());
+            let gained = play(choice, take, reserve, states, rng, posteriors, None);
+            let (to, used) = (ledger.best_get(), ledger.used_get() - spent);
+            let mut rate = gain_rate(from, to, used);
+            peak = peak.max(rate);
+            let gain = if from.is_finite() && to.is_finite() {
+                (from - to).max(0.0)
+            } else {
+                0.0
+            };
+            phase_gain += gain;
+            phase_used += used;
+            slices += 1;
+            let average = if phase_used > 0 {
+                phase_gain / phase_used as f64
+            } else {
+                0.0
+            };
+            if (gsa || slices >= ROUNDS_PER_ARM) && limit.is_some_and(|limit| average <= limit) {
+                *winner = gained.then_some(choice);
+                break;
+            }
+            if !gsa {
+                let (two, over) = (previous.0 + gain, previous.1 + used);
+                rate = if over > 0 { two / over as f64 } else { 0.0 };
+                previous = (gain, used);
+            }
+            largest = largest.max(gain);
+            if gained && gain > IMPROVEMENT_RTOL * largest {
+                last_gain = ledger.used_get();
+            }
+            *winner = gained.then_some(choice);
+            let lend = if gsa {
+                slices > ROUNDS_PER_ARM / 2 && rate < peak / PHASE_SLOWDOWN
+            } else {
+                pace.is_some_and(|pace| rate < pace)
+            };
+            if lend && ledger.used_get() >= lend_from && ledger.remaining() >= reserve + 8 {
+                let reference = if gsa && phase_used > 0 {
+                    rate.max(phase_gain / phase_used as f64 / PHASE_SLOWDOWN)
+                } else {
+                    rate
+                };
+                *round += 1;
+                let take = slice.min(ledger.remaining() - reserve);
+                let (from, spent) = (ledger.best_get(), ledger.used_get());
+                let won = play(other, take, reserve, states, rng, posteriors, None);
+                let to = ledger.best_get();
+                let lent = gain_rate(from, to, ledger.used_get() - spent);
+                *winner = won.then_some(other);
+                if lent > reference {
+                    if !gsa {
+                        return Some(PhaseTurn::Resumed);
+                    }
+                    let gain = if from.is_finite() && to.is_finite() {
+                        (from - to).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    return Some(PhaseTurn::Taken {
+                        gain,
+                        pace: reference,
+                    });
+                }
+                lend_from = if gsa && lent == 0.0 {
+                    usize::MAX
+                } else {
+                    2 * ledger.used_get()
+                };
+            }
+        }
+        None
+    };
+    // GSA records and CMA-ES gains come in bursts (records as the anneal
+    // cools, a run per covariance) that single slices of the rounds below
+    // would not see. GSA's phase comes first and CMA-ES's second; the two
+    // then alternate while a phase hands the other the turn, and GSA
+    // resumes after a phase CMA-ES took from it, up to `PHASE_TURNS`. If the
+    // bar on the first slice from below the start ended the opening before
+    // the descent converged, and GSA's first phase ends at its first slice,
+    // gaining less per evaluation than the descent's last slice, the
+    // descent takes a turn before CMA-ES's phase.
+    let mut turn = PhaseTurn::Fresh;
+    for at in 0..PHASE_TURNS {
+        let arm = if at % 2 == 0 {
+            ArmKind::Gsa
+        } else {
+            ArmKind::Cma
+        };
+        let pulls = posteriors[index(arm)].pulls;
+        let next = phase(
+            index(arm),
+            turn,
+            states,
+            &mut rng,
+            &mut posteriors,
+            &mut round,
+            &mut winner,
+        );
+        if at == 0 && barred && next.is_none() && posteriors[index(arm)].pulls == pulls + 1 {
+            let qn = index(ArmKind::Qn);
+            let reserve = hold(qn, &posteriors);
+            if ledger.remaining() >= reserve + 8 {
+                round += 1;
+                let take = slice.min(ledger.remaining() - reserve);
+                winner =
+                    play(qn, take, reserve, states, &mut rng, &mut posteriors, None).then_some(qn);
+            }
+        }
+        turn = match (next, turn) {
+            (Some(next), _) => next,
+            (None, PhaseTurn::Taken { .. }) => PhaseTurn::Resumed,
+            (None, _) if at == 0 => PhaseTurn::Fresh,
+            (None, _) => break,
+        };
+    }
+    // Explore and GSA skip slices shorter than eight evaluations; the polish
+    // takes such a remainder.
+    while ledger.remaining() >= polish + 8 {
+        round += 1;
+        let choice = if let Some(unplayed) = posteriors.iter().position(|p| p.pulls == 0) {
+            unplayed
+        } else if rng.random::<f64>() < 1.0 / round as f64 {
+            rng.random_range(0..k)
+        } else if let Some(last) = winner {
+            last
+        } else {
+            let mut best = (0usize, f64::NEG_INFINITY);
+            for (i, posterior) in posteriors.iter().enumerate() {
+                let draw = posterior.draw(&mut rng);
+                if draw > best.1 {
+                    best = (i, draw);
+                }
+            }
+            best.0
+        };
+        let take = slice.min(ledger.remaining() - polish);
+        winner = play(
+            choice,
+            take,
+            polish,
+            states,
+            &mut rng,
+            &mut posteriors,
+            None,
+        )
+        .then_some(choice);
+    }
+    // One central finite-difference stencil, plus and minus on every
+    // coordinate and one trial, when the remainder can pay it. Forward
+    // differences do not produce that block. Through 100 dimensions the
+    // polish reserve stays with the closing descent, including a short
+    // GSA hand-over that leaves only that reserve. Above that, an arm
+    // the phases did not play takes one slice from what is left above
+    // that stencil.
+    let stencil = dim.saturating_mul(2).saturating_add(2);
+    if dim > 100 {
+        let pending: Vec<usize> = posteriors
+            .iter()
+            .enumerate()
+            .filter(|(_, posterior)| posterior.pulls == 0)
+            .map(|(index, _)| index)
+            .collect();
+        if !pending.is_empty() {
+            let keep = if ledger.remaining() >= stencil {
+                stencil
+            } else {
+                0
+            };
+            let room = ledger.remaining().saturating_sub(keep);
+            if room >= pending.len() {
+                let take = (room / pending.len()).min(slice).max(1);
+                for choice in pending {
+                    if ledger.remaining() <= keep {
+                        break;
+                    }
+                    let afford = ledger.remaining() - keep;
+                    play(
+                        choice,
+                        take.min(afford),
+                        keep,
+                        states,
+                        &mut rng,
+                        &mut posteriors,
+                        None,
+                    );
+                }
+            }
+        }
+    }
+    if dim >= 64 && ledger.remaining() >= stencil {
+        let start = ledger.incumbent(&bounds);
+        let _ = values_local_polish(obj, start, stencil, 1.0, 1e-12);
+    }
+    let qn = index(ArmKind::Qn);
+    while ledger.remaining() > 0 {
+        play(qn, slice, budget, states, &mut rng, &mut posteriors, None);
+    }
+    arms.iter()
+        .zip(posteriors.iter())
+        .map(|(arm, posterior)| ArmStat {
+            name: arm.name(),
+            pulls: posterior.pulls,
+            successes: posterior.successes,
+        })
+        .collect()
+}
+
 fn arm_kind_from_name(name: &str) -> Option<ArmKind> {
     Some(match name {
         "explore" => ArmKind::Explore,
@@ -2629,6 +4300,8 @@ fn arm_kind_from_name(name: &str) -> Option<ArmKind> {
         "tps" => ArmKind::Tps,
         "am_sa" => ArmKind::AmSa,
         "dmc_pop" => ArmKind::DmcPop,
+        "cma" => ArmKind::Cma,
+        "qn" => ArmKind::Qn,
         _ => return None,
     })
 }
@@ -3001,13 +4674,9 @@ fn enabled_arms(
     // The posterior needs ROUNDS_PER_ARM pulls per arm to rank them;
     // activate only as many arms as the horizon can rank (the D4 regret
     // grows with K, and a starved arm is worse than an absent one).
-    // Gradient-free multimodal boxes are capped harder: ranking ten arms
-    // leaves no arm the contiguous budget its chain or population needs,
-    // which is how the flagship no-grad path lost to its own preset.
+    // Values-only Auto runs never reach this bandit (see
+    // run_values_only_portfolio), so MultimodalNoGrad needs no cap here.
     let regime_cap = match regime {
-        // Cap dual-class multimodal: ranking many arms starves GSA of the
-        // contiguous budget dual_annealing spends on one strategy chain.
-        crate::methods::regime::OptimizationRegime::MultimodalNoGrad => 6,
         // Keep enough arms that MetaD/TPS/dmc remain callable under Auto
         // (tests + exploration) while still preferring GSA/DE first.
         crate::methods::regime::OptimizationRegime::MultimodalGlobal => 8,
@@ -3067,6 +4736,75 @@ where
     O: Objective<f64>,
     G: Gradient<f64>,
 {
+    portfolio_optimize_from(obj, grad, budget, seed, noise_sigma, policy, None)
+}
+
+/// [`portfolio_optimize_from`] under [`PortfolioPolicy::Auto`].
+pub fn portfolio_optimize_seeded<O, G>(
+    obj: &O,
+    grad: Option<&G>,
+    budget: usize,
+    seed: u64,
+    noise_sigma: Option<f64>,
+    x0: Option<ArrayView1<f64>>,
+) -> PortfolioResult
+where
+    O: Objective<f64>,
+    G: Gradient<f64>,
+{
+    portfolio_optimize_from(
+        obj,
+        grad,
+        budget,
+        seed,
+        noise_sigma,
+        PortfolioPolicy::Auto,
+        x0,
+    )
+}
+
+/// [`portfolio_optimize_with_policy`] from a caller-supplied start.
+///
+/// `x0` is clipped onto the box and charged as the first evaluation.
+/// It is the incumbent until a lower value is found (if its value is not
+/// finite, until any finite value is), and arms that read the incumbent
+/// start from it: in the values-only loop the descents, CMA-ES, one GSA
+/// chain and the first DE member; with a gradient or declared noise, arms
+/// such as the trust-region poll and the population arm, and with a
+/// gradient also basin hopping and HMC. Arms with their own designs, such
+/// as the Bayesian pilot, do not. Without `x0` the values-only loop starts
+/// from the best of a small seeded design.
+pub fn portfolio_optimize_from<O, G>(
+    obj: &O,
+    grad: Option<&G>,
+    budget: usize,
+    seed: u64,
+    noise_sigma: Option<f64>,
+    policy: PortfolioPolicy,
+    x0: Option<ArrayView1<f64>>,
+) -> PortfolioResult
+where
+    O: Objective<f64>,
+    G: Gradient<f64>,
+{
+    portfolio_optimize_interacting(obj, grad, budget, seed, noise_sigma, policy, x0, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn portfolio_optimize_interacting<O, G>(
+    obj: &O,
+    grad: Option<&G>,
+    budget: usize,
+    seed: u64,
+    noise_sigma: Option<f64>,
+    policy: PortfolioPolicy,
+    x0: Option<ArrayView1<f64>>,
+    peer: Option<ensemble::Peer>,
+) -> PortfolioResult
+where
+    O: Objective<f64>,
+    G: Gradient<f64>,
+{
     assert!(budget > 0, "budget must be positive");
     if let Some(sigma) = noise_sigma {
         assert!(
@@ -3108,15 +4846,36 @@ where
         PortfolioPolicy::Legacy => crate::methods::regime::OptimizationRegime::Default,
     };
 
-    let ledger = BudgetLedger::new(budget, dim);
+    let mut ledger = BudgetLedger::new(budget, dim);
+    ledger.peer = peer;
     let budgeted_obj = BudgetedObjective {
         inner: obj,
         ledger: &ledger,
     };
-    let budgeted_grad = grad.map(|g| BudgetedGradient {
+    let reflected_grad = grad.map(|g| ReflectedGradient {
+        inner: g,
+        bounds: &bounds,
+    });
+    let budgeted_grad = reflected_grad.as_ref().map(|g| BudgetedGradient {
         inner: g,
         ledger: &ledger,
     });
+    if let Some(x0) = x0 {
+        assert_eq!(x0.len(), dim, "x0 must have the objective's dimension");
+        assert!(
+            x0.iter().all(|value| value.is_finite()),
+            "x0 must be finite"
+        );
+        let start = bounds.clip(x0);
+        let _ = budgeted_obj.eval(start.view());
+    }
+
+    if policy == PortfolioPolicy::Auto && grad.is_none() && noise_sigma.is_none() {
+        let mut states = ArmStates::default();
+        let arm_stats =
+            run_values_only_portfolio::<O, G>(&budgeted_obj, &ledger, &mut states, seed, budget);
+        return portfolio_result(&ledger, &bounds, arm_stats, None);
+    }
 
     // Probe-based demotion for mid-width MultimodalGlobal boxes. Width alone
     // cannot separate a Styblinski-class multi-basin box from a least-squares
@@ -3190,7 +4949,6 @@ where
         (
             PortfolioPolicy::Auto,
             crate::methods::regime::OptimizationRegime::HighDimIllConditioned
-            | crate::methods::regime::OptimizationRegime::MultimodalNoGrad
             | crate::methods::regime::OptimizationRegime::LowDimSmooth,
         ) => 4,
         (PortfolioPolicy::Auto, _) => 2,
@@ -3250,6 +5008,16 @@ where
         }
     }
 
+    // Scalar refinement needs its full probe cost even during arm warmup.
+    // Exploration slices share the quarter-budget tail and cannot consume it.
+    let scalar_reserve = if policy == PortfolioPolicy::Auto && grad.is_none() {
+        (budget / 4)
+            .max(dim.saturating_mul(2).saturating_add(2))
+            .min(budget)
+    } else {
+        0
+    };
+
     // Auto MultimodalNoGrad: short DE/GSA front-load (values-only problems
     // need global structure before Thompson). Kept small so restarts still fire.
     if policy == PortfolioPolicy::Auto
@@ -3269,10 +5037,11 @@ where
         let per = (front_budget / preferred.len()).max(slice);
         let mut seed_f = seed ^ 0xBEEF_u64;
         for arm in preferred {
-            if !arms.contains(&arm) || ledger.remaining() < 8 {
+            let available = ledger.remaining().saturating_sub(scalar_reserve);
+            if !arms.contains(&arm) || available < 8 {
                 continue;
             }
-            let slice_use = per.min(ledger.remaining());
+            let slice_use = per.min(available);
             if slice_use < 4 {
                 break;
             }
@@ -3295,9 +5064,9 @@ where
     }
 
     // Auto MultimodalGlobal on *very* wide boxes only (Schwefel mean_width
-    // ~1000). Mid-width multimodal (Rastrigin/Styblinski ~10) keep bandit
-    // residual so dmc_pop/metad/endgame still run; dual-class GSA front-load
-    // is reserved for boxes where dual_annealing dominates.
+    // ~1000). Mid-width multimodal (Rastrigin/Styblinski ~10) keep a bandit
+    // residual so dmc_pop/metad/endgame still run; this explore/GSA/DE
+    // front-load is reserved for boxes where dual_annealing dominates.
     if policy == PortfolioPolicy::Auto
         && matches!(
             regime,
@@ -3318,10 +5087,11 @@ where
             (ArmKind::Gsa, gsa_share),
             (ArmKind::De, de_share),
         ] {
-            if !arms.contains(&arm) || ledger.remaining() < 8 || share < 8 {
+            let available = ledger.remaining().saturating_sub(scalar_reserve);
+            if !arms.contains(&arm) || available < 8 || share < 8 {
                 continue;
             }
-            let slice_use = share.min(ledger.remaining());
+            let slice_use = share.min(available);
             let ceiling = ledger.used_get() + slice_use;
             ledger.cap_set(ceiling.min(budget));
             seed_f = seed_f.wrapping_add(1);
@@ -3509,7 +5279,10 @@ where
             run_low_dimensional_polish(&budgeted_obj, grad, &ledger, &plan, seed, budget);
             continue;
         }
-        if endgame_now || remaining < slice {
+        if endgame_now
+            || remaining < slice
+            || (scalar_reserve > 0 && remaining < scalar_reserve.saturating_add(4))
+        {
             // D5 endgame: the tail is pure polish (explore-first is
             // optimal). Cycle
             // quasi-Newton polish with shrinking trust-region poll
@@ -3650,6 +5423,14 @@ where
         let before = ledger.best_get();
         let reward_scale = scheduler_reward_scale(&ledger);
         let threshold = scheduler_success_threshold(arms[choice], &ledger);
+        let exploration_remaining = ledger.remaining().saturating_sub(scalar_reserve);
+        // Scalar warmup reserves a share for each untried active arm before
+        // applying preferred slice sizes. The local-refinement tail is separate.
+        let allocation_cap = if scalar_reserve > 0 && round <= k {
+            exploration_remaining / (k - round + 1)
+        } else {
+            exploration_remaining
+        };
         // Auto: preferred arms get larger slices under the same total budget.
         let arm_slice = if policy == PortfolioPolicy::Auto {
             let name = arms[choice].name();
@@ -3667,7 +5448,7 @@ where
             slice
         }
         .max(4)
-        .min(ledger.remaining().max(4));
+        .min(allocation_cap.max(4));
         let used_before = ledger.used_get();
         let ceiling = used_before + arm_slice;
         ledger.cap_set(ceiling.min(budget));
@@ -3744,7 +5525,69 @@ where
         states.last_exploratory_ok = false;
     }
 
-    let best_pos_arr = ledger.incumbent(&bounds);
+    // A budget too small for a scheduler slice still funds a candidate value.
+    // The budgeted objective records and charges the returned incumbent.
+    if ledger.n_evals.load(Ordering::Relaxed) == 0 {
+        let candidate = ledger.incumbent(&bounds);
+        budgeted_obj.eval(candidate.view());
+    }
+    if grad.is_none() {
+        ledger.cap_set(budget);
+        // A locally converged batch leaves its unused allowance available
+        // for further scalar searches under the same raw-incumbent ledger.
+        while ledger.remaining() >= 8 {
+            let remaining = ledger.remaining();
+            dual_style_local_search::<_, G, _>(
+                &budgeted_obj,
+                None,
+                &ledger,
+                &bounds,
+                &mut rng,
+                remaining,
+                budget,
+            );
+            if ledger.remaining() == remaining {
+                break;
+            }
+        }
+        // Even an allowance smaller than a stencil funds feasible global
+        // candidates. Convex interpolation avoids overflowing the box width.
+        if !ledger.exhausted() {
+            ledger.checkpoint(&bounds);
+        }
+        while !ledger.exhausted() {
+            let mut candidate = Array1::from_iter(bounds.low.iter().zip(bounds.high.iter()).map(
+                |(&low, &high)| {
+                    let fraction = rng.random::<f64>();
+                    ((1.0 - fraction) * low + fraction * high).clamp(low, high)
+                },
+            ));
+            budgeted_obj.prepare_proposal(None, &mut candidate);
+            budgeted_obj.eval(candidate.view());
+        }
+    }
+    portfolio_result(
+        &ledger,
+        &bounds,
+        arms.iter()
+            .zip(posteriors.iter())
+            .map(|(arm, posterior)| ArmStat {
+                name: arm.name(),
+                pulls: posterior.pulls,
+                successes: posterior.successes,
+            })
+            .collect(),
+        states.hop.as_ref().and_then(|state| state.current.clone()),
+    )
+}
+
+fn portfolio_result(
+    ledger: &BudgetLedger,
+    bounds: &Bounds<f64>,
+    arm_stats: Vec<ArmStat>,
+    hop_state: Option<FPair<f64>>,
+) -> PortfolioResult {
+    let best_pos_arr = ledger.incumbent(bounds);
     // Final safety: never return OOB coordinates from the public API.
     let best_pos = bounds.clip(best_pos_arr.view()).to_vec();
     debug_assert!(
@@ -3756,15 +5599,8 @@ where
         best_val: ledger.best_get(),
         n_evals: ledger.n_evals.load(Ordering::Relaxed),
         n_grads: ledger.n_grads.load(Ordering::Relaxed),
-        arm_stats: arms
-            .iter()
-            .zip(posteriors.iter())
-            .map(|(arm, posterior)| ArmStat {
-                name: arm.name(),
-                pulls: posterior.pulls,
-                successes: posterior.successes,
-            })
-            .collect(),
+        arm_stats,
+        hop_state,
     }
 }
 
@@ -3772,6 +5608,24 @@ where
 mod tests {
     use super::*;
     use eindir_core::{Rastrigin, StybTang2D};
+
+    #[test]
+    fn a_caller_stop_closes_the_budget_ledger() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let _bound = crate::caller_stop::Bind::new(Arc::clone(&stop));
+        let ledger = BudgetLedger::new(100, 2);
+        assert!(!ledger.exhausted());
+        assert!(ledger.try_charge(1));
+        assert_eq!(ledger.remaining(), 99);
+        stop.store(true, Ordering::Relaxed);
+        assert!(ledger.exhausted());
+        assert_eq!(ledger.remaining(), 0);
+        assert!(!ledger.try_charge(1));
+        assert_eq!(ledger.used_get(), 1);
+    }
 
     /// Pure WU split: first cycle is 2/3 remaining (leaves ≥1/3 residual).
     #[test]
@@ -4128,9 +5982,17 @@ mod tests {
 
     #[test]
     fn portfolio_dmc_pop_arm_runs_on_real_path() {
-        // Multimodal no-grad + large horizon so dmc_pop is preferred and pulled.
+        // dmc_pop is a main-bandit arm, which values-only runs reach under
+        // Legacy; the horizon activates the whole library.
         let obj = Rastrigin::<8>::new();
-        let result = portfolio_optimize::<_, Rastrigin<8>>(&obj, None, 4000, 23, None);
+        let result = portfolio_optimize_with_policy::<_, Rastrigin<8>>(
+            &obj,
+            None,
+            4000,
+            23,
+            None,
+            PortfolioPolicy::Legacy,
+        );
         assert!(result.best_val.is_finite());
         assert!(result.n_evals + result.n_grads <= 4000);
         eprintln!("portfolio arm_stats={:?}", result.arm_stats);
@@ -4687,6 +6549,126 @@ mod tests {
         assert!(ledger.used_get() <= 400);
     }
 
+    /// A sphere about the centre of any box, recording every point it is
+    /// called at.
+    struct RecordingSphere {
+        bounds: Bounds<f64>,
+        seen: Mutex<Vec<Array1<f64>>>,
+    }
+
+    impl RecordingSphere {
+        fn new(low: Vec<f64>, high: Vec<f64>) -> Self {
+            Self {
+                bounds: Bounds::new(Array1::from_vec(low), Array1::from_vec(high), 0.0),
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// Number of calls, after checking that each one lay inside the box.
+        fn calls_inside_box(&self) -> usize {
+            let seen = self.seen.lock().expect("recording lock");
+            for x in seen.iter() {
+                for (i, &v) in x.iter().enumerate() {
+                    let (low, high) = (self.bounds.low[i], self.bounds.high[i]);
+                    assert!(
+                        low <= v && v <= high,
+                        "call at x[{i}] = {v:e} outside [{low:e}, {high:e}]"
+                    );
+                }
+            }
+            seen.len()
+        }
+    }
+
+    impl Objective<f64> for RecordingSphere {
+        fn dim(&self) -> usize {
+            self.bounds.dims
+        }
+
+        fn bounds(&self) -> &Bounds<f64> {
+            &self.bounds
+        }
+
+        fn eval(&self, x: ArrayView1<f64>) -> f64 {
+            self.seen.lock().expect("recording lock").push(x.to_owned());
+            x.iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let d = v - 0.5 * (self.bounds.low[i] + self.bounds.high[i]);
+                    d * d
+                })
+                .sum()
+        }
+    }
+
+    #[test]
+    fn finite_difference_gradient_steps_inside_narrow_and_fixed_coordinates() {
+        // Widths 2e-8 (narrower than the 1e-8 step floor allows), 0 and 2.
+        let obj = RecordingSphere::new(vec![-1e-8, 0.5, -1.0], vec![1e-8, 0.5, 1.0]);
+        let ledger = BudgetLedger::new(100, 3);
+        let budgeted = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let fd = BudgetedFiniteDiffGradient {
+            obj: &budgeted,
+            h_frac: 1e-5,
+        };
+        let narrow = fd.grad(Array1::from_vec(vec![5e-9, 0.5, 0.0]).view());
+        let wide = fd.grad(Array1::from_vec(vec![0.0, 0.5, 0.25]).view());
+        assert!(
+            (narrow[0] - 1e-8).abs() < 1e-12,
+            "slope at 5e-9, got {}",
+            narrow[0]
+        );
+        assert!(
+            (wide[2] - 0.5).abs() < 1e-6,
+            "slope at 0.25, got {}",
+            wide[2]
+        );
+        assert_eq!(
+            (narrow[1], wide[1]),
+            (0.0, 0.0),
+            "a fixed coordinate has no slope"
+        );
+        // Two calls for each coordinate with room to move, none for the fixed one.
+        assert_eq!(obj.calls_inside_box(), 8);
+        assert_eq!(ledger.used_get(), 8);
+    }
+
+    #[test]
+    fn finite_difference_gradient_has_no_slope_when_the_neighbour_leaves_the_box() {
+        // Near 1e9 adjacent doubles are 1.2e-7 apart, so x +/- 1e-8 is x.
+        // Those neighbours also lie outside this 2e-7 box.
+        let obj = RecordingSphere::new(vec![1e9 - 1e-7, -1.0], vec![1e9 + 1e-7, 1.0]);
+        let ledger = BudgetLedger::new(100, 2);
+        let budgeted = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let fd = BudgetedFiniteDiffGradient {
+            obj: &budgeted,
+            h_frac: 1e-5,
+        };
+        let g = fd.grad(Array1::from_vec(vec![1e9, 0.25]).view());
+        assert_eq!(g[0], 0.0);
+        assert!(
+            (g[1] - 0.5).abs() < 1e-6,
+            "slope of x^2 at 0.25, got {}",
+            g[1]
+        );
+        assert_eq!(obj.calls_inside_box(), 2);
+    }
+
+    #[test]
+    fn portfolio_stays_inside_a_box_narrower_than_the_step_floor() {
+        let obj = RecordingSphere::new(vec![-1e-8, -1.0], vec![1e-8, 1.0]);
+        let result = portfolio_optimize::<_, ShiftQuadratic>(&obj, None, 200, 0, None);
+        assert!(result.n_evals <= 200);
+        assert!(obj.calls_inside_box() <= 200);
+        assert!(result.best_val.is_finite());
+    }
+
     #[test]
     fn shift_arm_polishes_elite_archive_anchor() {
         let obj = ShiftQuadratic::new();
@@ -4849,5 +6831,1399 @@ mod tests {
         );
 
         assert!(states.pilot.is_none());
+    }
+
+    /// Objective that records every point it is asked to evaluate.
+    struct Traced {
+        bounds: Bounds<f64>,
+        f: fn(ArrayView1<f64>) -> f64,
+        trace: Mutex<Vec<Array1<f64>>>,
+    }
+
+    impl Traced {
+        fn new(low: f64, high: f64, dim: usize, f: fn(ArrayView1<f64>) -> f64) -> Self {
+            Self {
+                bounds: Bounds::new(
+                    Array1::from_elem(dim, low),
+                    Array1::from_elem(dim, high),
+                    0.0,
+                ),
+                f,
+                trace: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn points(&self) -> Vec<Array1<f64>> {
+            self.trace.lock().expect("trace lock").clone()
+        }
+    }
+
+    impl Objective<f64> for Traced {
+        fn dim(&self) -> usize {
+            self.bounds.dims
+        }
+
+        fn bounds(&self) -> &Bounds<f64> {
+            &self.bounds
+        }
+
+        fn eval(&self, x: ArrayView1<f64>) -> f64 {
+            self.trace.lock().expect("trace lock").push(x.to_owned());
+            (self.f)(x)
+        }
+    }
+
+    fn rosenbrock(x: ArrayView1<f64>) -> f64 {
+        (0..x.len() - 1)
+            .map(|i| 100.0 * (x[i + 1] - x[i] * x[i]).powi(2) + (1.0 - x[i]).powi(2))
+            .sum()
+    }
+
+    /// Drives one arm directly, one call per slice, and returns every point
+    /// the caller's objective saw. With `headroom` the ledger cap allows each
+    /// call only that many evaluations; without it the cap stays at the
+    /// budget and the arm must stop at its slice on its own.
+    fn drive_arm(
+        arm: ArmKind,
+        obj: &Traced,
+        budget: usize,
+        slices: &[usize],
+        headroom: Option<usize>,
+        seed: u64,
+    ) -> Vec<Array1<f64>> {
+        let ledger = BudgetLedger::new(budget, obj.dim());
+        let budgeted = BudgetedObjective {
+            inner: obj,
+            ledger: &ledger,
+        };
+        let mut states = ArmStates::default();
+        for &slice in slices {
+            let before = ledger.used_get();
+            let allowed = headroom.map_or(budget, |h| (before + h).min(budget));
+            ledger.cap_set(allowed);
+            match arm {
+                ArmKind::Cma => run_cma_arm(&budgeted, &ledger, &mut states, slice, seed, budget),
+                ArmKind::Qn => run_qn_arm(&budgeted, &ledger, &mut states, slice, seed, false),
+                _ => unreachable!(),
+            }
+            ledger.cap_set(budget);
+            assert_eq!(
+                ledger.used_get() - before,
+                slice.min(allowed - before),
+                "{} spends exactly its slice or the cap",
+                arm.name()
+            );
+        }
+        assert_eq!(ledger.used_get(), ledger.n_evals.load(Ordering::Relaxed));
+        let points = obj.points();
+        assert_eq!(
+            points.len(),
+            ledger.used_get(),
+            "every call the objective saw is charged once"
+        );
+        points
+    }
+
+    fn assert_charges_inside_the_box(arm: ArmKind) {
+        // The minimum at (1, ..., 1) lies outside, so the search presses on a
+        // face.
+        let obj = Traced::new(-2.0, 0.5, 5, rosenbrock);
+        let points = drive_arm(arm, &obj, 700, &[700], None, 3);
+        assert_eq!(points.len(), 700, "{} used the whole budget", arm.name());
+        for x in &points {
+            assert!(
+                obj.bounds.contains(x.view()),
+                "{} evaluated {x} outside the box",
+                arm.name()
+            );
+        }
+    }
+
+    fn assert_resumes_identically(arm: ArmKind) {
+        let whole = Traced::new(-2.0, 2.0, 4, rosenbrock);
+        let parts = Traced::new(-2.0, 2.0, 4, rosenbrock);
+        let a = drive_arm(arm, &whole, 400, &[400], None, 11);
+        let b = drive_arm(arm, &parts, 400, &[1, 37, 112, 250], None, 11);
+        assert_eq!(a, b, "{} trajectory depends on slicing", arm.name());
+    }
+
+    fn assert_pauses_at_the_ledger_cap(arm: ArmKind) {
+        // The cap cuts every call short of its slice; an arm that asked past
+        // it would be told a refused charge and leave the uncut trajectory.
+        let whole = Traced::new(-2.0, 2.0, 4, rosenbrock);
+        let cut = Traced::new(-2.0, 2.0, 4, rosenbrock);
+        let a = drive_arm(arm, &whole, 400, &[240], None, 13);
+        let b = drive_arm(arm, &cut, 400, &[100, 100, 100, 100], Some(60), 13);
+        assert_eq!(b.len(), 240);
+        assert_eq!(a, b, "{} trajectory depends on the cap", arm.name());
+    }
+
+    fn replay(arm: ArmKind, seed: u64) -> Vec<Array1<f64>> {
+        drive_arm(
+            arm,
+            &Traced::new(-2.0, 2.0, 4, rosenbrock),
+            300,
+            &[300],
+            None,
+            seed,
+        )
+    }
+
+    #[test]
+    fn cma_arm_charges_every_evaluation_inside_the_box() {
+        assert_charges_inside_the_box(ArmKind::Cma);
+    }
+
+    #[test]
+    fn cma_arm_resumes_identically_across_slices() {
+        assert_resumes_identically(ArmKind::Cma);
+    }
+
+    #[test]
+    fn cma_arm_pauses_at_the_ledger_cap() {
+        assert_pauses_at_the_ledger_cap(ArmKind::Cma);
+    }
+
+    #[test]
+    fn cma_arm_replays_by_seed() {
+        assert_eq!(replay(ArmKind::Cma, 5), replay(ArmKind::Cma, 5));
+        assert_ne!(
+            replay(ArmKind::Cma, 5),
+            replay(ArmKind::Cma, 6),
+            "the sampling stream follows the seed"
+        );
+    }
+
+    #[test]
+    fn qn_arm_charges_every_evaluation_inside_the_box() {
+        assert_charges_inside_the_box(ArmKind::Qn);
+    }
+
+    #[test]
+    fn qn_arm_resumes_identically_across_slices() {
+        assert_resumes_identically(ArmKind::Qn);
+    }
+
+    #[test]
+    fn qn_arm_pauses_at_the_ledger_cap() {
+        assert_pauses_at_the_ledger_cap(ArmKind::Qn);
+    }
+
+    #[test]
+    fn qn_arm_replays_by_seed() {
+        assert_eq!(replay(ArmKind::Qn, 5), replay(ArmKind::Qn, 5));
+        // A bowl converges within the budget, so the kicks that restart the
+        // descent, the only random draws, show up in the trace.
+        let bowl = |seed| {
+            drive_arm(
+                ArmKind::Qn,
+                &Traced::new(-2.0, 2.0, 4, |x| x.dot(&x)),
+                300,
+                &[300],
+                None,
+                seed,
+            )
+        };
+        assert_eq!(bowl(5), bowl(5));
+        assert_ne!(bowl(5), bowl(6), "kicks follow the seed");
+    }
+
+    #[test]
+    fn qn_arm_starts_at_an_evaluated_incumbent_without_repeating_it() {
+        let obj = Traced::new(-2.0, 2.0, 3, rosenbrock);
+        let ledger = BudgetLedger::new(50, 3);
+        let budgeted = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let start = Array1::from_vec(vec![0.5, -0.25, 1.0]);
+        budgeted.eval(start.view());
+        let mut states = ArmStates::default();
+        run_qn_arm(&budgeted, &ledger, &mut states, 49, 1, false);
+        let points = obj.points();
+        assert_eq!(points.len(), 50);
+        assert_eq!(points[0], start);
+        assert!(
+            points[1..].iter().all(|x| x != start),
+            "the descent starts from the recorded value"
+        );
+
+        // Nothing finite yet: the incumbent is the first evaluated point, and
+        // the arm kicks from it instead of evaluating it again.
+        let nowhere = Traced::new(-2.0, 2.0, 3, |_| f64::NAN);
+        let ledger = BudgetLedger::new(4, 3);
+        let budgeted = BudgetedObjective {
+            inner: &nowhere,
+            ledger: &ledger,
+        };
+        budgeted.eval(start.view());
+        let mut states = ArmStates::default();
+        run_qn_arm(&budgeted, &ledger, &mut states, 3, 1, false);
+        let points = nowhere.points();
+        assert_eq!(points.len(), 4);
+        assert!(points[1..].iter().all(|x| x != start));
+    }
+
+    #[test]
+    fn values_only_narrow_box_charges_exactly_with_and_without_a_start() {
+        // Width 4 and no gradient. The 6-d case affords an opening descent;
+        // the 12-d one does not, so its descent first plays in the warm-up
+        // round.
+        for (dim, budget) in [(6usize, 900usize), (12, 600)] {
+            let start = Array1::from_elem(dim, -1.5);
+            for x0 in [Some(start.view()), None] {
+                let obj = Traced::new(-2.0, 2.0, dim, rosenbrock);
+                let result = portfolio_optimize_from::<_, ShiftQuadratic>(
+                    &obj,
+                    None,
+                    budget,
+                    7,
+                    None,
+                    PortfolioPolicy::Auto,
+                    x0,
+                );
+                let points = obj.points();
+                assert_eq!(points.len(), budget, "every call is charged once");
+                assert_eq!(result.n_evals, budget);
+                assert_eq!(result.n_grads, 0);
+                assert!(points.iter().all(|x| obj.bounds.contains(x.view())));
+                let names: Vec<_> = result.arm_stats.iter().map(|s| s.name).collect();
+                assert_eq!(names, ["cma", "qn", "gsa", "de", "surrogate", "explore"]);
+                let played: Vec<_> = result
+                    .arm_stats
+                    .iter()
+                    .filter(|s| s.pulls > 0)
+                    .map(|s| s.name)
+                    .collect();
+                assert!(played.contains(&"qn"), "qn ran in {dim}-D");
+                if x0.is_some() {
+                    assert_eq!(points[0], start, "the start is the first evaluation");
+                    assert!(result.best_val <= rosenbrock(start.view()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn values_only_narrow_box_descends_rosenbrock() {
+        let obj = Traced::new(-2.0, 2.0, 6, rosenbrock);
+        let start = Array1::from_elem(6, -1.2);
+        let result = portfolio_optimize_from::<_, ShiftQuadratic>(
+            &obj,
+            None,
+            1500,
+            1,
+            None,
+            PortfolioPolicy::Auto,
+            Some(start.view()),
+        );
+        assert!(result.best_val < 1e-8, "best {}", result.best_val);
+    }
+
+    #[test]
+    fn start_at_the_minimum_stays_the_incumbent() {
+        // On a narrow box and a wide one, no arm may displace a start that
+        // no point improves on.
+        for (low, high) in [(-2.0, 2.0), (-5.12, 5.12)] {
+            let obj = Traced::new(low, high, 6, rosenbrock);
+            let start = Array1::ones(6);
+            let result = portfolio_optimize_from::<_, ShiftQuadratic>(
+                &obj,
+                None,
+                300,
+                2,
+                None,
+                PortfolioPolicy::Auto,
+                Some(start.view()),
+            );
+            assert_eq!(result.best_val, 0.0);
+            assert_eq!(result.best_pos, start.to_vec());
+            assert_eq!(obj.points()[0], start);
+        }
+    }
+
+    fn rastrigin(x: ArrayView1<f64>) -> f64 {
+        10.0 * x.len() as f64
+            + x.iter()
+                .map(|v| v * v - 10.0 * (2.0 * std::f64::consts::PI * v).cos())
+                .sum::<f64>()
+    }
+
+    fn ackley(x: ArrayView1<f64>) -> f64 {
+        let n = x.len() as f64;
+        let ripple = x
+            .iter()
+            .map(|v| (2.0 * std::f64::consts::PI * v).cos())
+            .sum::<f64>();
+        -20.0 * (-0.2 * (x.dot(&x) / n).sqrt()).exp() - (ripple / n).exp()
+            + 20.0
+            + std::f64::consts::E
+    }
+
+    struct RosenbrockGrad {
+        dim: usize,
+    }
+
+    impl Gradient<f64> for RosenbrockGrad {
+        fn grad(&self, x: ArrayView1<f64>) -> Array1<f64> {
+            let mut g = Array1::zeros(x.len());
+            for i in 0..x.len() - 1 {
+                let r = x[i + 1] - x[i] * x[i];
+                g[i] += -400.0 * x[i] * r - 2.0 * (1.0 - x[i]);
+                g[i + 1] += 200.0 * r;
+            }
+            g
+        }
+
+        fn dim(&self) -> usize {
+            self.dim
+        }
+    }
+
+    #[test]
+    fn gradient_path_evaluates_the_start_first() {
+        // Boxes and dimensions that select LowDimSmooth, HighDim and
+        // MultimodalGlobal.
+        for (half, dim) in [(2.0, 4usize), (2.0, 20), (5.12, 6)] {
+            let obj = Traced::new(-half, half, dim, rosenbrock);
+            let start = Array1::from_shape_fn(dim, |i| if i % 2 == 0 { -1.2 } else { 1.0 });
+            let result = portfolio_optimize_from(
+                &obj,
+                Some(&RosenbrockGrad { dim }),
+                600,
+                3,
+                None,
+                PortfolioPolicy::Auto,
+                Some(start.view()),
+            );
+            let points = obj.points();
+            assert_eq!(points[0], start, "the start is the first call in {dim}-D");
+            assert_eq!(points.len(), result.n_evals);
+            assert!(result.n_evals + result.n_grads <= 600);
+            assert!(result.best_val <= rosenbrock(start.view()));
+        }
+    }
+
+    #[test]
+    fn values_only_warm_up_plays_every_arm() {
+        // Rastrigin from a side basin, on a narrow box and a wide one.
+        for half in [2.0, 5.12] {
+            let obj = Traced::new(-half, half, 4, rastrigin);
+            let start = Array1::from_elem(4, 1.0);
+            let result = portfolio_optimize_from::<_, ShiftQuadratic>(
+                &obj,
+                None,
+                2000,
+                5,
+                None,
+                PortfolioPolicy::Auto,
+                Some(start.view()),
+            );
+            let points = obj.points();
+            assert_eq!(points.len(), 2000);
+            assert_eq!(result.n_evals, 2000);
+            assert!(points.iter().all(|x| obj.bounds.contains(x.view())));
+            for stat in &result.arm_stats {
+                assert!(
+                    stat.pulls > 0,
+                    "{} took no slice at half-width {half}",
+                    stat.name
+                );
+            }
+            assert!(result.best_val < rastrigin(start.view()));
+        }
+    }
+
+    #[test]
+    fn values_only_phases_leave_every_arm_a_slice() {
+        // Far out on Ackley the turn passes from GSA's records to CMA-ES's
+        // runs, which keep paying, so CMA-ES's phase runs into the reserve;
+        // DE, the surrogate and explore still take one.
+        for (dim, budget) in [(4usize, 2000usize), (10, 5000)] {
+            let start = Array1::from_shape_fn(dim, |i| if i % 2 == 0 { 20.0 } else { -20.0 });
+            for seed in [0u64, 1] {
+                let obj = Traced::new(-32.768, 32.768, dim, ackley);
+                let result = portfolio_optimize_from::<_, ShiftQuadratic>(
+                    &obj,
+                    None,
+                    budget,
+                    seed,
+                    None,
+                    PortfolioPolicy::Auto,
+                    Some(start.view()),
+                );
+                assert_eq!(obj.points().len(), budget);
+                let cma = result.arm_stats.iter().find(|s| s.name == "cma");
+                assert!(cma.is_some_and(|s| s.pulls > ROUNDS_PER_ARM));
+                for stat in &result.arm_stats {
+                    assert!(
+                        stat.pulls > 0,
+                        "{} took no slice in {dim}-D, seed {seed}",
+                        stat.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn values_only_phases_lend_the_other_arm_a_slice_once_they_slow() {
+        // Far out on Ackley CMA-ES takes the turn from GSA with a lent slice,
+        // and its phase gains less per evaluation as its runs converge. Once
+        // its last two slices gain less per evaluation than the lent slice
+        // had to beat it lends GSA one; GSA's does not gain faster, so
+        // CMA-ES keeps the turn and lends the next only once the run has
+        // used twice the evaluations it had after the last.
+        use ArmKind::{Cma, Gsa};
+        let (dim, budget) = (4usize, 1500usize);
+        let obj = Traced::new(-32.768, 32.768, dim, ackley);
+        let ledger = BudgetLedger::new(budget, dim);
+        let budgeted = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let start = Array1::from_shape_fn(dim, |i| if i % 2 == 0 { 20.0 } else { -20.0 });
+        budgeted.eval(start.view());
+        let mut states = ArmStates::default();
+        run_values_only_portfolio::<_, ShiftQuadratic>(&budgeted, &ledger, &mut states, 0, budget);
+        let turns = &states.turns;
+        let lent: Vec<usize> = (1..turns.len() - 1)
+            .filter(|&k| turns[k].0 == Gsa && turns[k - 1].0 == Cma && turns[k + 1].0 == Cma)
+            .collect();
+        assert!(lent.len() >= 2, "turns {turns:?}");
+        for pair in lent.windows(2) {
+            let (_, _, after) = turns[pair[0]];
+            let (_, from, _) = turns[pair[1]];
+            assert!(from >= 2 * after, "lent at {from} after {after}");
+            assert!(turns[pair[0] + 1..pair[1]].iter().all(|turn| turn.0 == Cma));
+        }
+    }
+
+    #[test]
+    fn values_only_gsa_phase_that_gains_nothing_ends_at_its_first_slice() {
+        // Inside an ill-conditioned ellipsoid the objective is zero, its
+        // least value, and outside it is the quadratic form less one. The
+        // descent reaches zero, and its last timed slice, which kicks a new
+        // descent (or, after an opening, only confirms convergence), gains
+        // nothing. Nothing lowers zero, so GSA's phase gives CMA-ES the turn
+        // after one slice instead of running out its idle slices.
+        use ArmKind::{Cma, Gsa, Qn};
+        fn clipped(x: ArrayView1<f64>) -> f64 {
+            let last = (x.len() - 1) as f64;
+            let form: f64 = x
+                .iter()
+                .enumerate()
+                .map(|(i, v)| 10f64.powf(2.0 * i as f64 / last) * v * v)
+                .sum();
+            (form - 1.0).max(0.0)
+        }
+        for (dim, budget, start) in [(20usize, 2000usize, 3.0), (30, 4000, 3.0), (20, 4000, 2.0)] {
+            let obj = Traced::new(-5.12, 5.12, dim, clipped);
+            let ledger = BudgetLedger::new(budget, dim);
+            let budgeted = BudgetedObjective {
+                inner: &obj,
+                ledger: &ledger,
+            };
+            budgeted.eval(Array1::from_elem(dim, start).view());
+            let mut states = ArmStates::default();
+            run_values_only_portfolio::<_, ShiftQuadratic>(
+                &budgeted,
+                &ledger,
+                &mut states,
+                0,
+                budget,
+            );
+            let case = format!("{dim}-D at {budget}");
+            assert_eq!(ledger.best_get(), 0.0, "{case}");
+            let arms: Vec<ArmKind> = states.turns.iter().map(|turn| turn.0).collect();
+            let phase = arms
+                .iter()
+                .skip(1)
+                .position(|&arm| arm == Cma)
+                .map(|at| at + 1)
+                .unwrap_or_else(|| panic!("{case}: no CMA-ES phase in {arms:?}"));
+            assert_eq!(arms[phase - 1], Gsa, "{case}: {arms:?}");
+            if budget < QN_AFFORDABLE_GRADIENTS * dim * (dim + 1) {
+                assert_eq!(arms[phase - 2], Qn, "{case}: {arms:?}");
+            } else {
+                assert_eq!(phase, 1, "{case}: {arms:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn values_only_pulls_every_arm_once_the_opening_stalls() {
+        // From a side basin of Rastrigin the opening descent stalls on the
+        // basin floor. Every arm is pulled after it at each budget, and past
+        // 48 times 48 minimal slices the slices, and the turns with them,
+        // keep growing in number: slices of a 48th of the budget would hold
+        // the 64000-evaluation run to about 50 turns.
+        let dim = 2;
+        let start = Array1::from_elem(dim, 1.0);
+        let rounds = ROUNDS_PER_ARM * VALUES_ONLY_ARMS.len();
+        let mut turns = Vec::new();
+        for budget in [1000usize, 4000, 16000, 64000] {
+            assert!(budget >= QN_AFFORDABLE_GRADIENTS * dim * (dim + 1));
+            let obj = Traced::new(-5.12, 5.12, dim, rastrigin);
+            let result = portfolio_optimize_from::<_, ShiftQuadratic>(
+                &obj,
+                None,
+                budget,
+                4,
+                None,
+                PortfolioPolicy::Auto,
+                Some(start.view()),
+            );
+            assert_eq!(obj.points().len(), budget);
+            for stat in &result.arm_stats {
+                assert!(stat.pulls > 0, "{} not pulled at {budget}", stat.name);
+            }
+            turns.push(result.arm_stats.iter().map(|s| s.pulls).sum::<usize>());
+        }
+        assert!(64000 / values_only_slice(dim, 64000) > rounds);
+        assert!(turns[3] > rounds + rounds / 4, "turns {turns:?}");
+    }
+
+    #[test]
+    fn values_only_descent_keeps_its_turn_while_it_pays() {
+        // Twelve dimensions and 700 evaluations are short of the opening,
+        // so after GSA's warm-up turn a descent turn settles the incumbent.
+        // On a stiff quadratic it pays every slice until it converges,
+        // which takes several slices: one turn spans them.
+        fn stiff(x: ArrayView1<f64>) -> f64 {
+            let last = (x.len() - 1) as f64;
+            x.iter()
+                .enumerate()
+                .map(|(i, v)| 10f64.powf(3.0 * i as f64 / last) * v * v)
+                .sum()
+        }
+        let (dim, budget) = (12usize, 700usize);
+        assert!(budget < QN_AFFORDABLE_GRADIENTS * dim * (dim + 1));
+        let slice = values_only_slice(dim, budget);
+        let obj = Traced::new(-2.0, 2.0, dim, stiff);
+        let start = Array1::from_elem(dim, 1.5);
+        let result = portfolio_optimize_from::<_, ShiftQuadratic>(
+            &obj,
+            None,
+            budget,
+            3,
+            None,
+            PortfolioPolicy::Auto,
+            Some(start.view()),
+        );
+        assert_eq!(obj.points().len(), budget);
+        let turns: usize = result.arm_stats.iter().map(|s| s.pulls).sum();
+        assert!(
+            turns * slice < budget - 1,
+            "{turns} turns of at most {slice} evaluations would not spend {budget}"
+        );
+        assert!(result.best_val < 1e-12, "{}", result.best_val);
+    }
+
+    #[test]
+    fn values_only_descent_turn_ends_when_its_descent_converges() {
+        // A slice that outlasts the descent kicks a new one inside it. The
+        // turn follows one descent, so the check after that slice does not
+        // pay, although the new descent is under way.
+        let start = Array1::from_elem(3, 0.7);
+        let slice_from_start = |slice: usize, settle: bool| {
+            let obj = Traced::new(-2.0, 2.0, 3, |x| x.dot(&x));
+            let ledger = BudgetLedger::new(10_000, 3);
+            let budgeted = BudgetedObjective {
+                inner: &obj,
+                ledger: &ledger,
+            };
+            budgeted.eval(start.view());
+            let mut states = ArmStates::default();
+            run_qn_arm(&budgeted, &ledger, &mut states, slice, 1, settle);
+            (ledger.used_get() - 1, states.qn.expect("qn state"))
+        };
+        let (descent, settled) = slice_from_start(10_000, true);
+        assert!(settled.engine.is_done());
+        let (used, mut qn) = slice_from_start(descent + 2, false);
+        assert_eq!(used, descent + 2);
+        assert!(!qn.engine.is_done() && qn.engine.value().is_finite());
+        assert!(
+            !qn.paid(f64::MIN_POSITIVE),
+            "the turn ends with the descent it followed"
+        );
+        assert!(!qn.replaced);
+    }
+
+    #[test]
+    fn values_only_seeds_vary_the_run_with_and_without_a_start() {
+        let run = |seed, x0: Option<ArrayView1<f64>>| {
+            let obj = Traced::new(-2.0, 2.0, 4, rastrigin);
+            portfolio_optimize_from::<_, ShiftQuadratic>(
+                &obj,
+                None,
+                600,
+                seed,
+                None,
+                PortfolioPolicy::Auto,
+                x0,
+            );
+            obj.points()
+        };
+        let (a, b) = (run(1, None), run(2, None));
+        assert_eq!(a, run(1, None), "a seed replays exactly");
+        assert_ne!(
+            a[0], b[0],
+            "without a start the first point follows the seed"
+        );
+        // From a fixed start the opening descent is shared and the rest is not.
+        let start = Array1::from_elem(4, 1.0);
+        let (c, d) = (run(1, Some(start.view())), run(2, Some(start.view())));
+        assert_eq!((&c[0], &d[0]), (&start, &start));
+        assert_ne!(c, d, "seeds vary the run from a fixed start");
+    }
+
+    #[test]
+    fn values_only_start_in_the_global_basin_descends() {
+        // Rastrigin-10 from just off its minimum, on the usual box and on a
+        // shifted one whose centre lies in another basin.
+        for (low, high) in [(-5.12, 5.12), (-3.1, 4.9)] {
+            let obj = Traced::new(low, high, 10, rastrigin);
+            let start = Array1::from_elem(10, 0.1);
+            let result = portfolio_optimize_from::<_, ShiftQuadratic>(
+                &obj,
+                None,
+                1000,
+                4,
+                None,
+                PortfolioPolicy::Auto,
+                Some(start.view()),
+            );
+            assert!(
+                result.best_val < 1e-8,
+                "best {} on [{low}, {high}]",
+                result.best_val
+            );
+        }
+    }
+
+    #[test]
+    fn values_only_gsa_starts_its_chain_at_the_incumbent() {
+        let obj = Traced::new(-5.12, 5.12, 4, rastrigin);
+        let ledger = BudgetLedger::new(400, 4);
+        let budgeted = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let start = Array1::from_elem(4, 0.05);
+        budgeted.eval(start.view());
+        let mut states = ArmStates {
+            values_only: true,
+            ..ArmStates::default()
+        };
+        let mut rng = StdRng::seed_from_u64(3);
+        run_arm::<_, ShiftQuadratic>(
+            ArmKind::Gsa,
+            &budgeted,
+            None,
+            &ledger,
+            &mut states,
+            &mut rng,
+            399,
+            400,
+        );
+        let points = obj.points();
+        assert_eq!(points.len(), 400);
+        assert!(
+            points[1..].iter().all(|x| *x != start),
+            "the chain starts from the recorded value"
+        );
+    }
+
+    #[test]
+    fn values_only_gsa_turns_are_quenched_coordinate_visits() {
+        // Replays every evaluation of the loop's GSA turns on the one chain
+        // the arm keeps from ten dimensions up. A turn starts the chain at
+        // the incumbent if another arm has lowered it below the chain. Each
+        // evaluation moves one coordinate of the chain's point and is kept
+        // only when lower, except box-wide reseeds, one at most every five
+        // temperature steps of `dim` visits; nothing else (a local search's
+        // trials) runs in a turn.
+        for (dim, budget, seed) in [(10usize, 2000usize, 0u64), (10, 2000, 1), (12, 5000, 2)] {
+            let obj = Traced::new(-5.12, 5.12, dim, rastrigin);
+            let ledger = BudgetLedger::new(budget, dim);
+            let budgeted = BudgetedObjective {
+                inner: &obj,
+                ledger: &ledger,
+            };
+            let start = Array1::from_shape_fn(dim, |i| 1.1 + 0.29 * i as f64);
+            budgeted.eval(start.view());
+            let mut states = ArmStates::default();
+            run_values_only_portfolio::<_, ShiftQuadratic>(
+                &budgeted,
+                &ledger,
+                &mut states,
+                seed,
+                budget,
+            );
+            let points = obj.points();
+            assert_eq!(points.len(), budget);
+            let values: Vec<f64> = points.iter().map(|x| rastrigin(x.view())).collect();
+            let turns: Vec<(usize, usize)> = states
+                .turns
+                .iter()
+                .filter(|&&(arm, used, after)| arm == ArmKind::Gsa && after > used)
+                .map(|&(_, used, after)| (used, after))
+                .collect();
+            assert!(turns.len() > 1, "{dim}-D at {budget}: GSA turns {turns:?}");
+            let mut chain = 0;
+            for i in 1..turns[0].0 {
+                if values[i] < values[chain] {
+                    chain = i;
+                }
+            }
+            let (mut x, mut fx) = (points[chain].clone(), values[chain]);
+            let (mut visits, mut reseeds) = (0usize, 0usize);
+            for &(used, after) in &turns {
+                let best = (0..used)
+                    .min_by(|&a, &b| values[a].total_cmp(&values[b]))
+                    .expect("evaluations before the turn");
+                if values[best] < fx {
+                    (x, fx) = (points[best].clone(), values[best]);
+                }
+                for i in used..after {
+                    let moved = (0..dim).filter(|&k| points[i][k] != x[k]).count();
+                    if moved <= 1 {
+                        visits += 1;
+                    } else {
+                        reseeds += 1;
+                    }
+                    if values[i] < fx {
+                        x = points[i].clone();
+                        fx = values[i];
+                    }
+                }
+            }
+            let state = states.gsa.as_ref().expect("gsa state");
+            assert_eq!(state.xs, vec![x]);
+            assert_eq!(state.vals, vec![fx]);
+            assert!(
+                5 * reseeds <= visits / dim + turns.len(),
+                "{dim}-D at {budget}: {reseeds} reseeds, {visits} visits"
+            );
+        }
+    }
+
+    #[test]
+    fn values_only_descent_hands_gsa_the_turn_once_it_slows() {
+        // Short of the opening budget a descent from the start would take
+        // most of the run. CMA-ES takes one slice and the descent the next.
+        // From a side basin of Rastrigin the descent's second slice gains
+        // less per evaluation than its first, and GSA takes the turn. When
+        // the descent's first slice leaves fewer than `GSA_LAST_SLICES`
+        // slices beyond the closing reserve, GSA takes the turn there if
+        // eight evaluations or more are left (171 at 30-D and 700, 15 at
+        // 30-D and 440, 16 at 100-D and 1375), a slice at a time, and does
+        // not play otherwise (30-D at 420, 100-D at 1000). DE plays once
+        // the hand-over leaves a slice beyond the reserve; at 10-D and 500
+        // GSA's visits keep the turn up to it.
+        use ArmKind::{Cma, De, Gsa, Qn};
+        for (dim, budget, tail, de) in [
+            (10usize, 500usize, None, false),
+            (20, 2000, None, true),
+            (30, 4000, None, true),
+            (30, 700, Some(171usize), false),
+            (30, 440, Some(15), false),
+            (30, 420, Some(0), false),
+            (100, 1375, Some(16), false),
+            (100, 1000, Some(0), false),
+        ] {
+            assert!(budget < QN_AFFORDABLE_GRADIENTS * dim * (dim + 1));
+            let obj = Traced::new(-5.12, 5.12, dim, rastrigin);
+            let ledger = BudgetLedger::new(budget, dim);
+            let budgeted = BudgetedObjective {
+                inner: &obj,
+                ledger: &ledger,
+            };
+            let start = Array1::from_shape_fn(dim, |i| 1.1 + 0.29 * (i % 12) as f64);
+            budgeted.eval(start.view());
+            let mut states = ArmStates::default();
+            run_values_only_portfolio::<_, ShiftQuadratic>(
+                &budgeted,
+                &ledger,
+                &mut states,
+                0,
+                budget,
+            );
+            assert_eq!(obj.points().len(), budget);
+            let slice = values_only_slice(dim, budget);
+            let polish = (LOCAL_FIRST_POLISH_GRADIENTS * (dim + 1))
+                .min((budget as f64 * LOCAL_FIRST_POLISH_MAX_SHARE).round() as usize);
+            let polish = if polish >= QN_MIN_POLISH_GRADIENTS * (dim + 1) {
+                polish
+            } else {
+                0
+            };
+            let case = format!("{dim}-D at {budget}");
+            let arms: Vec<ArmKind> = states.turns.iter().map(|turn| turn.0).collect();
+            assert_eq!(arms[..2], [Cma, Qn], "{case}");
+            assert_eq!(
+                states.turns[0].2 - states.turns[0].1,
+                slice.min(budget - 1 - polish),
+                "{case}"
+            );
+            let first_gsa = arms.iter().position(|&arm| arm == Gsa);
+            match tail {
+                Some(0) => {
+                    assert!(first_gsa.is_none(), "{case}: turns {arms:?}");
+                    assert!(arms.iter().all(|&arm| arm == Cma || arm == Qn), "{case}");
+                }
+                _ => {
+                    let at = first_gsa.unwrap_or_else(|| panic!("{case}: turns {arms:?}"));
+                    let (_, qn_from, qn_to) = states.turns[at - 1];
+                    let (_, gsa_from, gsa_to) = states.turns[at];
+                    assert_eq!(arms[at - 1], Qn, "{case}");
+                    if let Some(left) = tail {
+                        assert_eq!(budget - qn_to - polish, left, "{case}");
+                        assert_eq!(gsa_to - gsa_from, left.min(slice), "{case}");
+                    } else {
+                        assert!(qn_to - qn_from >= 2 * slice, "{case}: the descent slowed");
+                    }
+                }
+            }
+            assert_eq!(arms.contains(&De), de, "{case}: turns {arms:?}");
+        }
+    }
+
+    #[test]
+    fn descent_pace_slows_once_a_slice_gains_less_per_evaluation() {
+        let mut pace = DescentPace::default();
+        pace.begin();
+        // A turn's first slice never slows it, nor does a faster one.
+        assert!(!pace.time(10.0, 6.0, 4, 5));
+        assert!(!pace.time(6.0, 2.0, 2, 7));
+        assert_eq!((pace.last, pace.slices), (2.0, 2));
+        // A slower slice slows it, and GSA must then gain as fast as the
+        // descent would on its next slice if it went on slowing so.
+        assert!(pace.time(2.0, 1.0, 1, 8));
+        assert_eq!(pace.next, 0.5);
+        // A slice that used nothing or ends on a value that is not finite
+        // is not timed.
+        assert!(!pace.time(1.0, f64::NAN, 4, 12));
+        assert!(!pace.time(1.0, 0.5, 0, 12));
+        assert_eq!((pace.last, pace.slices), (1.0, 3));
+        // Inside its hold a slowing descent keeps the turn; the next turn
+        // is timed afresh.
+        pace.hold = 100;
+        pace.begin();
+        assert!(!pace.time(4.0, 2.0, 1, 50));
+        assert!(!pace.time(2.0, 1.5, 1, 51));
+        assert!(pace.time(1.5, 1.25, 1, 100));
+        assert_eq!(pace.next, 0.125);
+    }
+
+    #[test]
+    fn values_only_gsa_moves_its_worst_chain_to_a_lower_incumbent() {
+        // Once another arm lowers the incumbent below every chain, the
+        // worst chain goes on from there; quenched, it stays at Rastrigin's
+        // minimum while the others visit.
+        let dim = 4;
+        let obj = Traced::new(-5.12, 5.12, dim, rastrigin);
+        let ledger = BudgetLedger::new(400, dim);
+        let budgeted = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        budgeted.eval(Array1::from_elem(dim, 2.5).view());
+        let mut states = ArmStates {
+            values_only: true,
+            ..ArmStates::default()
+        };
+        let mut rng = StdRng::seed_from_u64(5);
+        let mut pull = |states: &mut ArmStates| {
+            run_arm::<_, ShiftQuadratic>(
+                ArmKind::Gsa,
+                &budgeted,
+                None,
+                &ledger,
+                states,
+                &mut rng,
+                40,
+                400,
+            )
+        };
+        pull(&mut states);
+        let before = states.gsa.as_ref().expect("chains").vals.clone();
+        assert!(
+            before.len() >= 2 && before.iter().all(|&v| v > 0.0),
+            "{before:?}"
+        );
+        budgeted.eval(Array1::zeros(dim).view());
+        pull(&mut states);
+        let state = states.gsa.as_ref().expect("chains");
+        let at: Vec<usize> = (0..state.vals.len())
+            .filter(|&i| state.vals[i] == 0.0)
+            .collect();
+        assert_eq!(at.len(), 1, "{:?}", state.vals);
+        assert_eq!(state.xs[at[0]], Array1::<f64>::zeros(dim));
+        let worst = (0..before.len()).fold(0, |w, i| if before[i] > before[w] { i } else { w });
+        assert_eq!(at[0], worst, "{before:?}");
+    }
+
+    #[test]
+    fn values_only_de_population_starts_with_the_incumbent() {
+        let obj = Traced::new(-2.0, 2.0, 4, rosenbrock);
+        let ledger = BudgetLedger::new(400, 4);
+        let budgeted = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let start = Array1::ones(4);
+        budgeted.eval(start.view());
+        let mut states = ArmStates {
+            values_only: true,
+            ..ArmStates::default()
+        };
+        let mut rng = StdRng::seed_from_u64(3);
+        run_arm::<_, ShiftQuadratic>(
+            ArmKind::De,
+            &budgeted,
+            None,
+            &ledger,
+            &mut states,
+            &mut rng,
+            100,
+            400,
+        );
+        let state = states.de.as_ref().expect("population");
+        assert_eq!(state.pop[0], start);
+        assert_eq!(state.vals[0], 0.0);
+        assert_eq!(
+            ledger.used_get(),
+            101,
+            "the first pull evolves the population for the rest of its slice"
+        );
+        let pop = state.pop.len();
+        assert!(
+            obj.points()[1..pop].iter().all(|x| *x != start),
+            "the population is not charged for the incumbent"
+        );
+    }
+
+    #[test]
+    fn cma_arm_goes_separable_above_the_cap_or_short_of_the_learning_horizon() {
+        for (dim, budget, separable) in [
+            (10usize, 5000usize, false),
+            (39, 1000, true),
+            (39, 20_000, false),
+            (CMA_FULL_MAX_DIM + 1, 10_000_000, true),
+        ] {
+            let obj = Traced::new(-2.0, 2.0, dim, rosenbrock);
+            let ledger = BudgetLedger::new(budget, dim);
+            let budgeted = BudgetedObjective {
+                inner: &obj,
+                ledger: &ledger,
+            };
+            let mut states = ArmStates::default();
+            run_cma_arm(&budgeted, &ledger, &mut states, 1, 3, budget);
+            let state = states.cma.as_ref().expect("cma state");
+            assert_eq!(state.es.is_separable(), separable, "{dim}-D at {budget}");
+        }
+    }
+
+    #[test]
+    fn cma_and_qn_arms_draw_from_separate_streams() {
+        // Given one seed, the first CMA-ES generation samples mean + sigma z
+        // in the unit box and the first kick moves along the descent's first
+        // normal draws. Shared generators would make that kick one of the z.
+        let (dim, seed) = (4usize, 17u64);
+        let obj = Traced::new(-2.0, 2.0, dim, |x| x.dot(&x));
+        let ledger = BudgetLedger::new(100, dim);
+        let budgeted = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        budgeted.eval(Array1::zeros(dim).view());
+        let mut states = ArmStates::default();
+        let samples = default_lambda(dim) - 1;
+        run_cma_arm(&budgeted, &ledger, &mut states, samples, seed, 100);
+        run_qn_arm(&budgeted, &ledger, &mut states, 0, seed, false);
+        let mut kicks = states.qn.as_ref().expect("qn state").rng.clone();
+        let noise = Array1::<f64>::from_iter(
+            (0..dim).map(|_| rand_distr::StandardNormal.sample(&mut kicks)),
+        );
+        let points = obj.points();
+        assert_eq!(points.len(), 1 + samples);
+        for x in &points[1..] {
+            let z = x / (4.0 * CMA_FIRST_SIGMA);
+            let gap = (&z - &noise).fold(0.0_f64, |a, b| a.max(b.abs()));
+            assert!(gap > 1e-6, "the first kick reuses a CMA-ES draw");
+        }
+    }
+
+    #[test]
+    fn cma_arm_restarts_box_wide_once_its_local_first_run_converges() {
+        // The first run is local, a short step from the incumbent, and is
+        // booked to the small regime, so the planner's first restart is a
+        // default-population run with the box-wide step. A run ends once
+        // its recent bests span less than the success threshold, so that
+        // restart comes as soon as the local run has converged to the
+        // resolution the portfolio scores, the threshold at the incumbent,
+        // after 259 evaluations. The bound of 400 catches a run held to a
+        // threshold a million times finer (525 evaluations) or one that
+        // goes on to the plain stop (602), not one held to a threshold up
+        // to ten thousand times finer (399). The minimum value 10 keeps the
+        // threshold well above the relative tolerance of a plain stop.
+        use crate::methods::cma_es::CmaStop;
+        let (dim, budget, seed) = (4usize, 4000usize, 7u64);
+        let obj = Traced::new(-2.0, 2.0, dim, |x| {
+            10.0 + x.iter().map(|v| (v - 0.3) * (v - 0.3)).sum::<f64>()
+        });
+        let ledger = BudgetLedger::new(budget, dim);
+        let budgeted = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        budgeted.eval(Array1::from_elem(dim, 0.5).view());
+        let threshold = IMPROVEMENT_RTOL * ledger.best_get().abs();
+        let mut states = ArmStates::default();
+        let stop = loop {
+            assert!(ledger.remaining() > 0, "the local first run never stopped");
+            run_cma_arm(&budgeted, &ledger, &mut states, 1, seed, budget);
+            let state = states.cma.as_ref().expect("cma state");
+            if let Some(reason) = state.es.stop_reason() {
+                break reason;
+            }
+        };
+        let first = states.cma.as_ref().expect("cma state");
+        assert_eq!(first.regime, CmaRegime::Small);
+        assert_eq!(
+            stop,
+            CmaStop::TolFunHist,
+            "the local first run stopped after {} evaluations",
+            first.es.evaluations()
+        );
+        assert_eq!(first.es.tol_fun_hist(), threshold);
+        assert!(
+            first.es.evaluations() <= 400,
+            "the local first run stopped after {} evaluations",
+            first.es.evaluations()
+        );
+        run_cma_arm(&budgeted, &ledger, &mut states, 1, seed, budget);
+        let restart = states.cma.as_ref().expect("cma state");
+        assert_eq!(restart.regime, CmaRegime::Large);
+        assert_eq!(restart.es.sigma(), CMA_LARGE_SIGMA);
+        assert_eq!(restart.es.lambda(), default_lambda(dim));
+    }
+
+    #[test]
+    fn values_only_cma_runs_stop_at_the_threshold_in_force() {
+        // In the values-only loop the success threshold moves with every
+        // slice, and a live run's history tolerance follows it: the run
+        // stops once its recent bests span less than the threshold in force
+        // when it plays, and a restart starts at that threshold.
+        use crate::methods::cma_es::CmaStop;
+        let (dim, budget, seed) = (4usize, 4000usize, 7u64);
+        let obj = Traced::new(-2.0, 2.0, dim, |x| {
+            10.0 + x.iter().map(|v| (v - 0.3) * (v - 0.3)).sum::<f64>()
+        });
+        let ledger = BudgetLedger::new(budget, dim);
+        let budgeted = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        budgeted.eval(Array1::from_elem(dim, 0.5).view());
+        let start = ledger.best_get();
+        let mut states = ArmStates {
+            values_only: true,
+            success: SuccessScale::new(Some(start)),
+            ..ArmStates::default()
+        };
+        states.success.record(start - 0.125, start - 0.25);
+        run_cma_arm(&budgeted, &ledger, &mut states, 1, seed, budget);
+        let tolerance =
+            |states: &ArmStates| states.cma.as_ref().expect("cma state").es.tol_fun_hist();
+        assert_eq!(tolerance(&states), states.success.threshold());
+        states.success.record(start - 0.25, start - 0.25 - 0.015625);
+        let stop = loop {
+            assert!(ledger.remaining() > 0, "the first run never stopped");
+            run_cma_arm(&budgeted, &ledger, &mut states, 1, seed, budget);
+            assert_eq!(tolerance(&states), states.success.threshold());
+            let state = states.cma.as_ref().expect("cma state");
+            if let Some(reason) = state.es.stop_reason() {
+                break reason;
+            }
+        };
+        assert_eq!(stop, CmaStop::TolFunHist);
+        states.success.record(start - 0.5, start - 0.5 - 0.0625);
+        run_cma_arm(&budgeted, &ledger, &mut states, 1, seed, budget);
+        assert_eq!(tolerance(&states), states.success.threshold());
+    }
+
+    #[test]
+    fn success_scale_follows_gains_not_offsets_or_the_start() {
+        // Dyadic values keep every difference exact, so a shifted or
+        // rescaled copy records the same gains.
+        let slices = [(3.0, 2.5), (2.5, 2.5), (2.5, 2.25), (2.25, 2.375)];
+        let thresholds = |start: f64, factor: f64, shift: f64| {
+            let at = |v: f64| v * factor + shift;
+            let mut scale = SuccessScale::new(Some(at(start)));
+            scale.record(at(start), at(3.0));
+            slices
+                .iter()
+                .map(|&(before, after)| {
+                    scale.record(at(before), at(after));
+                    scale.threshold()
+                })
+                .collect::<Vec<_>>()
+        };
+        let plain = thresholds(4.0, 1.0, 0.0);
+        let half = IMPROVEMENT_RTOL * 0.5;
+        let quarter = IMPROVEMENT_RTOL * 0.25;
+        assert_eq!(plain, [half, half, quarter, quarter]);
+        // The drop from the start records nothing, however large.
+        assert_eq!(thresholds(1e30, 1.0, 0.0), plain);
+        assert_eq!(thresholds(4.0, 1.0, 1024.0), plain);
+        assert_eq!(thresholds(4.0, 1.0, -1024.0), plain);
+        let small = 2f64.powi(-20);
+        let scaled: Vec<f64> = plain.iter().map(|t| t * small).collect();
+        assert_eq!(thresholds(4.0, small, 0.0), scaled);
+    }
+
+    #[test]
+    fn success_scale_floors_at_the_first_value_below_the_start() {
+        let mut scale = SuccessScale::new(Some(-2.0));
+        assert_eq!(scale.floor, f64::MIN_POSITIVE);
+        scale.record(-2.0, f64::NAN);
+        scale.record(-2.0, -1.0);
+        assert_eq!(scale.threshold(), IMPROVEMENT_RTOL * f64::MIN_POSITIVE);
+        scale.record(-2.0, -250.0);
+        assert_eq!(scale.floor, f64::EPSILON * 250.0);
+        assert_eq!(scale.threshold(), IMPROVEMENT_RTOL * scale.floor);
+        scale.record(-250.0, -3000.0);
+        scale.record(-3000.0, -3000.0);
+        assert_eq!(scale.floor, f64::EPSILON * 250.0);
+        assert_eq!(scale.threshold(), IMPROVEMENT_RTOL * 2750.0);
+        for first in [0.0, -0.0, 1e-300, -5e-324] {
+            let mut tiny = SuccessScale::new(Some(1.0));
+            tiny.record(1.0, first);
+            assert_eq!(tiny.floor, f64::MIN_POSITIVE, "{first:e}");
+        }
+        for start in [None, Some(f64::NAN), Some(f64::INFINITY)] {
+            let mut scale = SuccessScale::new(start);
+            scale.record(5.0, 4.0);
+            assert_eq!(scale.floor, f64::EPSILON * 4.0, "{start:?}");
+            assert_eq!(scale.threshold(), IMPROVEMENT_RTOL, "{start:?}");
+        }
+    }
+
+    #[test]
+    fn values_only_run_ignores_the_scale_of_the_objective() {
+        // A power of two rescales every value, and so every gain, success
+        // threshold and the run's unit, exactly; a descent's first trial
+        // follows the box, and the restart arm and the surrogate take values
+        // in the unit, so a rescaled run asks the same points to the end of
+        // its budget. At 2^-40 the archive's spread lies below the
+        // surrogate's floor in absolute terms.
+        fn small(x: ArrayView1<f64>) -> f64 {
+            rastrigin(x) * 2f64.powi(-20)
+        }
+        fn tiny(x: ArrayView1<f64>) -> f64 {
+            rastrigin(x) * 2f64.powi(-40)
+        }
+        fn large(x: ArrayView1<f64>) -> f64 {
+            rastrigin(x) * 2f64.powi(20)
+        }
+        let trace = |f: fn(ArrayView1<f64>) -> f64, dim: usize, budget: usize| {
+            let obj = Traced::new(-5.12, 5.12, dim, f);
+            let ledger = BudgetLedger::new(budget, dim);
+            let budgeted = BudgetedObjective {
+                inner: &obj,
+                ledger: &ledger,
+            };
+            let start = Array1::from_shape_fn(dim, |i| 1.1 + 0.29 * (i % 12) as f64);
+            budgeted.eval(start.view());
+            let mut states = ArmStates::default();
+            run_values_only_portfolio::<_, ShiftQuadratic>(
+                &budgeted,
+                &ledger,
+                &mut states,
+                5,
+                budget,
+            );
+            (obj.points(), states.turns)
+        };
+        // Short of the opening budget at 20 dimensions, past it at 10.
+        let mut arms = Vec::new();
+        for (dim, budget) in [(10usize, 1000usize), (20, 2000)] {
+            let (plain, turns) = trace(rastrigin, dim, budget);
+            arms.extend(turns.iter().map(|turn| turn.0));
+            for f in [small as fn(ArrayView1<f64>) -> f64, tiny, large] {
+                let (points, scaled_turns) = trace(f, dim, budget);
+                assert_eq!(points, plain, "{dim}-D at {budget}");
+                assert_eq!(scaled_turns, turns, "{dim}-D at {budget}");
+            }
+        }
+        for arm in [ArmKind::Explore, ArmKind::Surrogate] {
+            assert!(arms.contains(&arm), "no {arm:?} turn");
+        }
+    }
+
+    #[test]
+    fn values_only_descent_converges_as_deep_under_an_added_constant() {
+        // The slow test compares each decrease with a few units in the last
+        // place of the value, so a constant that makes the values larger
+        // coarsens the depth only to their resolution. The Hessian of this
+        // bowl vanishes at its minimum, so the decreases shrink slowly there.
+        fn valley(x: ArrayView1<f64>) -> f64 {
+            x.iter()
+                .enumerate()
+                .map(|(i, v)| (1 + i) as f64 * (v - 0.3).abs().powf(1.5))
+                .sum()
+        }
+        fn shifted(x: ArrayView1<f64>) -> f64 {
+            16384.0 + valley(x)
+        }
+        let depth = |f: fn(ArrayView1<f64>) -> f64, shift: f64| {
+            let dim = 4;
+            let obj = Traced::new(-2.0, 2.0, dim, f);
+            let ledger = BudgetLedger::new(4000, dim);
+            let budgeted = BudgetedObjective {
+                inner: &obj,
+                ledger: &ledger,
+            };
+            let start = Array1::from_shape_fn(dim, |i| if i % 2 == 0 { -1.2 } else { 1.0 });
+            budgeted.eval(start.view());
+            let mut states = ArmStates {
+                values_only: true,
+                ..ArmStates::default()
+            };
+            while ledger.remaining() > 0 && states.qn.as_ref().is_none_or(|qn| !qn.engine.is_done())
+            {
+                run_qn_arm(&budgeted, &ledger, &mut states, 50, 3, true);
+            }
+            assert!(ledger.remaining() > 0, "shift {shift}: never converged");
+            ledger.best_get() - shift
+        };
+        for (f, shift) in [
+            (valley as fn(ArrayView1<f64>) -> f64, 0.0),
+            (shifted, 16384.0),
+        ] {
+            let gap = depth(f, shift);
+            let resolution = f64::EPSILON * shift.max(1.0);
+            assert!(
+                gap <= 16.0 * resolution,
+                "shift {shift}: stopped {gap} above the minimum"
+            );
+        }
+    }
+
+    #[test]
+    fn values_only_opening_ends_once_its_recent_gains_fall_to_a_sliver() {
+        // Along Rosenbrock's valley each slice gains a little less than the
+        // one before, so every slice would beat the success threshold that
+        // its predecessor sets until the descent converged. The opening
+        // ends at the first slice that gains no more than a sliver of the
+        // largest of its last few gains from below the start's value, or
+        // after which its last few slices together gain no more than a
+        // sliver of its largest such gain; the first slice from below the
+        // start is held to the gain from it. A slice that gains less than
+        // a sliver of the largest gain does not end it while the slices
+        // just before it gained more.
+        let (dim, budget) = (10usize, 2000usize);
+        let obj = Traced::new(-2.0, 2.0, dim, rosenbrock);
+        let ledger = BudgetLedger::new(budget, dim);
+        let budgeted = BudgetedObjective {
+            inner: &obj,
+            ledger: &ledger,
+        };
+        let start = Array1::from_shape_fn(dim, |i| if i % 2 == 0 { -1.2 } else { 1.0 });
+        budgeted.eval(start.view());
+        let mut states = ArmStates::default();
+        run_values_only_portfolio::<_, ShiftQuadratic>(&budgeted, &ledger, &mut states, 3, budget);
+        let slice = values_only_slice(dim, budget);
+        let end = states.turns[0].1;
+        assert_eq!((end - 1) % slice, 0, "the opening converged at {end}");
+        let values: Vec<f64> = obj.points().iter().map(|x| rosenbrock(x.view())).collect();
+        let best = |n: usize| values[..n].iter().copied().fold(f64::INFINITY, f64::min);
+        let gains: Vec<f64> = (1..end)
+            .step_by(slice)
+            .map(|from| best(from) - best(from + slice))
+            .collect();
+        let (from_start, rest) = gains.split_first().expect("an opening slice");
+        let (last, kept) = rest.split_last().expect("two opening slices");
+        let largest = |gains: &[f64]| match gains {
+            [] => *from_start,
+            gains => gains.iter().copied().fold(0.0f64, f64::max),
+        };
+        let recent =
+            |k: usize| IMPROVEMENT_RTOL * largest(&kept[k.saturating_sub(OPENING_GAINS)..k]);
+        let all = |k: usize| IMPROVEMENT_RTOL * largest(&kept[..k]);
+        let span = |k: usize, gain: f64| {
+            kept[k.saturating_sub(OPENING_SPAN - 1)..k]
+                .iter()
+                .sum::<f64>()
+                + gain
+        };
+        for (k, &gain) in kept.iter().enumerate() {
+            assert!(gain > recent(k), "slice {k} kept {gain}");
+            assert!(span(k, gain) > all(k), "slice {k} kept after a creep");
+        }
+        assert!(
+            kept.iter().enumerate().any(|(k, &gain)| gain <= all(k)),
+            "no slow slice was kept"
+        );
+        let n = kept.len();
+        assert!(
+            *last <= recent(n) || span(n, *last) <= all(n),
+            "ended on {last}"
+        );
+        assert!(*last > 0.0, "the last slice still gained");
+    }
+
+    #[test]
+    fn values_only_opening_goes_on_from_where_cma_leaves_a_stuck_start() {
+        // From behind a sentinel every neighbour of the start shares its
+        // value and the descent stops at once; from behind a steep wall its
+        // first curvature pair spans the wall and it stalls, though a
+        // stencil point may still lower the incumbent a little. CMA-ES
+        // takes a slice before any phase, and the opening then converges
+        // from the incumbent it leaves as it does from a regular start.
+        fn sentinel(x: ArrayView1<f64>) -> f64 {
+            if x[0] > 1.8 { 1e30 } else { rosenbrock(x) }
+        }
+        fn wall(x: ArrayView1<f64>) -> f64 {
+            1e22 * (x[0] - 1.8).max(0.0).powi(2) + rosenbrock(x)
+        }
+        let dim = 10usize;
+        let start = Array1::from_shape_fn(dim, |i| match i {
+            0 => 2.0,
+            _ if i % 2 == 0 => -1.2,
+            _ => 1.0,
+        });
+        let starts: [(&str, fn(ArrayView1<f64>) -> f64); 2] =
+            [("sentinel", sentinel), ("wall", wall)];
+        for ((name, f), budget) in starts.into_iter().flat_map(|s| [(s, 1000usize), (s, 5000)]) {
+            assert!(budget >= QN_AFFORDABLE_GRADIENTS * dim * (dim + 1));
+            let slice = values_only_slice(dim, budget);
+            let obj = Traced::new(-2.0, 2.0, dim, f);
+            let ledger = BudgetLedger::new(budget, dim);
+            let budgeted = BudgetedObjective {
+                inner: &obj,
+                ledger: &ledger,
+            };
+            budgeted.eval(start.view());
+            let mut states = ArmStates::default();
+            run_values_only_portfolio::<_, ShiftQuadratic>(
+                &budgeted,
+                &ledger,
+                &mut states,
+                3,
+                budget,
+            );
+            let (arm, from, _) = states.turns[0];
+            assert_eq!(arm, ArmKind::Cma, "{name} at {budget}");
+            assert!(
+                from <= 1 + 2 * slice,
+                "{name} at {budget}: CMA-ES first played at {from}"
+            );
+            let best = ledger.best_get();
+            assert!(best < 1e-8, "{name} at {budget}: {best}");
+        }
     }
 }

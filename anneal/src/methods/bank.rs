@@ -1,7 +1,8 @@
 //! A population held apart by an annealed distance, after conformational space
 //! annealing.
 //!
-//! Lee, Lee and Scheraga, arXiv cond-mat/0307690.
+//! Lee, Lee and Lee, Phys. Rev. Lett. 91, 080201 (2003), arXiv
+//! cond-mat/0307690.
 //!
 //! This is the mechanism behind the only published results that solve the hard
 //! Lennard-Jones sizes reliably: ten independent runs finding every known global
@@ -64,7 +65,7 @@ pub struct Bank {
     members: Vec<Member>,
     /// The seeding population, kept unchanged for the whole run.
     ///
-    /// Lee, Lee and Scheraga keep a copy of the first bank and draw
+    /// Lee, Lee and Lee keep a copy of the first bank and draw
     /// perturbation partners from "either the first bank or the bank". It is
     /// not a detail. Without it every member is free to descend, and at 75
     /// points a bank of thirty ended holding structures between -396.28 and
@@ -158,17 +159,17 @@ impl Bank {
             .filter(|(_, d)| d.is_finite())
             .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
-        if let Some((i, d)) = nearest {
-            if d <= self.dcut {
-                self.members[i].hits += 1;
-                return if energy < self.members[i].energy {
-                    self.members[i].state = state.to_owned();
-                    self.members[i].energy = energy;
-                    Admission::Improved(i)
-                } else {
-                    Admission::Duplicate(i)
-                };
-            }
+        if let Some((i, d)) = nearest
+            && d <= self.dcut
+        {
+            self.members[i].hits += 1;
+            return if energy < self.members[i].energy {
+                self.members[i].state = state.to_owned();
+                self.members[i].energy = energy;
+                Admission::Improved(i)
+            } else {
+                Admission::Duplicate(i)
+            };
         }
 
         self.novel += 1;
@@ -296,7 +297,7 @@ impl Bank {
 
     /// Raises the cap so a deadlock injection can enlarge both banks.
     ///
-    /// Lee, Lee and Scheraga add fifty random minima to the bank *and*
+    /// Lee, Lee and Lee add fifty random minima to the bank *and*
     /// the first bank after three idle iterations, and reset `Dcut` to
     /// `Dave/2`. The first bank has to grow with the working bank or
     /// the injection is only a working-set refresh.
@@ -370,6 +371,20 @@ mod tests {
                 .any(|m| (m.state[0] - 10.0).abs() < 1e-12),
             "the distant member was evicted by a near-copy"
         );
+    }
+
+    /// A child can lose to the member it was generated from and still replace
+    /// a different member it resembles. The source member stays.
+    #[test]
+    fn a_worse_child_replaces_the_member_it_resembles_and_leaves_its_source() {
+        let mut b = Bank::new(2, 1.0);
+        assert!(b.seed(point(0.0).view(), -10.0));
+        assert!(b.seed(point(10.0).view(), -9.0));
+        let admission = b.offer(point(10.2).view(), -9.5, line);
+        assert_eq!(admission, Admission::Improved(1));
+        assert!((b.members()[0].energy + 10.0).abs() < 1e-12);
+        assert!((b.members()[0].state[0]).abs() < 1e-12);
+        assert!((b.members()[1].energy + 9.5).abs() < 1e-12);
     }
 
     #[test]

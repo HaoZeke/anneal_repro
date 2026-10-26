@@ -7,8 +7,27 @@ use rand::rngs::StdRng;
 
 use crate::cool::Cooling;
 use crate::history::{EpochLine, History, State};
-use crate::sampler::Sampler;
+use crate::sampler::{Sampler, improves};
 use crate::variant::SaVariant;
+
+/// The Halton points of `bounds`, except that an axis with an infinite wall,
+/// which has no uniform measure, holds every point on its finite wall, or at
+/// zero when both walls are infinite.
+fn qmc_starts(bounds: &eindir_core::Bounds<f64>, n: usize, skip: u64) -> ndarray::Array2<f64> {
+    let (low, high): (Vec<f64>, Vec<f64>) = bounds
+        .low
+        .iter()
+        .zip(&bounds.high)
+        .map(|(&lo, &hi)| match (lo.is_finite(), hi.is_finite()) {
+            (true, true) => (lo, hi),
+            (true, false) => (lo, lo),
+            (false, true) => (hi, hi),
+            (false, false) => (0.0, 0.0),
+        })
+        .unzip();
+    let finite = eindir_core::Bounds::new(low.into(), high.into(), 0.0);
+    eindir_core::low_discrepancy_points(&finite, n, skip)
+}
 
 /// Deterministic positive Halton skip derived from a run seed.
 pub fn qmc_skip_from_seed(seed: u64) -> u64 {
@@ -18,26 +37,56 @@ pub fn qmc_skip_from_seed(seed: u64) -> u64 {
 fn drive_rs<S: Sampler<f64>>(
     sampler: &S,
     cooling: &dyn Cooling<f64>,
-    mut state: State,
+    state: State,
     n_epochs: usize,
     steps_per_epoch: usize,
     rng: &mut StdRng,
 ) -> History {
+    drive_rs_capped(
+        sampler,
+        cooling,
+        state,
+        n_epochs,
+        steps_per_epoch,
+        rng,
+        usize::MAX,
+    )
+}
+
+/// The driver loop, stopped after `max_steps` proposals. An epoch the cap
+/// cuts short is recorded with the steps it took; later epochs are not run.
+fn drive_rs_capped<S: Sampler<f64>>(
+    sampler: &S,
+    cooling: &dyn Cooling<f64>,
+    mut state: State,
+    n_epochs: usize,
+    steps_per_epoch: usize,
+    rng: &mut StdRng,
+    max_steps: usize,
+) -> History {
     let init_pair = state.best.clone();
     let mut history = History::with_capacity(n_epochs, init_pair);
+    let mut steps_left = max_steps;
 
     for epoch in 0..n_epochs {
+        if steps_left == 0 || crate::caller_stop::raised() {
+            break;
+        }
         let temp = cooling.temperature(epoch);
         let mut accepted: usize = 0;
         let mut rejected: usize = 0;
 
-        for _ in 0..steps_per_epoch {
+        for _ in 0..steps_per_epoch.min(steps_left) {
+            if crate::caller_stop::raised() {
+                break;
+            }
             if sampler.step(&mut state, epoch, rng) {
                 accepted += 1;
             } else {
                 rejected += 1;
             }
         }
+        steps_left -= accepted + rejected;
 
         history.epochs.push(EpochLine {
             epoch,
@@ -48,8 +97,14 @@ fn drive_rs<S: Sampler<f64>>(
         });
     }
 
+    history.refresh_stationarity_flags();
     history.best = state.best;
     history
+}
+
+/// Proposals left once the start has been charged against `max_evals`.
+fn steps_within(max_evals: Option<usize>) -> usize {
+    max_evals.map_or(usize::MAX, |cap| cap.saturating_sub(1))
 }
 
 /// Runs the Metropolis-Hastings SA driver for `n_epochs` epochs of
@@ -99,6 +154,44 @@ where
 {
     let cooling = variant.cool.clone();
     run_rs(variant, &cooling, n_epochs, steps_per_epoch, seed)
+}
+
+/// Drives a `SaVariant` from `x0` when one is supplied, else from a uniform
+/// draw on the objective's bounds. The start costs one evaluation, so the run
+/// makes `1 + n_epochs * steps_per_epoch` objective calls, or `max_evals`
+/// when that is smaller.
+pub fn run_rs_variant_from<O, C, N, M, A>(
+    variant: SaVariant<f64, O, C, N, M, A>,
+    n_epochs: usize,
+    steps_per_epoch: usize,
+    seed: u64,
+    x0: Option<ndarray::Array1<f64>>,
+    max_evals: Option<usize>,
+) -> History
+where
+    O: eindir_core::Objective<f64> + Send + Sync,
+    C: Cooling<f64> + Clone,
+    N: crate::neigh::Neighborhood<f64>,
+    M: crate::movekernel::MoveKernel<f64>,
+    A: crate::accept::AcceptRule<f64>,
+{
+    let cooling = variant.cool.clone();
+    let mut rng = StdRng::seed_from_u64(seed);
+    let state = match x0 {
+        Some(x0) => variant
+            .initial_state_from_position(x0)
+            .expect("SaVariant constructs a state from any position"),
+        None => variant.initial_state(&mut rng),
+    };
+    drive_rs_capped(
+        &variant,
+        &cooling,
+        state,
+        n_epochs,
+        steps_per_epoch,
+        &mut rng,
+        steps_within(max_evals),
+    )
 }
 
 /// Resumable variant driver: runs epochs `[start_epoch, start_epoch + n_epochs)`
@@ -152,6 +245,7 @@ where
             best_val: state.best.val,
         });
     }
+    history.refresh_stationarity_flags();
     history.best = state.best.clone();
     (history, state.cur)
 }
@@ -172,41 +266,287 @@ where
     M: crate::movekernel::MoveKernel<f64>,
     A: crate::accept::AcceptRule<f64>,
 {
+    run_rs_qmc_variant_from(
+        variant,
+        n_starts,
+        n_epochs,
+        steps_per_epoch,
+        seed,
+        None,
+        None,
+    )
+}
+
+/// [`run_rs_qmc_variant`] with `x0`, when supplied, in place of the first
+/// low-discrepancy start. `max_evals`, when supplied, is split as evenly as
+/// possible over the starts, each start's share counting its first
+/// evaluation; a start whose share is zero is not run.
+pub fn run_rs_qmc_variant_from<O, C, N, M, A>(
+    variant: SaVariant<f64, O, C, N, M, A>,
+    n_starts: usize,
+    n_epochs: usize,
+    steps_per_epoch: usize,
+    seed: u64,
+    x0: Option<ndarray::Array1<f64>>,
+    max_evals: Option<usize>,
+) -> History
+where
+    O: eindir_core::Objective<f64> + Send + Sync,
+    C: Cooling<f64> + Clone,
+    N: crate::neigh::Neighborhood<f64>,
+    M: crate::movekernel::MoveKernel<f64>,
+    A: crate::accept::AcceptRule<f64>,
+{
     let cooling = variant.cool.clone();
     let n_starts = n_starts.max(1);
-    let starts = eindir_core::low_discrepancy_points(
-        variant.obj.bounds(),
-        n_starts,
-        qmc_skip_from_seed(seed),
-    );
+    let mut starts = qmc_starts(variant.obj.bounds(), n_starts, qmc_skip_from_seed(seed));
+    if let Some(x0) = x0 {
+        starts.row_mut(0).assign(&x0);
+    }
     // Serial multi-start: Python objectives cannot be driven from Rayon
     // without GIL deadlock. Native multi-walker scaling lives in dmc_pop.
     let mut best_history = None;
     for idx in 0..n_starts {
+        let share = max_evals.map(|cap| cap / n_starts + usize::from(idx < cap % n_starts));
+        if share == Some(0) {
+            break;
+        }
         let start = starts.row(idx);
-        let pos = variant.obj.bounds().clip(start);
-        let val = variant.obj.eval(pos.view());
-        let pair = eindir_core::FPair { pos, val };
-        let state = State {
-            cur: pair.clone(),
-            best: pair,
-        };
+        let state = variant
+            .initial_state_from_position(start.to_owned())
+            .expect("SaVariant constructs a state from any position");
         let chain_seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(idx as u64 + 1));
         let mut rng = StdRng::seed_from_u64(chain_seed);
-        let history = drive_rs(
+        let history = drive_rs_capped(
             &variant,
             &cooling,
             state,
             n_epochs,
             steps_per_epoch,
             &mut rng,
+            steps_within(share),
         );
         if best_history
             .as_ref()
-            .is_none_or(|best: &History| history.best.val < best.best.val)
+            .is_none_or(|best: &History| improves(history.best.val, best.best.val))
         {
             best_history = Some(history);
         }
     }
     best_history.expect("n_starts.max(1) guarantees at least one chain")
+}
+
+/// [`run_rs_variant_from`] with no evaluation cap.
+pub fn run_rs_variant_at<O, C, N, M, A>(
+    variant: SaVariant<f64, O, C, N, M, A>,
+    n_epochs: usize,
+    steps_per_epoch: usize,
+    seed: u64,
+    x0: Option<ndarray::Array1<f64>>,
+) -> History
+where
+    O: eindir_core::Objective<f64> + Send + Sync,
+    C: Cooling<f64> + Clone,
+    N: crate::neigh::Neighborhood<f64>,
+    M: crate::movekernel::MoveKernel<f64>,
+    A: crate::accept::AcceptRule<f64>,
+{
+    run_rs_variant_from(variant, n_epochs, steps_per_epoch, seed, x0, None)
+}
+
+/// [`run_rs_variant_from`] with the start before the schedule lengths.
+pub fn run_rs_variant_start<O, C, N, M, A>(
+    variant: SaVariant<f64, O, C, N, M, A>,
+    start: Option<ndarray::Array1<f64>>,
+    n_epochs: usize,
+    steps_per_epoch: usize,
+    seed: u64,
+) -> History
+where
+    O: eindir_core::Objective<f64> + Send + Sync,
+    C: Cooling<f64> + Clone,
+    N: crate::neigh::Neighborhood<f64>,
+    M: crate::movekernel::MoveKernel<f64>,
+    A: crate::accept::AcceptRule<f64>,
+{
+    run_rs_variant_from(variant, n_epochs, steps_per_epoch, seed, start, None)
+}
+
+/// [`run_rs_variant_from`] with the start after the seed.
+pub fn run_rs_variant_from_position<O, C, N, M, A>(
+    variant: SaVariant<f64, O, C, N, M, A>,
+    n_epochs: usize,
+    steps_per_epoch: usize,
+    seed: u64,
+    start: Option<ndarray::Array1<f64>>,
+) -> History
+where
+    O: eindir_core::Objective<f64> + Send + Sync,
+    C: Cooling<f64> + Clone,
+    N: crate::neigh::Neighborhood<f64>,
+    M: crate::movekernel::MoveKernel<f64>,
+    A: crate::accept::AcceptRule<f64>,
+{
+    run_rs_variant_from(variant, n_epochs, steps_per_epoch, seed, start, None)
+}
+
+/// [`run_rs_qmc_variant_from`] with the anchor before the start count.
+pub fn run_rs_qmc_variant_start<O, C, N, M, A>(
+    variant: SaVariant<f64, O, C, N, M, A>,
+    start: Option<ndarray::Array1<f64>>,
+    n_starts: usize,
+    n_epochs: usize,
+    steps_per_epoch: usize,
+    seed: u64,
+) -> History
+where
+    O: eindir_core::Objective<f64> + Send + Sync,
+    C: Cooling<f64> + Clone,
+    N: crate::neigh::Neighborhood<f64>,
+    M: crate::movekernel::MoveKernel<f64>,
+    A: crate::accept::AcceptRule<f64>,
+{
+    run_rs_qmc_variant_from(
+        variant,
+        n_starts,
+        n_epochs,
+        steps_per_epoch,
+        seed,
+        start,
+        None,
+    )
+}
+
+/// [`run_rs_qmc_variant_from`] with the anchor after the seed.
+pub fn run_rs_qmc_variant_from_position<O, C, N, M, A>(
+    variant: SaVariant<f64, O, C, N, M, A>,
+    n_starts: usize,
+    n_epochs: usize,
+    steps_per_epoch: usize,
+    seed: u64,
+    anchor: Option<ndarray::Array1<f64>>,
+) -> History
+where
+    O: eindir_core::Objective<f64> + Send + Sync,
+    C: Cooling<f64> + Clone,
+    N: crate::neigh::Neighborhood<f64>,
+    M: crate::movekernel::MoveKernel<f64>,
+    A: crate::accept::AcceptRule<f64>,
+{
+    run_rs_qmc_variant_from(
+        variant,
+        n_starts,
+        n_epochs,
+        steps_per_epoch,
+        seed,
+        anchor,
+        None,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drive_rs_capped;
+    use crate::cool::{Cooling, ReciprocalCool};
+    use crate::history::State;
+    use crate::sampler::Sampler;
+    use eindir_core::FPair;
+    use ndarray::Array1;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct Halt {
+        stop: Arc<AtomicBool>,
+        steps: AtomicUsize,
+    }
+
+    impl Sampler<f64> for Halt {
+        fn initial_state<R: rand::Rng>(&self, _rng: &mut R) -> State {
+            let pos = Array1::zeros(1);
+            let pair = FPair { pos, val: 1.0 };
+            State {
+                cur: pair.clone(),
+                best: pair,
+            }
+        }
+
+        fn step<R: rand::Rng>(&self, state: &mut State, _epoch: usize, _rng: &mut R) -> bool {
+            let n = self.steps.fetch_add(1, Ordering::SeqCst);
+            if n + 1 >= 6 {
+                self.stop.store(true, Ordering::SeqCst);
+            }
+            assert!(n < 20, "the driver kept stepping after the stop ({n})");
+            state.cur.val = 1.0 / (n as f64 + 2.0);
+            if state.cur.val < state.best.val {
+                state.best.val = state.cur.val;
+                state.best.pos = state.cur.pos.clone();
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn caller_stop_ends_the_sa_driver() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let sampler = Halt {
+            stop: Arc::clone(&stop),
+            steps: AtomicUsize::new(0),
+        };
+        let _bound = crate::caller_stop::Bind::new(stop);
+        let cooling = ReciprocalCool::new(1.0);
+        let mut rng = StdRng::seed_from_u64(1);
+        let state = sampler.initial_state(&mut rng);
+        let history = drive_rs_capped(&sampler, &cooling, state, 40, 50, &mut rng, 10_000);
+        let steps = sampler.steps.load(Ordering::SeqCst);
+        assert!(steps <= 20, "steps {steps}");
+        assert!(history.best.val < 1.0);
+        assert_eq!(history.best.pos.len(), 1);
+        let _ = cooling.temperature(0);
+    }
+
+    #[test]
+    fn an_idle_stop_does_not_change_sa_steps() {
+        fn once(bound: bool) -> (usize, f64) {
+            struct Count {
+                steps: AtomicUsize,
+            }
+            impl Sampler<f64> for Count {
+                fn initial_state<R: rand::Rng>(&self, _rng: &mut R) -> State {
+                    let pos = Array1::from_elem(1, 0.25);
+                    let pair = FPair { pos, val: 0.25 };
+                    State {
+                        cur: pair.clone(),
+                        best: pair,
+                    }
+                }
+                fn step<R: rand::Rng>(
+                    &self,
+                    state: &mut State,
+                    _epoch: usize,
+                    rng: &mut R,
+                ) -> bool {
+                    self.steps.fetch_add(1, Ordering::SeqCst);
+                    let draw: f64 = rng.random();
+                    state.cur.val = draw;
+                    if draw < state.best.val {
+                        state.best.val = draw;
+                    }
+                    draw < 0.5
+                }
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let _guard = bound.then(|| crate::caller_stop::Bind::new(stop));
+            let sampler = Count {
+                steps: AtomicUsize::new(0),
+            };
+            let cooling = ReciprocalCool::new(2.0);
+            let mut rng = StdRng::seed_from_u64(9);
+            let state = sampler.initial_state(&mut rng);
+            let history = drive_rs_capped(&sampler, &cooling, state, 3, 7, &mut rng, 100);
+            (sampler.steps.load(Ordering::SeqCst), history.best.val)
+        }
+        assert_eq!(once(false), once(true));
+    }
 }

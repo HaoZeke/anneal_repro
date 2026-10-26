@@ -267,25 +267,19 @@ def log_cool(t_init, k0, epoch):
     return t_init * np.log(k0) / np.log(epoch + k0)
 
 
-def metad_gamma_from_qv(q_v):
-    """Derive the well-tempered MetaD gamma from the Tsallis visiting q_v.
+DEFAULT_METAD_GAMMA = 8.0
 
-    The GSA-MetaD pairing argument: q_v controls the heavy-tail of the
-    visiting distribution; gamma controls the asymptotic flattening of
-    F. Both encode "how far above the typical T the kernel pretends to
-    be". Tsallis-q-Gaussian visiting at q_v has effective temperature
-    T_eff = T * (q_v - 1)^(-1) (Tsallis & Stariolo 1996,
-    doi:10.1016/S0378-4371(96)00271-3); requiring this to match the
-    well-tempered effective T (Barducci/Bussi/Parrinello 2008,
-    doi:10.1103/PhysRevLett.100.020603, T_eff = gamma * T) gives
-    gamma = 1/(q_v - 1). q_v -> 1+ recovers
-    Boltzmann (gamma -> infinity, no flattening); larger q_v gives
-    smaller gamma (more aggressive flattening).
 
-    Clamped to [2, 50]: gamma <= 1 is unphysical (negative bias drift),
-    gamma > 50 collapses to no flattening at all and is observationally
-    indistinguishable from gamma = 50."""
-    return float(min(50.0, max(2.0, 1.0 / max(q_v - 1.0, 0.05))))
+def metad_gamma_from_qv(_q_v):
+    """Return the independent default MetaD bias factor.
+
+    The Tsallis visiting index and the well-tempered MetaD bias factor
+    parameterize different kernels. Their effective-temperature scales are
+    not interchangeable, and ``1 / (q_v - 1)`` falls below the required
+    ``gamma > 1`` domain for ``q_v > 2``. Keep the compatibility helper for
+    existing driver signatures while leaving MetaD tuning independent.
+    """
+    return DEFAULT_METAD_GAMMA
 
 
 def tsallis_cool(t_init, q_v, epoch):
@@ -932,7 +926,7 @@ def _laplace_third_moment_correction(nll_fn, params_map, h=0.05):
     derivative of the negative log posterior at the MAP via central
     differences, then return a skew-correction shift
 
-      delta_k = - (psi_kkk / psi_kk^2) / 6
+      delta_k = - psi_kkk / (2 psi_kk^2)
 
     where psi denotes derivatives of the NLL at the MAP. The shift
     catches asymmetry that basic Laplace ignores; on symmetric
@@ -964,7 +958,7 @@ def _laplace_third_moment_correction(nll_fn, params_map, h=0.05):
         if d2 <= 0:
             deltas.append(0.0)
             continue
-        deltas.append(-d3 / (6.0 * d2 * d2))
+        deltas.append(-d3 / (2.0 * d2 * d2))
     return deltas
 
 
@@ -1381,7 +1375,7 @@ def bgsa_metad(
       q_a (acceptance) <- q_map (Andricioaei & Straub 1996 GSA pairing)
       metad_sigma      <- sigma_rw (bias-bump width matches proposal)
       metad_w0         <- 0.05 * t_map (bump height scales with T)
-      metad_gamma      <- 1 / (q_map - 1) (Tsallis-coherent coupling)
+      metad_gamma      <- DEFAULT_METAD_GAMMA (independent MetaD tuning)
     `w0_decay_exp` enables the adaptive diminishing-deposition
     schedule from design pass 19 (Theorem 7' open problem 3): set
     to 1/3 for the K^{-1/3} decay that pushes the equilibration
@@ -1567,7 +1561,8 @@ def select_bgsa_driver(features, q_map):
     Returns the driver name string that bgsa_auto should call."""
     grad_sens = features["grad_sens"]
     cv = features["best_val_cv"]
-    if grad_sens > 0.4 and cv < 0.5:
+    sigma_sens = features["sigma_sens"]
+    if grad_sens > 0.4 and grad_sens > 3.0 * max(sigma_sens, 1e-12):
         return "bgsa"
     if cv > 1.0:
         return "bgsa_pt_metad"
@@ -1589,6 +1584,14 @@ def make_noisy_objective(noise_sigma):
     return noisy, lambda: counter[0]
 
 
+def _log_pseudo_marginal_weight(f_mean, temperature, sigma_F, n_eval_per_step):
+    """Log of the positive unbiased Boltzmann-weight estimator."""
+    variance_correction = sigma_F * sigma_F / (
+        2.0 * n_eval_per_step * temperature * temperature
+    )
+    return -f_mean / temperature - variance_correction
+
+
 def pmsa_metad(
     seed,
     n_epochs,
@@ -1607,11 +1610,16 @@ def pmsa_metad(
 ):
     """Issue 004 -- pseudo-marginal SA + MetaD for noisy F.
 
-    Andrieu & Roberts 2009 PM-MH (doi:10.1214/07-AOS574): replace
-    F(x) with an unbiased estimator F_hat(x) = mean(noisy_fn(x) over
-    n_eval_per_step repeats). The acceptance ratio under F_hat targets
-    the same posterior as under exact F, asymptotically as
-    n_eval -> infinity.
+    Andrieu & Roberts 2009 PM-MH (doi:10.1214/07-AOS574): use a positive
+    unbiased estimator of the Boltzmann target, not an unbiased estimator
+    of the energy. For Gaussian observations with known standard deviation
+    ``sigma_F``, the mean of ``n_eval_per_step`` observations gives
+
+        E[exp(-mean(F_hat) / T - sigma_F^2 / (2 n T^2))] = exp(-F / T).
+
+    The auxiliary estimate is accepted with the ordinary Metropolis ratio.
+    Tsallis acceptance does not preserve this pseudo-marginal target, so
+    ``q_a`` must be one; ``q_v`` remains the visiting/cooling parameter.
 
     For finite n_eval, the chain stationary distribution sits in a
     sigma_F^2 / n_eval neighbourhood of the noiseless target
@@ -1631,7 +1639,13 @@ def pmsa_metad(
     from metad_helpers import WellTemperedBias
 
     if q_a is None:
-        q_a = q_v
+        q_a = 1.0
+    if not np.isclose(q_a, 1.0):
+        raise ValueError("pseudo-marginal acceptance requires q_a == 1")
+    if sigma_F < 0.0 or not np.isfinite(sigma_F):
+        raise ValueError("sigma_F must be finite and non-negative")
+    if n_eval_per_step < 1:
+        raise ValueError("n_eval_per_step must be positive")
     rng = np.random.default_rng(seed)
     bias = WellTemperedBias(
         LOW, HIGH, sigma=metad_sigma, w0=metad_w0, gamma=metad_gamma
@@ -1640,6 +1654,11 @@ def pmsa_metad(
     def f_hat(x):
         return float(np.mean([noisy_fn(x) for _ in range(n_eval_per_step)]))
 
+    def log_target_estimate(f_mean, temperature, bias_value):
+        return _log_pseudo_marginal_weight(
+            f_mean, temperature, sigma_F, n_eval_per_step
+        ) - bias_value / temperature
+
     cur = low_discrepancy_init(rng, 1, LOW, HIGH)[0]
     cur_v = f_hat(cur)
     best = cur_v
@@ -1647,14 +1666,19 @@ def pmsa_metad(
     accept_count = 0
     for epoch in range(n_epochs):
         T = tsallis_cool(t_init, q_v, epoch)
-        q_a_eff = 1.0 + (q_a - 1.0) * T / max(t_init, 1e-12)
         for _ in range(k_inner):
             prop = np.clip(gaussian_propose(rng, cur, sigma_rw), LOW, HIGH)
             pv = f_hat(prop)
             n_calls += n_eval_per_step
-            cur_aug = cur_v + bias.potential(bias.cv(cur))
-            prop_aug = pv + bias.potential(bias.cv(prop))
-            if rng.random() < tsallis_accept_prob(prop_aug - cur_aug, T, q_a_eff):
+            cur_log_target = log_target_estimate(
+                cur_v, T, bias.potential(bias.cv(cur))
+            )
+            prop_log_target = log_target_estimate(
+                pv, T, bias.potential(bias.cv(prop))
+            )
+            if rng.random() < _log_accept_probability(
+                prop_log_target - cur_log_target
+            ):
                 cur, cur_v = prop, pv
                 accept_count += 1
                 if pv < best:
@@ -1738,7 +1762,7 @@ def continuous_time_tempering(
         for _ in range(k_inner):
             grad = OBJ_GRAD(cur_x)
             noise = rng.normal(0.0, 1.0, size=dim)
-            cur_x = cur_x - beta * eps_x * grad + np.sqrt(2.0 * eps_x / beta) * noise
+            cur_x = cur_x - beta * eps_x * grad + np.sqrt(2.0 * eps_x) * noise
             cur_x = np.clip(cur_x, LOW, HIGH)
             cur_v = OBJ_FN(cur_x)
             n_calls += 1
@@ -1748,8 +1772,6 @@ def continuous_time_tempering(
         # U_aug(beta) = beta * F(x) - log_prior(beta). With a uniform
         # log-prior on beta in [log_beta_min, log_beta_max] the drift
         # term reduces to -F(x) * d(beta)/d(log_beta) = -F(x) * beta.
-        cur_v = OBJ_FN(cur_x)
-        n_calls += 1
         # Symmetric RW proposal on log_beta with reflection at the
         # endpoints (instead of full Langevin to keep the integrator
         # simple at low cost).
@@ -1801,15 +1823,15 @@ def trajectory_inla_diagnostic(traj_vals):
     trajectory-INLA. Approximates the chain trajectory as an AR(1)
     latent field with sparse precision matrix Q (tridiagonal). Fits
     phi (the AR(1) coefficient) and sigma_eps (innovation SD), then
-    computes the diagonal of Q^{-1} via the Cholesky-then-Takahashi
-    recursion; the diagonal entries are the per-step marginal
-    variances sigma_t^2.
+    computes the stationary AR(1) marginal variance from the fitted
+    innovation scale. The finite-chain precision has endpoint variances
+    that are structurally different from interior values, so those endpoint
+    effects are not used as non-stationarity flags.
 
-    Returns (phi, sigma_eps, sigma_t_array, flags) where flags[t] is
-    True for any t whose sigma_t^2 deviates from the chain-mean
-    sigma^2 by > 3 standard deviations (the within-chain stationarity
-    test). Catches non-stationarity in a single chain at no extra
-    sampling cost.
+    Returns (phi, sigma_eps, sigma_t_array, flags) where flags[t] marks a
+    rolling local-mean departure from the global mean using a correlation-
+    adjusted three-standard-error threshold. Catches sustained mean shifts
+    without mistaking AR precision boundary effects for non-stationarity.
 
     References: Rue/Martino/Chopin 2009 INLA
     (doi:10.1111/j.1467-9868.2008.00700.x); Roberts/Rosenthal 2007
@@ -1832,75 +1854,80 @@ def trajectory_inla_diagnostic(traj_vals):
     if sigma_eps <= 0:
         sigma_eps = 1.0
 
-    # Tridiagonal precision matrix for AR(1):
-    #   Q[0,0] = 1/(sigma_eps^2 (1 - phi^2)) (stationary boundary)
-    #   Q[t,t] = (1 + phi^2) / sigma_eps^2 for interior
-    #   Q[t,t+1] = Q[t+1,t] = -phi / sigma_eps^2
-    # Marginal sigma_t^2 = (Q^{-1})_{tt}, computed via Takahashi
-    # recursion in O(n).
-    var_eps = sigma_eps * sigma_eps
-    diag = np.full(n, (1.0 + phi * phi) / var_eps)
-    diag[0] = 1.0 / max(var_eps * (1.0 - phi * phi), 1e-30)
-    diag[-1] = 1.0 / var_eps
-    off = np.full(n - 1, -phi / var_eps)
+    stationary_sd = sigma_eps / np.sqrt(max(1.0 - phi * phi, 1e-12))
+    sigma_t = np.full(n, stationary_sd)
 
-    # Cholesky of tridiagonal Q: lower bidiagonal L with diag d, off e.
-    d = np.empty(n)
-    e = np.empty(n - 1)
-    d[0] = np.sqrt(max(diag[0], 1e-30))
-    for t in range(1, n):
-        e[t - 1] = off[t - 1] / d[t - 1]
-        d[t] = np.sqrt(max(diag[t] - e[t - 1] ** 2, 1e-30))
-
-    # Takahashi recursion to extract diag(Q^{-1}) in O(n).
-    sigma2 = np.empty(n)
-    sigma2[-1] = 1.0 / (d[-1] ** 2)
-    for t in range(n - 2, -1, -1):
-        sigma2[t] = 1.0 / (d[t] ** 2) + (e[t] ** 2) * sigma2[t + 1]
-
-    sigma_t = np.sqrt(np.maximum(sigma2, 0.0))
-    mean_st = float(np.mean(sigma_t))
-    std_st = float(np.std(sigma_t)) if len(sigma_t) > 1 else 0.0
-    if std_st <= 0:
-        flags = np.zeros(n, dtype=bool)
-    else:
-        flags = np.abs(sigma_t - mean_st) > 3.0 * std_st
+    window = max(5, min(50, n // 10))
+    prefix = np.concatenate(([0.0], np.cumsum(arr)))
+    rolling_mean = (prefix[window:] - prefix[:-window]) / window
+    center = float(np.mean(arr))
+    differences = np.diff(arr)
+    diff_center = float(np.median(differences))
+    innovation_sd = float(
+        np.median(np.abs(differences - diff_center))
+        / (0.6744897501960817 * np.sqrt(2.0))
+    )
+    if not np.isfinite(innovation_sd) or innovation_sd <= 0.0:
+        innovation_sd = stationary_sd
+    corr = min(abs(phi), 0.8)
+    correlation_factor = np.sqrt((1.0 + corr) / (1.0 - corr))
+    mean_scale = max(stationary_sd, innovation_sd) * correlation_factor
+    mean_se = mean_scale / np.sqrt(window)
+    flags = np.zeros(n, dtype=bool)
+    local_flags = np.abs(rolling_mean - center) > 3.0 * max(mean_se, 1e-12)
+    for start, flagged in enumerate(local_flags):
+        if flagged:
+            flags[start : start + window] = True
+    midpoint = n // 2
+    if midpoint >= window:
+        first_mean = float(np.mean(arr[:midpoint]))
+        second_mean = float(np.mean(arr[midpoint:]))
+        split_se = mean_scale / np.sqrt(midpoint)
+        if abs(second_mean - first_mean) > 5.0 * max(split_se, 1e-12):
+            flags[midpoint:] = True
     return phi, sigma_eps, sigma_t, flags
 
 
-def smc_pt_log_z_estimator(swap_log_alphas):
-    """Issue 005 -- SMC-on-PT free log-Z-ratio estimator.
+def smc_pt_log_z_estimator(log_num_weights, log_den_weights):
+    """Estimate a PT partition-function ratio from paired importance weights.
 
-    Each PT swap step produces a log_alpha = (1/T_low - 1/T_high) *
-    (F_low - F_high). The bridge sampling identity (Del Moral/Doucet/
-    Jasra 2006 Eq.(8), doi:10.1111/j.1467-9868.2006.00553.x; Neal
-    2001 AIS, doi:10.1023/A:1008923215028) gives an unbiased estimator
-    of log Z(T_low) / Z(T_high) as the LOG-MEAN-EXP of the per-swap
-    log-alphas:
+    For samples from a frozen biased rung ``j`` with inverse temperature
+    ``beta_j`` and bias ``B``, the numerator and denominator weights are
 
-        log Z_ratio_est = log mean exp(log_alpha_i)
+        w_num = exp(-(beta_i-beta_j) F + beta_j B),
+        w_den = exp(beta_j B).
 
-    Bootstrap CI from N_BOOT=200 resamples of the swap series.
+    Their ratio estimates ``Z_0(beta_i) / Z_0(beta_j)`` for the unbiased
+    objective. This is a self-normalized importance estimate; swap
+    log-acceptance values are not importance weights. The estimate is
+    statistically valid only when the samples represent a fixed-rung
+    distribution, so adaptive-bias runs should treat it as diagnostic.
+
+    Bootstrap CI from N_BOOT=200 paired resamples.
     Returns (log_z_est, log_z_se, ci_low, ci_high)."""
-    if not swap_log_alphas:
+    if not log_num_weights or not log_den_weights:
         return float("nan"), float("nan"), float("nan"), float("nan")
-    arr = np.asarray(swap_log_alphas, dtype=float)
-    arr = arr[np.isfinite(arr)]
-    if len(arr) == 0:
+    if len(log_num_weights) != len(log_den_weights):
+        raise ValueError("importance-weight arrays must have equal lengths")
+    num = np.asarray(log_num_weights, dtype=float)
+    den = np.asarray(log_den_weights, dtype=float)
+    finite = np.isfinite(num) & np.isfinite(den)
+    num, den = num[finite], den[finite]
+    if len(num) == 0:
         return float("nan"), float("nan"), float("nan"), float("nan")
 
     def log_mean_exp(x):
         m = float(np.max(x))
         return m + float(np.log(np.mean(np.exp(x - m))))
 
-    point = log_mean_exp(arr)
+    point = log_mean_exp(num) - log_mean_exp(den)
     rng = np.random.default_rng(0xBA7CE57)
-    n = len(arr)
+    n = len(num)
     n_boot = 200
     boots = np.empty(n_boot)
     for b in range(n_boot):
         idx = rng.integers(0, n, size=n)
-        boots[b] = log_mean_exp(arr[idx])
+        boots[b] = log_mean_exp(num[idx]) - log_mean_exp(den[idx])
     se = float(boots.std(ddof=1))
     lo = float(np.quantile(boots, 0.025))
     hi = float(np.quantile(boots, 0.975))
@@ -1971,9 +1998,8 @@ def pt_metad_shared(
     deposit_counter = 0
     swap_attempts = 0
     swap_accepts = 0
-    # Issue 005: collect per-swap log_alphas keyed by adjacent rung
-    # pair so log Z(T_i)/Z(T_{i+1}) can be estimated post-hoc.
-    swap_log_alpha_pairs = [[] for _ in range(n_chains - 1)]
+    # Issue 005: collect paired importance weights keyed by adjacent rung.
+    log_weight_pairs = [[] for _ in range(n_chains - 1)]
     # Andrieu/Thoms 2008 per-rung adaptive sigma. Each PT rung has its
     # own log_sigma adapted toward 0.234 RW-Metropolis acceptance.
     log_sigmas = [float(np.log(max(sigma_rw, 1e-6))) for _ in range(n_chains)]
@@ -2013,18 +2039,27 @@ def pt_metad_shared(
                 F_i = chain_val[i] + bias.potential(bias.cv(chain_pos[i]))
                 F_j = chain_val[i + 1] + bias.potential(bias.cv(chain_pos[i + 1]))
                 log_alpha = (1.0 / T_i - 1.0 / T_j) * (F_i - F_j)
-                swap_log_alpha_pairs[i].append(log_alpha)
+                bias_j = bias.potential(bias.cv(chain_pos[i + 1]))
+                beta_i, beta_j = 1.0 / T_i, 1.0 / T_j
+                log_weight_pairs[i].append(
+                    (
+                        -(beta_i - beta_j) * chain_val[i + 1] + beta_j * bias_j,
+                        beta_j * bias_j,
+                    )
+                )
                 swap_attempts += 1
                 if rngs[0].random() < _log_accept_probability(log_alpha):
                     chain_pos[i], chain_pos[i + 1] = chain_pos[i + 1], chain_pos[i]
                     chain_val[i], chain_val[i + 1] = chain_val[i + 1], chain_val[i]
                     swap_accepts += 1
 
-    # Issue 005: compute per-pair log Z(T_i) / Z(T_{i+1}) and
-    # accumulate into log Z(T_cold) / Z(T_hot) by chaining.
+    # Issue 005: compute per-pair unbiased-objective ratios using the
+    # bias-corrected paired weights and accumulate by chaining.
     z_pair_estimates = []
-    for pair_idx, alphas in enumerate(swap_log_alpha_pairs):
-        log_z_est, _, _, _ = smc_pt_log_z_estimator(alphas)
+    for pairs in log_weight_pairs:
+        nums = [pair[0] for pair in pairs]
+        dens = [pair[1] for pair in pairs]
+        log_z_est, _, _, _ = smc_pt_log_z_estimator(nums, dens)
         z_pair_estimates.append(log_z_est)
     log_z_cold_to_hot = (
         sum(z for z in z_pair_estimates if np.isfinite(z))
@@ -2749,28 +2784,46 @@ def q_grid_bounds(dim, priors=None):
 
 
 def _pilot_t_hot_from_acceptance(pilot_obs, t_cold):
-    """Data-driven t_hot from the pilot's acceptance distribution.
+    """Invert a pilot empirical boundary-swap acceptance target.
 
-    Picks t_hot as the median t_init among pilot draws whose accept
-    rate sits in the upper quartile of all pilot accept rates -- i.e.,
-    the typical "this temperature is hot enough to mix freely" regime
-    inferred from the data. Eliminates the 0.95 quantile heuristic
-    (issue 008) without introducing a different arbitrary scalar:
-    the upper-quartile cut and the median selection are both
-    distribution-free.
+    Pilot best values provide an empirical low/high energy contrast. The
+    approximation uses their first and third quartiles and solves
 
-    Falls back to 2 * t_cold (a conservative lower bound for any
-    non-trivial PT ladder) if no pilot draw falls in the upper
-    quartile -- which can happen when all draws have similar
-    acceptance."""
-    accs = np.array([o["accept_rate"] for o in pilot_obs], dtype=float)
-    if len(accs) < 4:
-        return max(2.0 * t_cold, 1e-3)
-    q75 = float(np.quantile(accs, 0.75))
-    high_accept_t = [o["t_init"] for o in pilot_obs if o["accept_rate"] >= q75]
-    if not high_accept_t:
-        return max(2.0 * t_cold, 1e-3)
-    return float(np.median(high_accept_t))
+        exp((1/t_cold - 1/t_hot) * (F_low - F_hot)) = 0.234
+
+    by bisection. A ladder wider than the observed contrast is not justified,
+    so the upper bracket is returned when the target is unattainable.
+    """
+    t_cold = max(float(t_cold), 1e-12)
+    values = np.asarray(
+        [o["best_val"] for o in pilot_obs if np.isfinite(o["best_val"])],
+        dtype=float,
+    )
+    if values.size < 2:
+        return 2.0 * t_cold
+    f_low, f_hot = np.quantile(values, [0.25, 0.75])
+    delta_f = float(f_low - f_hot)
+    if delta_f >= 0.0:
+        return 2.0 * t_cold
+
+    target = 0.234
+
+    def predicted_acceptance(t_hot):
+        return float(np.exp((1.0 / t_cold - 1.0 / t_hot) * delta_f))
+
+    lo = t_cold
+    hi = max(2.0 * t_cold, t_cold + 1.0)
+    while predicted_acceptance(hi) > target and hi < 1e12 * t_cold:
+        hi *= 2.0
+    if predicted_acceptance(hi) > target:
+        return hi
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if predicted_acceptance(mid) > target:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
 
 
 def bgsa_smc_ensemble(
@@ -2979,34 +3032,17 @@ def bgsa_auto(
     pilot_calls,
     parallel=True,
 ):
-    """bGSA-auto = parallel ensemble of candidate drivers.
+    """Select and run one full-budget bGSA driver from pilot features.
 
-    Runs the four bGSA-family production drivers concurrently from
-    the same pilot, with each driver allocated 1/n_drivers of the
-    requested epoch budget so the ENSEMBLE matches the single-driver
-    feval cost. Returns (best_val_across_drivers, total_fevals,
-    "ensemble[<best>]") -- the chosen tag carries the driver that
-    achieved the minimum best_val on this seed.
-
-    No feature heuristic; the framework picks the winner by actual
-    observed outcome. Parallel-tempering motivation follows Earl/Deem
-    2005 (doi:10.1039/B509983H). Optional `parallel=True` uses
-    concurrent.futures.ThreadPoolExecutor; numpy releases the GIL on
-    bulk ops so threads see real CPU parallelism. Set parallel=False
-    to run sequentially when reproducibility-by-thread-order is
-    required."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    # Allocate budget per driver so the ensemble matches the single-
-    # driver wall-clock target. n_epochs / n_drivers per driver,
-    # rounded up so each driver gets >= 1 epoch.
-    n_drivers = 4
-    n_epochs_each = max(1, n_epochs // n_drivers)
-
-    def _run_bgsa():
-        bv, nc, _ = hmc_sa(
+    ``parallel`` remains in the compatibility signature but selection is a
+    single-driver operation. The returned tag records the selected driver.
+    """
+    del parallel
+    selected = select_bgsa_driver(features, q_map)
+    if selected == "bgsa":
+        bv, calls, _ = hmc_sa(
             seed,
-            n_epochs_each,
+            n_epochs,
             k_per_epoch,
             t_map,
             e_map,
@@ -3014,12 +3050,25 @@ def bgsa_auto(
             x0=best_pilot_pos,
             q=q_map,
         )
-        return "bgsa", bv, nc
-
-    def _run_bgsa_metad():
-        bv, nc, _, _, _, _ = bgsa_metad(
-            seed + 1,
-            n_epochs_each,
+    elif selected == "bgsa_pt_metad":
+        bv, calls, *_ = bgsa_pt_metad(
+            seed,
+            n_epochs,
+            n_chains,
+            t_rw_map,
+            e_map,
+            L_map,
+            q_map,
+            pilot_calls=0,
+            k_inner=20,
+            k_swap=5,
+            sigma_rw=sigma_map,
+            t_hot=t_hot,
+        )
+    else:
+        bv, calls, *_ = bgsa_metad(
+            seed,
+            n_epochs,
             k_per_epoch,
             t_rw_map,
             e_map,
@@ -3029,54 +3078,7 @@ def bgsa_auto(
             sigma_rw=sigma_map,
             best_pilot_pos=best_pilot_pos,
         )
-        return "bgsa_metad", bv, nc
-
-    def _run_bgsa_pt_metad():
-        bv, nc, _, _, _, _, _, _, _ = bgsa_pt_metad(
-            seed + 2,
-            n_epochs_each,
-            n_chains,
-            t_rw_map,
-            e_map,
-            L_map,
-            q_map,
-            pilot_calls=0,
-            k_inner=20,
-            k_swap=5,
-            sigma_rw=sigma_map,
-            t_hot=t_hot,
-        )
-        return "bgsa_pt_metad", bv, nc
-
-    def _run_bgsa_pt_hybrid_v2():
-        bv, nc, _, _, _, _, _, _ = bgsa_pt_hybrid_v2(
-            seed + 3,
-            n_epochs_each,
-            n_chains,
-            t_map,
-            e_map,
-            L_map,
-            q_map,
-            pilot_calls=0,
-            k_inner=20,
-            k_swap=5,
-            t_hot=t_hot,
-        )
-        return "bgsa_pt_hybrid_v2", bv, nc
-
-    runners = [_run_bgsa, _run_bgsa_metad, _run_bgsa_pt_metad, _run_bgsa_pt_hybrid_v2]
-
-    if parallel:
-        with ThreadPoolExecutor(max_workers=len(runners)) as ex:
-            outcomes = list(ex.map(lambda f: f(), runners))
-    else:
-        outcomes = [f() for f in runners]
-
-    # Pick the winner by min best_val.
-    best_name, best_bv, _ = min(outcomes, key=lambda x: x[1])
-    total_calls = pilot_calls + sum(o[2] for o in outcomes)
-    return best_bv, total_calls, f"ensemble[{best_name}]"
-
+    return bv, pilot_calls + calls, f"auto[{selected}]"
 
 def bgsa(
     seed, n_epochs, k_per_epoch, t_map, e_map, L_map, q_map, best_pilot_pos, pilot_calls

@@ -9,11 +9,76 @@ use super::*;
 /// the lever: at 75 points the merge radius on a distance spectrum is sharply
 /// sensitive, 13 seeds in 24 at 0.7 against 0 in 8 at 0.95, and a descriptor
 /// that separates distinct structures more cleanly is what would widen that.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// How the replica ladder offers swaps and where its rungs sit. The swap
+/// ratio is the bias-aware form of [`crate::tempering`] under every mode;
+/// what changes is which pairs are offered per sweep, whether the rungs
+/// move, and whether a rung's own temperature reaches its acceptance rule.
+/// Measured at LJ38 (4e5 charged, 96 seeds, four rungs) no mode beats a
+/// single chain at the same budget; the table is in the vault survey.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+pub enum LadderMode {
+    /// One cyclic adjacent pair per swap period, every rung running the
+    /// Metropolis rule at [`Config::temperature`] rather than its own.
+    #[default]
+    Shipped,
+    /// One cyclic adjacent pair per swap period, each rung at its own
+    /// temperature on the geometric schedule.
+    Cyclic,
+    /// Rungs at their own temperatures, sharing the budget, never exchanging:
+    /// the ladder with the exchange removed and nothing else changed.
+    Independent,
+    /// Whole parity classes offered per sweep with the parity drawn from a
+    /// coin, each rung at its own temperature, geometric schedule.
+    Reversible,
+    /// Whole parity classes with the parity alternating deterministically,
+    /// the rungs placed from the cold chain's measured energy fluctuation and
+    /// moved afterwards to equalise the communication barrier.
+    NonReversible,
+}
+
+impl LadderMode {
+    /// Whether a rung's own temperature reaches its acceptance rule.
+    pub fn tempers(&self) -> bool {
+        !matches!(self, LadderMode::Shipped)
+    }
+
+    /// The sweep scheme, for the modes that offer parity classes.
+    pub fn scheme(&self) -> crate::tempering::SwapScheme {
+        match self {
+            LadderMode::NonReversible => crate::tempering::SwapScheme::DeterministicEvenOdd,
+            _ => crate::tempering::SwapScheme::StochasticEvenOdd,
+        }
+    }
+
+    /// Whether the ladder is placed and moved by the barrier estimator.
+    pub fn adapts(&self) -> bool {
+        matches!(self, LadderMode::NonReversible)
+    }
+
+    /// Whether swaps go through the sweep machinery rather than the cyclic
+    /// pair.
+    pub fn sweeps(&self) -> bool {
+        matches!(self, LadderMode::Reversible | LadderMode::NonReversible)
+    }
+
+    /// Whether any exchange is offered at all.
+    pub fn exchanges(&self) -> bool {
+        !matches!(self, LadderMode::Independent)
+    }
+}
+
+/// Descriptor representation used to distinguish occupied search basins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Keying {
     /// Sorted pairwise distances.
     #[default]
     Distances,
+    /// Prospective superbasin: the Weisfeiler--Lehman key of the coloured
+    /// primitive-ring graph of the structure's core
+    /// ([`crate::corekey::core_key`]). Shelf isomers that differ by surface
+    /// relocations share one key; distinct packings do not.
+    Core,
     /// Coordinates, matched by a shape metric.
     Shape,
     /// Sorted per-point pair energies.
@@ -40,12 +105,96 @@ pub enum Keying {
     /// Chatterjee-Voter move under a force ledger: many recrossings
     /// of the occupied packing, then an exit. No clock, no FPTA.
     SoapPacking,
+    /// Sorted distances with the kernel spectra of
+    /// [`crate::tensor_id::TripletSpectrum`] appended: strictly richer than
+    /// [`Keying::Distances`], adding the weighted triangle sum a multiset of
+    /// distances cannot hold, with no reference structure and no chosen
+    /// coordinate. Its merge radius is a different number from the distance
+    /// keying's, larger by the length of the appended block.
+    Triplet,
+    /// Steinhardt Q4 of the whole cluster: a morphology coordinate, so a
+    /// bias on it deposits on shape rather than on basin identity. Its merge
+    /// radius is a deposition width in bond-order units; global Q4 separates
+    /// the icosahedral and fcc funnels of LJ38 by about 0.15.
+    Q4,
+    /// Steinhardt Q4 and Q6 as a two-component coordinate.
+    Q4Q6,
+    /// Leading principal component of the SOAP power spectrum, fitted online
+    /// from the structures the run has visited.
+    Soap,
+    /// Kernel density estimate over per-site coordination numbers.
+    Coordination,
+}
+
+impl Keying {
+    /// Whether this keying deposits on morphology rather than on basin
+    /// identity.
+    pub fn is_morphology(self) -> bool {
+        matches!(
+            self,
+            Keying::Q4 | Keying::Q4Q6 | Keying::Soap | Keying::Coordination
+        )
+    }
+
+    /// The deposition width these coordinates want, in their own units; a
+    /// merge radius carried over from the distance spectrum would put a
+    /// whole run into one bin of a coordinate that lives in `[0, 1]`.
+    pub fn default_merge_radius(self) -> Option<f64> {
+        match self {
+            Keying::Q4 | Keying::Q4Q6 => Some(0.01),
+            Keying::Soap => Some(0.25),
+            Keying::Coordination => Some(0.5),
+            _ => None,
+        }
+    }
+}
+
+/// Constraint applied to SOAP proposals on grouped systems.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoapProposalMode {
+    /// Apply the ambient Cartesian pullback. Internal geometry may change.
+    Flexible,
+    /// Retract each declared group onto its nearest rigid motion.
+    Rigid,
+    /// Do not include a SOAP proposal in the move library.
+    Off,
+}
+
+/// Deterministic continuous-symmetry proposal inserted into basin hopping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(tag = "group", rename_all = "snake_case")]
+pub enum ContinuousSymmetry {
+    /// No continuous-symmetry proposal.
+    #[default]
+    Off,
+    /// Project onto the inversion group `C_i` at quench indices divisible by
+    /// `interval`, quench the group average, and adopt it only when it is
+    /// lower. The supplied minimum is quench one and each projection quench
+    /// advances the same counter as an ordinary hopping quench.
+    Inversion {
+        /// Divisor of the basin-hopping quench count.
+        interval: usize,
+    },
+    /// Project onto `C_i`, `C_5`, and `D_5h` and quench the lowest continuous
+    /// symmetry measure. On an icosahedral plateau, `reseed_hops` without a
+    /// new incumbent draws a fresh cluster, closes its core orbits, projects,
+    /// and quenches. Zero disables that reseed. GMIN's `NSYMINTERVAL` default
+    /// is the same ten quenches (`keywords.f90`).
+    Measure {
+        /// Divisor of the basin-hopping quench count.
+        interval: usize,
+        /// Hops without a new incumbent before an icosahedral reseed.
+        reseed_hops: usize,
+    },
 }
 
 /// Driver settings.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Config {
-    /// Points in a state; the state length must be `3 * n_points`.
+    /// Points in a state. Cartesian libraries use length `3 * n_points`.
+    /// [`MoveLibrary::RigidBody`] appends a rotation vector per point, so
+    /// the objective dimension is `6 * n_points`.
     pub n_points: usize,
     /// Declared coordinate length scale.
     pub length_scale: f64,
@@ -53,6 +202,8 @@ pub struct Config {
     pub energy_scale: f64,
     /// Proposal library hosted by this configuration.
     pub move_library: MoveLibrary,
+    /// Actual site geometry for descriptors of center-and-rotation states.
+    pub rigid_body_geometry: Option<crate::rigid_body::RigidBodyGeometry>,
     /// Separation below which two points count as neighbours.
     pub neighbour_cutoff: f64,
     /// Pair cutoff used by the symmetry proposal.
@@ -70,10 +221,31 @@ pub struct Config {
     /// descriptor space with no physical meaning; against a shape distance it
     /// is a length.
     pub merge_radius: f64,
+    /// Kernel width for [`Keying::Triplet`], in the units of the coordinates.
+    ///
+    /// Ignored by every other keying. Defaults to the Lennard-Jones value; a
+    /// potential with a different pair minimum needs it scaled the way
+    /// `container` and `min_separation` are.
+    pub keying_sigma: f64,
+    /// Length scale of the potential, as `r_min / 2^(1/6)`: 1 for
+    /// Lennard-Jones. Only the morphology keyings read it, since their
+    /// cutoffs sit between the first and second neighbour shells.
+    pub morphology_scale: f64,
     /// Design point for the budget-window temperature, as a fraction of the
     /// sphere-model descent boundary. Must lie strictly below two.
     pub theta: f64,
     /// Set the temperature by the budget-window law rather than holding it.
+    ///
+    /// On a replica ladder the law sets the coldest rung's temperature, read
+    /// at the gap of whichever rung is asking, and every rung hops at its
+    /// [`Config::ladder_top`] ratio times it. The law's window comes from the
+    /// gap and the remaining budget, so it moves by orders of magnitude over a
+    /// run; a ladder held at fixed multiples of `temperature` would drift
+    /// above and below it, and one left to the law alone would be flat. Each
+    /// declined rise reaches the barrier estimate divided by the declining
+    /// rung's ratio, so the escape floor asks every rung to clear, at its own
+    /// temperature, what it fails to cross, and the larger rises a hot rung
+    /// declines do not heat the coldest one.
     pub budget_window: bool,
     /// Choose the move kernel by discounted Thompson allocation.
     pub allocate_moves: bool,
@@ -81,14 +253,43 @@ pub struct Config {
     pub adaptive_height: bool,
     /// Hops a single `run` may take before returning, when set.
     ///
-    /// Used by the replica ladder to advance one chain by a slice; a plain run
-    /// leaves it unset and stops only when the ledger does.
+    /// A plain run leaves it unset and stops only when the ledger does. The
+    /// replica ladder does not slice with it: every rung runs inside the one
+    /// call, and a cap counts the hops of all of them.
     pub max_hops: Option<usize>,
     /// Replicas run on a temperature ladder, with periodic swaps.
     ///
-    /// One is the plain chain. Above one, the driver runs a ladder and offers
-    /// swaps through [`crate::exchange::Exchange`], which is the crate's own
-    /// operator and satisfies detailed balance by construction.
+    /// One is the plain chain. Above one, the driver runs a ladder on the one
+    /// budget: rung `k` hops at its [`Config::ladder_top`] ratio times the
+    /// temperature a single chain would hop at, one rung at a time, each with
+    /// its own bias. Every [`Config::swap_period`] hops the active rung offers
+    /// to exchange states with the next one up, the hottest with the coldest,
+    /// and that rung hops next. The offer is accepted by the bias-exchange
+    /// factor that each rung's bias evaluated at both states gives, at the
+    /// temperatures the two rungs would hop at from the states they hold, and
+    /// the funnel bias, the packing pile and the energy bias every rung shares
+    /// weigh in by the difference of the two inverse temperatures. A state
+    /// carries its basin and its validation gradient with it from rung to
+    /// rung. With equal biases it is the Metropolis exchange of
+    /// [`crate::exchange::MetropolisExchange`].
+    ///
+    /// A rung's temperature is what its acceptance, its own bias's deposits,
+    /// the funnel bias's visits and the swap read; proposals keep the move
+    /// scale `temperature` sets on every rung, as they do under
+    /// [`Config::budget_window`]. The energy bias is built and filled at the
+    /// temperature the coldest rung would hop at from the state it holds (see
+    /// [`Config::energy_bias`]).
+    /// The packing pile deposits at `temperature` itself, as do the deposits
+    /// that come with a checkpoint's proposals and remote states, which never
+    /// happen on a ladder: the runs that take a checkpoint or a shared bias
+    /// refuse one. Under minima hopping, and under the flat-histogram rule
+    /// once its window exists, a hop is accepted without a temperature, so
+    /// there the ratio reaches only the swap and the bias terms. The swap
+    /// exchanges the weight the acceptance applies: the flat-histogram cost
+    /// cancels from it (see [`Config::flat_histogram`]), and minima hopping,
+    /// whose threshold has no weight, swaps by the Metropolis factor. Delayed
+    /// acceptance applies no one weight, so a ladder refuses it (see
+    /// [`Config::delayed_acceptance`]).
     ///
     /// This is the standard non-local mechanism for a multi-funnel landscape
     /// and the measurements here say why it is the right one to reach for: no
@@ -116,6 +317,31 @@ pub struct Config {
     /// hops from 200k, which is not a search. The controller and the climb are
     /// complementary and must stay separable.
     pub minima_hopping: bool,
+    /// Under [`Config::minima_hopping`], propose by Goedecker's escape: a
+    /// short constant-energy (NVE) trajectory launched with kinetic energy
+    /// [`Config::md_escape_kinetic`] times the controller's escape scale,
+    /// stopped after two potential-energy minima along the path, then
+    /// quenched like any trial. Every MD step charges an energy and a
+    /// gradient. Off, the controller scales the ordinary kick instead.
+    ///
+    /// The trajectory is compiled with the `rgsaddle` feature. Without it
+    /// the run stops and [`super::Outcome::nve_unavailable`] is set. The
+    /// library kick is not substituted for the escape.
+    pub md_escape: bool,
+    /// Time step of the escape trajectory in the run's reduced units.
+    pub md_escape_dt: f64,
+    /// Kinetic energy per unit escape scale, in the objective's units.
+    pub md_escape_kinetic: f64,
+    /// Potential-energy minima along the trajectory before it stops
+    /// (Goedecker's mdmin); two is his default, more travels further.
+    pub md_escape_minima: usize,
+    /// Cap on integration steps per escape.
+    pub md_escape_max_steps: usize,
+    /// Velocity-softening probes before the escape (Goedecker's softening):
+    /// each probe costs one evaluation and turns the initial velocity toward
+    /// the soft modes, which is what carries the trajectory out of the well
+    /// instead of into hard vibrations. Zero is no softening.
+    pub md_escape_soften: usize,
     /// Lanczos steps for the soft-mode escape.
     ///
     /// Each costs two gradient evaluations, charged. Eight resolves the softest
@@ -141,6 +367,15 @@ pub struct Config {
     /// improving costs a few per cent and supplies the one thing a biased
     /// random walk has no mechanism for: leaving a funnel on purpose.
     pub escape_on_stall: bool,
+    /// Leave a stalled basin back through the door the chain came in.
+    ///
+    /// The screen state of the accepted trial that entered the current basin
+    /// is an evaluated waypoint of the descent, partway down from the ridge.
+    /// Restarting from it with an outward push costs only the requench,
+    /// against 637 evaluations for a Lanczos climb, and starts from a point
+    /// the landscape has already priced. The climb remains the fallback when
+    /// no entry is on record.
+    pub trail_on_stall: bool,
     /// Smallest number of hops without improvement before a climb is
     /// triggered.
     ///
@@ -195,6 +430,69 @@ pub struct Config {
     /// approximate symmetry and lands the structure on it, or finds none and
     /// leaves the chain alone. See [`crate::symmetrise`].
     pub symmetrise_on_stall: bool,
+    /// Add the detected point-group symmetrisation as an ordinary proposal
+    /// arm ([`ClusterMove::PointSymmetrise`]) to whatever move library is
+    /// selected.
+    ///
+    /// The published scheme runs on every step, not on a stall: a nearly
+    /// symmetric minimum met anywhere in the walk is pushed onto its symmetry
+    /// and quenched while the chain is still there.
+    pub point_symmetrise: bool,
+    /// Core symmetrisation once per newly entered basin, after Oakley,
+    /// Johnston and Wales: when an accepted hop lands in a basin the chain
+    /// was not in, the innermost [`Config::symmetrise_core_fraction`] of the
+    /// points is pushed onto its approximate point group, the result is
+    /// quenched, and the quench is offered to the acceptance rule. One
+    /// attempt per new basin, so a chain sitting still never pays twice.
+    pub point_symmetrise_on_new: bool,
+    /// Whole-cluster orbit completion under the core's point group on
+    /// entering a new basin (Oakley, Johnston and Wales 2013, the scheme
+    /// they report as productive on 98 points): every atom is placed on
+    /// the group's site set, surface atoms onto empty orbit positions, then
+    /// quenched and offered to the acceptance rule. With
+    /// [`Config::point_symmetrise_on_new`] both are attempted, core first.
+    pub orbit_complete_on_new: bool,
+    /// Add the population-repulsion SOAP step ([`ClusterMove::SoapRepel`])
+    /// as a proposal arm.
+    pub soap_repel: bool,
+    /// Filter a heard structure by this chain's biased energy difference.
+    /// This unilateral relocation heuristic does not certify equilibrium
+    /// sampling or the product-ensemble balance of a paired replica swap.
+    pub exchange_metropolis: bool,
+    /// Most bias deposits paid per certified quench on behalf of other
+    /// chains' visits to the reached minimum, when the run has a minimum
+    /// history. Zero leaves the history informational. Only the default
+    /// acceptance rule uses it; [`Config::minima_hopping`] feeds the same
+    /// counts to its escape controller instead.
+    pub shared_deposits: usize,
+    /// Whether shared-history visit counts drive escape and acceptance.
+    ///
+    /// Tabu is the hist75 loss. Recognition keeps walks on their own standing.
+    pub shared_visit_policy: crate::methods::minima_hopping::SharedVisitPolicy,
+    /// Basin hopping with occasional jumping: on stagnation, a short walk of
+    /// unquenched, unconditionally accepted collective displacements, then a
+    /// quench.
+    pub jump_on_stall: bool,
+    /// Hops without improvement before a jump (and between jumps).
+    pub jump_patience: usize,
+    /// Displacements in one jump.
+    pub jump_steps: usize,
+    /// Half-width of each displacement, in length units.
+    pub jump_step: f64,
+    /// Fraction of points, by distance from the centroid, that count as the
+    /// core for [`Config::point_symmetrise_on_new`].
+    pub symmetrise_core_fraction: f64,
+    /// Symmetrise after every accepted hop, not only on entering a new basin.
+    pub point_symmetrise_every_accept: bool,
+    /// Published continuous-symmetry move, independent of stall detection.
+    ///
+    /// This is distinct from [`Config::symmetrise_on_stall`]. The
+    /// continuous-symmetry construction solves a global atom assignment for
+    /// each group image and quenches the averaged geometry on a fixed
+    /// schedule. `C_i` has no orientation search. [`ContinuousSymmetry::Measure`]
+    /// is the Oakley, Johnston and Wales continuous symmetry measure over
+    /// `C_i`, `C_5`, and `D_5h`, with orientations taken from the inertia tensor.
+    pub continuous_symmetry: ContinuousSymmetry,
     /// Largest deviation at which an approximate symmetry is worth using.
     pub symmetry_tolerance: f64,
     /// Coordinate-space radius used to merge points after symmetrisation.
@@ -259,6 +557,16 @@ pub struct Config {
     /// sampled energy histogram flat, so the deep and rare energies get the
     /// same share of the run as the shallow and abundant ones. See
     /// [`crate::dos`].
+    ///
+    /// On a replica ladder every rung reads the one cost and none divides it
+    /// by its temperature, so the rungs' acceptance differs only in how it
+    /// weighs the biases, and a swap is accepted on the biases alone: the cost
+    /// cancels from the factor and takes the energies with it. The first sweep,
+    /// before the cost exists, swaps by the Metropolis factor without the
+    /// energy bias, which that sweep does not read. Every rung feeds the
+    /// window and its sweeps unless [`Config::statistical_temperature`] is on
+    /// as well, when only the rungs at ratio one do and the sweeps come about
+    /// `R` times further apart on a ladder of `R` rungs.
     pub flat_histogram: bool,
     /// Trials between weight refreshes. The weight is frozen across a sweep so
     /// each sweep is an exact chain for its own target rather than an adaptive
@@ -274,6 +582,26 @@ pub struct Config {
     /// The Metropolis rule and the basin bias both measure well and both stand;
     /// what this replaces is the one hand-set number they sit on. See
     /// [`crate::dos::DensityOfStates::temperature`].
+    ///
+    /// On a replica ladder the estimate, clamped to its band around
+    /// `temperature`, is the coldest rung's temperature and every rung hops at
+    /// its [`Config::ladder_top`] ratio times it, so each rung's band sits
+    /// around its own ladder temperature. The estimate is the temperature at
+    /// which a chain at that energy is just mobile, which is the coldest rung's
+    /// job; the ratio keeps the hotter rungs that many times above it. Clamping
+    /// every rung to the one band instead would cut the top of the ladder off
+    /// wherever the estimate runs high.
+    ///
+    /// Only the rungs at ratio one feed the density of states the estimate is
+    /// read from, which is the coldest rung alone unless the ladder is flat,
+    /// and with [`Config::flat_histogram`] on as well the flat-histogram window
+    /// and its sweeps come from that rung alone too. A hotter rung stands with
+    /// another weight than the one the estimator fits, so its counts would
+    /// bias the estimate; measured on LJ13, they heated every rung. The cost
+    /// is evidence: on a ladder of `R` rungs taking turns the density of states
+    /// records one hop in `R`, so the estimate learns about `R` times slower
+    /// and first takes over after about `R` times [`Config::flat_sweep`] hops,
+    /// at hop 750 rather than 400 on two rungs at the default sweep.
     pub statistical_temperature: bool,
     /// Deposit a well-tempered bias in quenched energy.
     ///
@@ -281,11 +609,28 @@ pub struct Config {
     /// a funnel holding exponentially many basins. Energy separates the funnel
     /// where a coordinate length cannot. All scales come from the run's own
     /// quenched-energy distribution. See [`crate::dos::EnergyBias`].
+    ///
+    /// On a replica ladder the bias is one function every rung reads over its
+    /// own temperature. Its tempering factor and its deposits read the
+    /// temperature the coldest rung would hop at from the state it holds, so
+    /// neither depends on which rung fills the first sample or deposits, and
+    /// `(gamma - 1) T` is the sample's spread at the temperature the sample
+    /// was filled at.
     pub energy_bias: bool,
     /// Reward move arms by the depth they reach, not by acceptance.
     ///
     /// See [`crate::allocate::DepthAllocator`].
     pub depth_reward: bool,
+    /// Reward the move allocator only for accepted hops that land in a new
+    /// basin, not for accepted returns.
+    ///
+    /// With acceptance as the reward, an arm whose proposals quench back
+    /// into the incumbent is rewarded every time: measured on 75 points,
+    /// symmetrisation arms took over half the draws at 60 to 77 per cent
+    /// acceptance while contributing no crossing. Novelty is the quantity a
+    /// search wants from a proposal arm and it is free: the return screen
+    /// already says whether a trial came home.
+    pub novel_reward: bool,
     /// Perturb in the soft subspace of the incumbent's own curvature.
     ///
     /// An isotropic step in `3n` dimensions puts nearly all of its norm on
@@ -338,6 +683,13 @@ pub struct Config {
     /// the species-aware bond matrix, which a single length cannot replace on
     /// a system holding more than one element.
     pub species: Option<Vec<u32>>,
+    /// Lennard-Jones diameter of each point, parallel to [`Config::species`].
+    ///
+    /// Absent on every stock preset, so a resolved preset omits the field.
+    /// [`Config::with_species`] sets it for a binary cluster. The swap move
+    /// uses the diameters to put large atoms outside the small-atom shell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub species_sigma: Option<Vec<f64>>,
     /// Bond-matrix tolerance on the covalent radii sum.
     pub bond_tolerance: f64,
     /// Frozen mask, one flag per point. A frozen point is environment: groups
@@ -396,6 +748,9 @@ pub struct Config {
     /// spends nothing and discards nothing: the bias the old chain built is
     /// what steers the new one away from where the old one was.
     pub restart_on_stall: bool,
+    /// Charged calls without a new best before a stalled chain restarts
+    /// from a fresh random cluster.
+    pub restart_patience: usize,
     /// Set the merge radius from how far an accepted hop actually reaches.
     ///
     /// A radius chosen by hand does not transfer: one calibrated at 38 points
@@ -412,18 +767,36 @@ pub struct Config {
     ///
     /// A bias pushes a chain out of where it sits and a low temperature keeps
     /// it in, so a cold rung carrying a full bias is evicted from good basins
-    /// and cannot return. Measured on LJ75, that inverts the ladder: the
-    /// coldest rung held -391.3 while the hottest held -396.0, where a working
-    /// ladder has the deepest structure at the cold end.
+    /// and cannot return. Measured on LJ75 with every rung hopping at
+    /// `temperature`, that inverted the ladder: the coldest rung held -391.3
+    /// while the hottest held -396.0, where a working ladder has the deepest
+    /// structure at the cold end. With each rung at its own temperature a
+    /// deposit of height `h` weighs `h / T_k` in the acceptance, so one height
+    /// on every rung pushes the coldest [`Config::ladder_top`] times as hard
+    /// as the hottest.
     ///
-    /// Scaling the height by the rung's temperature ratio leaves the coldest
-    /// rung nearly a plain hopping chain, which polishes, and the hottest
-    /// carrying the full bias, which crosses. The swap then moves a crossing
-    /// down to a chain that can refine it, which is the division of labour the
-    /// ladder exists for.
+    /// Scaling the height by the rung's temperature ratio makes `h_k / T_k`
+    /// the same on every rung: the hottest carries the configured height and
+    /// the coldest a `1 / ladder_top` share, so no rung is pushed out of good
+    /// basins harder than another and the coldest can polish while the hottest
+    /// crosses. The swap then moves a crossing down to a chain that can refine
+    /// it, which is the division of labour the ladder exists for.
     pub bias_by_rung: bool,
-    /// Hottest temperature on the ladder, as a multiple of `temperature`.
+    /// Hottest rung's temperature as a multiple of the coldest's.
+    ///
+    /// Rung `k` of `R` hops at `ladder_top^(k/(R-1))` times the temperature a
+    /// single chain would hop at: `temperature`, or the adaptive one under
+    /// [`Config::budget_window`] or [`Config::statistical_temperature`].
     pub ladder_top: f64,
+    /// Which pairs a swap offers, and where the rungs sit; see [`LadderMode`].
+    pub ladder_mode: LadderMode,
+    /// Sweeps between ladder adaptations under [`LadderMode::NonReversible`].
+    pub ladder_window: usize,
+    /// Hops the cold rung runs before the ladder is built from its energy
+    /// fluctuation, under [`LadderMode::NonReversible`].
+    pub ladder_pilot: usize,
+    /// Swap acceptance the adapted ladder is placed and held at.
+    pub ladder_target_accept: f64,
     /// Abandon a trial whose short relaxation is heading back to the current
     /// basin, before paying for the full one.
     ///
@@ -438,9 +811,9 @@ pub struct Config {
     /// SOAP hop uses the 555→421 / fcc-prototype oracle. Off (recommended)
     /// is the observed-cloud residual `2p − μ`.
     pub soap_class_residual: bool,
-    /// Offer the SOAP pullback arm. Recommended leaves this on. Off is the
-    /// control that asks whether the arm does any work.
-    pub soap_hop: bool,
+    /// Molecular constraint mode for the SOAP proposal. Recommended uses the
+    /// flexible Cartesian pullback; `Off` removes the arm for the control.
+    pub soap_mode: SoapProposalMode,
     /// Extra relaxation steps on a returning trial when `return_screen` is on.
     ///
     /// Zero (the recommended default) skips the full quench entirely, which is
@@ -496,6 +869,29 @@ pub struct Config {
     /// How far above the incumbent a screened trial may land and still be
     /// promoted to a full relaxation.
     pub screen_margin: f64,
+    /// Whether the energy screen credits a trial with the descent its
+    /// screening pass left undone.
+    ///
+    /// A trial is refused when its partial energy, less the upper decile of
+    /// `partial - full` over the last 256 full relaxations, lies more than
+    /// [`Config::screen_margin`] above the incumbent. Until eight full
+    /// relaxations have been seen the credit is zero and the screen is the
+    /// fixed margin. Every eighth refusal is relaxed in full anyway, so the
+    /// window samples the trials the screen refuses and not only those it
+    /// passes. A fixed margin is in energy units and does not carry between
+    /// potentials: on rigid TIP4P10, 256 development starts at 1e6 force
+    /// calls, a sweep of the fixed margin from 25 to 50 kJ/mol cut PAR-2
+    /// from 78.7e3 to 18.4e3, while LJ38 was flat between 1 and 4 epsilon.
+    pub calibrated_screen: bool,
+    /// Whether a full relaxation that ends below the incumbent is continued,
+    /// [`Config::relax_steps`] at a time and up to eight more times, until it
+    /// stops descending.
+    ///
+    /// Only a converged structure is recorded. On rigid TIP4P20 at 80 steps
+    /// a 3e5-call communicating run converged 70 of its 13329 relaxations,
+    /// screens included, so at most 70 of its 832 full ones, and a trial
+    /// reaching the global basin was rarely recordable.
+    pub finish_improving: bool,
     /// Relaxation steps in the screening pass.
     /// Calibrated by sweep on the corrected relaxer, LJ38 at 4e5 charged
     /// evaluations, four seeds each:
@@ -536,6 +932,21 @@ pub struct Config {
     /// comes back near 1e-6, and tight enough to bar a partial quench, which
     /// comes back near 1e-1 or worse.
     pub record_gradient: f64,
+    /// Whether every quenched energy is kept, not only the improving ones:
+    /// the sample [`crate::tail`] fits an endpoint to. Truncated by
+    /// [`Config::screen_margin`], since the full relaxation runs only where
+    /// the partial energy sits within the margin of the incumbent.
+    pub trace_quenched: bool,
+    /// Extra relaxation steps spent polishing a new best to share tolerance.
+    ///
+    /// Screened hopping's economy is that almost no hop is fully relaxed, so
+    /// almost no state meets the tolerance a shared census identifies basins
+    /// at, and a cooperative run has nothing valid to offer. Polishing only
+    /// the states that improve the record bounds the cost to the number of
+    /// improvements, a few hundred evaluations each over tens of events,
+    /// about one percent of a campaign budget, all charged to the ledger.
+    /// Zero disables the polish and leaves the solo behaviour untouched.
+    pub polish_records: usize,
     /// Predictive spread, in units of the temperature, above which the first
     /// stage abstains rather than deciding.
     ///
@@ -550,6 +961,14 @@ pub struct Config {
     /// so a poor one costs acceptance rate rather than correctness. This is
     /// what the screen was reaching for and does not have. See
     /// [`crate::delayed`].
+    ///
+    /// Needs a single chain: a run with [`Config::replicas`] above one refuses
+    /// it before spending anything. A hop the surrogate decides is tested on
+    /// the bare quenched energy, while one it abstains on, which is every hop
+    /// before its warmup and any whose predictive spread exceeds
+    /// [`Config::surrogate_tolerance`], takes the ordinary acceptance with the
+    /// biases. A rung under it therefore hops by no one weight, and no swap
+    /// factor can balance an exchange between two such rungs.
     pub delayed_acceptance: bool,
     /// Candidates built and scored per growth proposal.
     ///
@@ -573,53 +992,209 @@ pub struct Config {
     pub quench_confidence: f64,
     /// Relaxation steps in the full pass.
     pub relax_steps: usize,
+    /// First-phase transform of every relaxation: relax on a compacted
+    /// surface first, then on the plain potential from that minimum, judging
+    /// the plain energy. `None` relaxes on the plain potential only.
+    pub two_phase: Option<crate::methods::two_phase::TwoPhase>,
+    /// Reoccupation move: every `reoccupy_interval` charged calls the chain
+    /// rebuilds its surface on the lattice grown from its interior with
+    /// [`crate::methods::lattice_search::reoccupy`], relaxes the result and
+    /// adopts it when it is lower than the current minimum. `None` disables
+    /// the move; the lattice settings name the pair form the site energies
+    /// are read from.
+    #[serde(skip)]
+    pub reoccupy: Option<crate::methods::lattice_search::LatticeSearchConfig>,
+    /// Charged calls between reoccupation moves.
+    pub reoccupy_interval: usize,
+    /// Learned portfolio of relaxation surfaces: the plain surface plus every
+    /// transform listed, one drawn per hop by depth-rewarded Thompson
+    /// sampling. Empty leaves the choice to `two_phase`.
+    pub surfaces: Vec<crate::methods::two_phase::TwoPhase>,
     /// Container half-width, applied when a move is generated.
     pub container: f64,
     /// Closest approach enforced before a trial is relaxed.
     pub min_separation: f64,
+    /// Cut the move library down to the uniform displacement alone: the
+    /// control a Hamiltonian proposal is measured against, since the default
+    /// library also carries moves that change a packing rather than displace
+    /// it.
+    pub displacement_only: bool,
+    /// Report the superbasin hierarchy the run's own transitions imply: one
+    /// basin lookup per hop and no evaluations. See [`crate::superbasin`].
+    pub superbasin_report: bool,
+    /// Jump out of a superbasin by solving the absorbing chain over the
+    /// visited basins, on a period; turns the report on. The exit
+    /// distribution is supported on basins already visited, so it changes
+    /// the speed of reaching them and not what the search can reach.
+    pub superbasin_escape: bool,
+    /// Hops between superbasin escapes.
+    pub superbasin_period: usize,
+    /// Record every fully quenched energy the run produces, in order, as a
+    /// sample from the density of states of the region the chain is in.
+    pub energy_trace: bool,
+    /// Rebuild the transition graph with basin identity taken modulo the
+    /// symmetry orbit at the end of the run (needs `ira`), and report the
+    /// difference.
+    pub superbasin_quotient: bool,
+    /// Measure whether the coarse states the transitions imply are separable
+    /// by structure, at the end of the run and off the ledger.
+    pub superbasin_features: bool,
+    /// Propose by a Hamiltonian trajectory instead of a displacement. The
+    /// trajectory runs on the underlying potential and its endpoint is
+    /// quenched, so the acceptance test is unchanged. Needs value and
+    /// gradient together through `run_with_energy_gradient`, one charge per
+    /// leapfrog leaf; every parameter is adapted, see [`crate::hmc::hop`].
+    #[serde(skip)]
+    pub hmc: Option<crate::hmc::hop::HopConfig>,
 }
 
 impl Config {
+    /// Canonical, versioned JSON for the fully resolved configuration.
+    pub fn resolved_json(&self) -> Result<String, serde_json::Error> {
+        #[derive(serde::Serialize)]
+        struct ResolvedConfig<'a> {
+            schema: &'static str,
+            #[serde(flatten)]
+            config: &'a Config,
+        }
+
+        serde_json::to_string(&ResolvedConfig {
+            schema: "anneal-cluster-config-v1",
+            config: self,
+        })
+    }
+
+    /// SHA-256 of [`Config::resolved_json`] as lowercase hexadecimal.
+    pub fn resolved_sha256(&self) -> Result<String, serde_json::Error> {
+        use sha2::{Digest, Sha256};
+
+        let digest = Sha256::digest(self.resolved_json()?.as_bytes());
+        Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
     /// Settings for `n_points` at the campaign's measured defaults.
-    /// The measured configuration: the stack every layer of which beat or
-    /// matched its paired control across four cluster morphologies.
     ///
-    /// Composed surface relocations paying one acceptance test (LJ75 49/144
-    /// against 17/144, Bayes factor 3104 with the arm allocator), Normal-Gamma
-    /// Thompson allocation rewarded by depth, and tabu on stall (LJ98 40/72
-    /// against 20/72, Bayes factor 43.8). Neutral where its mechanisms are not
-    /// needed: 55/72 against 55/72 on the 38-point double funnel and 47-48 of
-    /// 48 on the 55-point single funnel. Reference GMIN at matched
-    /// potential-call budgets: 37/48, 0/48, 0/48.
-    ///
-    /// [`Config::for_cluster`] remains the plain Wales-Doye protocol, kept as
-    /// the comparison baseline; this is what a caller who wants answers should
-    /// start from.
-    ///
-    /// LeanBurst includes the SOAP pullback (analytic \(J^{+}\) of stacked
-    /// local power spectra). The hop target is the observed-cloud residual
-    /// `2p − μ`, the same map used on molecules and slabs: partitioned by
-    /// observed species, never by a CNA class or an fcc prototype.
-    /// Thompson allocates SOAP with surface, single, burst and sym. The
-    /// return screen and stall symmetrisation are on; Ih-dominated stalls
-    /// withhold symmetrise rather than invent a missing packing.
+    /// LeanBurst carries the observed-cloud SOAP pullback. Thompson
+    /// allocates that arm with surface, single, burst, and sym. The return
+    /// screen is on, and a stall takes tabu, symmetrisation, the recorded
+    /// basin trail, the climb, and the restart. Those three exits are
+    /// [`Config::trail_on_stall`], [`Config::escape_on_stall`], and
+    /// [`Config::restart_on_stall`]. There is no `RESTART_STALL_ARM`
+    /// override. Basin identity stays the measured pair-spectrum merge at 0.7.
+    /// Orbit completion runs on every new basin, and below 98 points the
+    /// relaxation draws between the plain surface and the two-phase
+    /// relative 0.7 surface, the same rule as [`Config::communicating`].
+    /// On optbench archive starts at development seeds, without them this
+    /// stack needed a median 1.4e5 force calls on 32 LJ38 starts and solved
+    /// 2 of 16 LJ75 starts in 1e6; with them, 4.9e3 and 16 of 16.
+    /// [`Config::for_cluster`] remains the plain Wales-Doye baseline.
+    /// [`Config::packing_superbasin`] adds the unmeasured SOAP-packing key
+    /// and adaptive height.
     pub fn recommended(n_points: usize) -> Self {
         let mut cfg = Self::for_cluster(n_points);
         cfg.move_library = MoveLibrary::LeanBurst;
         cfg.allocate_moves = true;
         cfg.depth_reward = true;
         cfg.tabu_on_stall = true;
-        // Soft-mode climb on an adaptive stall, not a random redraw.
-        // Schönborn, Goedecker, Roy, Oganov, J. Chem. Phys. 130, 144108
-        // (2009): do not keep leaving a minimum along the same mode;
-        // the climb takes a random sign. Doye, Miller, Wales, J. Chem.
-        // Phys. 111, 8417 (1999): LJ75 is a double funnel whose ico
-        // side is the wider one, so a random restart is an ico draw.
-        cfg.escape_on_stall = true;
         cfg.return_screen = true;
         cfg.symmetrise_on_stall = true;
         cfg.soap_class_residual = false;
-        cfg.soap_hop = true;
+        cfg.soap_mode = SoapProposalMode::Flexible;
+        cfg.orbit_complete_on_new = true;
+        cfg.trail_on_stall = true;
+        cfg.escape_on_stall = true;
+        cfg.restart_on_stall = true;
+        // The displacement stack, LeanBurst included, leaves the Mackay
+        // minimum in place: 17 of 72 seeds at 4e5 calls ended at
+        // -173.252378. Named lattice growth builds the truncated
+        // octahedron instead of searching for it. Measured on seeds
+        // 2000-2071 at that budget, this library solves 72 of 72.
+        // At 75 and 98 points the global minimum is not one of these
+        // packings, and the same library is worse than none, so those
+        // sizes keep LeanBurst.
+        if n_points == 38 {
+            cfg.move_library = MoveLibrary::Reseed;
+        }
+        if n_points < 98 {
+            cfg.surfaces = vec![crate::methods::two_phase::TwoPhase::relative(0.7, 1.0)];
+        }
+        // GMIN calls SYMMETRYCSM every NSYMINTERVAL quenches, default 10.
+        // The same paper's LJ75 table used a restart of about five basin
+        // hopping steps once symmetrisation was on. Both run inside this
+        // chain. The reseed fires only on an icosahedral plateau, so a
+        // face-centred construction is not abandoned.
+        cfg.continuous_symmetry = ContinuousSymmetry::Measure {
+            interval: 10,
+            reseed_hops: 5,
+        };
+        cfg
+    }
+
+    /// Communicating paper arm: orbit kernel plus Recognition.
+    ///
+    /// This is the measured single-chain orbit arm (`for_cluster` plus
+    /// Thompson, the return screen, and orbit completion: 31/48 Marks,
+    /// 30/48 Leary), not [`Self::recommended`] (LeanBurst, SOAP leftover
+    /// as a burst library, tabu-on-stall, stall jump). Peer visit counts
+    /// stay off the escape controller. Two-phase relative 0.7 stays on
+    /// below 98 (occupancy-measured on 38 and 75; 18/48 Leary when left
+    /// on at 98). Grosso replacement is not installed.
+    pub fn communicating(n_points: usize) -> Self {
+        let mut cfg = Self::for_cluster(n_points);
+        cfg.allocate_moves = true;
+        cfg.return_screen = true;
+        cfg.orbit_complete_on_new = true;
+        cfg.shared_deposits = 0;
+        cfg.shared_visit_policy = crate::methods::minima_hopping::SharedVisitPolicy::Recognition;
+        if n_points < 98 {
+            cfg.surfaces = vec![crate::methods::two_phase::TwoPhase::relative(0.7, 1.0)];
+        }
+        cfg.continuous_symmetry = ContinuousSymmetry::Measure {
+            interval: 10,
+            reseed_hops: 5,
+        };
+        cfg
+    }
+
+    /// The packing-mutate flags as one record. Twin is a library arm;
+    /// orbit and psym fire after a new basin; angular is the Wales--Doye
+    /// worst-bound relocation.
+    pub fn packing_surface(&self) -> crate::packing::PackingSurface {
+        let twin_as_move = matches!(
+            self.move_library,
+            super::MoveLibrary::Twin | super::MoveLibrary::GrowthAndTwin
+        );
+        crate::packing::PackingSurface::from_hop_flags(
+            twin_as_move,
+            self.orbit_complete_on_new,
+            self.angular_moves,
+            self.point_symmetrise_on_new,
+        )
+    }
+
+    /// Unmeasured SOAP-packing superbasin on the LeanBurst stack.
+    ///
+    /// Unit high-`l` mean SOAP merge 0.10 plus adaptive height with
+    /// twenty revisits. Hit rates are not the recommended LJ38/LJ75
+    /// campaign numbers.
+    ///
+    /// The LeanBurst flags are named here rather than left to inheritance,
+    /// so the occupancy harvests keep the stack they were measured on.
+    pub fn packing_superbasin(n_points: usize) -> Self {
+        let mut cfg = Self::for_cluster(n_points);
+        cfg.move_library = MoveLibrary::LeanBurst;
+        cfg.allocate_moves = true;
+        cfg.depth_reward = true;
+        cfg.tabu_on_stall = true;
+        cfg.return_screen = true;
+        cfg.symmetrise_on_stall = true;
+        cfg.soap_class_residual = false;
+        cfg.soap_mode = SoapProposalMode::Flexible;
+        // The occupancy deposits were measured before the preset tolerance
+        // moved to 0.5, so this stack keeps the 0.35 it was run under. Every
+        // flag that decides those harvests is named here rather than
+        // inherited, for the same reason the LeanBurst flags above are.
+        cfg.symmetry_tolerance = 0.35 * cfg.length_scale;
         // One deposit of 0.25 exceeds the measured LJ75 intra-funnel
         // gap (~0.09-0.18). That empties a basin on the first revisit
         // and the next start is another ico draw. Adaptive height with
@@ -643,15 +1218,17 @@ impl Config {
             && self.active_region.is_none()
             && self.frozen.is_none()
             && !self.move_library.is_molecular()
+            && !self.move_library.is_rigid_body()
     }
 
-    /// Recommended flags, with the two hand-set scalars replaced by
-    /// derived ones: budget-window temperature (`θ = 1/2` inside the
-    /// descent window) and the cost-asymmetric Bayes screen
-    /// `τ = (R-S)/(2R-S)` from [`crate::screen::cost_asymmetric_threshold`].
+    /// Recommended flags, plus the budget-window temperature
+    /// (`θ = 1/2` inside the descent window).
     ///
-    /// This is not the measured `recommended` configuration. Hit rates
-    /// for this stack are not claimed until a campaign records them.
+    /// The Bayes screen and `τ = (R-S)/(2R-S)` already sit on
+    /// [`Config::for_cluster`]. This repeats them from the hop's own
+    /// step counts so a caller who changed those counts keeps the
+    /// cost-asymmetric threshold. Hit rates for the budget window are
+    /// not claimed until a campaign records them.
     pub fn derived(n_points: usize) -> Self {
         let mut cfg = Self::recommended(n_points);
         cfg.budget_window = true;
@@ -661,12 +1238,23 @@ impl Config {
         cfg
     }
 
+    /// Reduced-unit Lennard-Jones cluster configuration.
+    ///
+    /// The Bayes screen is on. Its threshold is
+    /// [`crate::screen::cost_asymmetric_threshold`] at this hop's screen
+    /// and relax steps, `7/15` when those are 25 and 200. The old
+    /// hand-set pair, screen off and threshold `0.05`, is not a second
+    /// default.
     pub fn for_cluster(n_points: usize) -> Self {
-        Self::with_scales(
+        let mut cfg = Self::with_scales(
             n_points,
             LennardJonesPreset::REDUCED_SCALE,
             LennardJonesPreset::REDUCED_SCALE,
-        )
+        );
+        cfg.bayes_screen = true;
+        cfg.bayes_threshold =
+            crate::screen::cost_asymmetric_threshold(cfg.screen_steps, cfg.relax_steps);
+        cfg
     }
 
     /// Lennard-Jones preset expressed against declared physical scales.
@@ -684,6 +1272,7 @@ impl Config {
             length_scale,
             energy_scale,
             move_library: MoveLibrary::Atomic,
+            rigid_body_geometry: None,
             neighbour_cutoff: LennardJonesPreset::NEIGHBOUR_CUTOFF * length_scale,
             symmetrise_cutoff: LennardJonesPreset::SYMMETRISE_CUTOFF * length_scale,
             temperature: LennardJonesPreset::TEMPERATURE * energy_scale,
@@ -696,6 +1285,8 @@ impl Config {
             // The multiplier separates a return from a genuinely different
             // minimum while remaining proportional to the declared scale.
             merge_radius: LennardJonesPreset::MERGE_RADIUS * length_scale,
+            keying_sigma: 2.5 * length_scale,
+            morphology_scale: length_scale,
             shape_keyed: false,
             theta: 0.5,
             budget_window: false,
@@ -715,6 +1306,7 @@ impl Config {
             statistical_temperature: false,
             energy_bias: false,
             depth_reward: false,
+            novel_reward: false,
             soft_perturb: false,
             soft_modes: 6,
             soft_steps: 30,
@@ -724,6 +1316,7 @@ impl Config {
             group_cutoff: LennardJonesPreset::GROUP_CUTOFF * length_scale,
             covalent_cutoff: LennardJonesPreset::COVALENT_CUTOFF * length_scale,
             species: None,
+            species_sigma: None,
             bond_tolerance: 1.25,
             frozen: None,
             active_region: None,
@@ -733,6 +1326,26 @@ impl Config {
             track_funnels: false,
             funnel_period: 20_000,
             symmetrise_on_stall: false,
+            point_symmetrise: false,
+            point_symmetrise_on_new: false,
+            orbit_complete_on_new: false,
+            soap_repel: false,
+            exchange_metropolis: false,
+            md_escape: false,
+            md_escape_dt: 0.005,
+            md_escape_kinetic: 1.0,
+            md_escape_minima: 2,
+            md_escape_max_steps: 2_000,
+            md_escape_soften: 0,
+            shared_deposits: 8,
+            shared_visit_policy: crate::methods::minima_hopping::SharedVisitPolicy::Tabu,
+            jump_on_stall: false,
+            jump_patience: 5_000,
+            jump_steps: 10,
+            jump_step: LennardJonesPreset::ALL_POINTS_STEP * length_scale,
+            symmetrise_core_fraction: 0.6,
+            point_symmetrise_every_accept: false,
+            continuous_symmetry: ContinuousSymmetry::Off,
             symmetry_tolerance: LennardJonesPreset::SYMMETRY_TOLERANCE * length_scale,
             symmetry_merge_radius: LennardJonesPreset::SYMMETRY_MERGE_RADIUS * length_scale,
             symmetrise_patience: 2_000,
@@ -741,6 +1354,7 @@ impl Config {
             angular_moves: false,
             angular_target: 0.5,
             restart_on_stall: false,
+            restart_patience: 5_000,
             calibrate_radius: false,
             calibrate_quantile: 0.9,
             calibrate_warmup: 200,
@@ -751,12 +1365,17 @@ impl Config {
             escape_overshoot: 1.5,
             escape_max_climb: 24,
             escape_on_stall: false,
+            trail_on_stall: false,
             escape_stall_patience: 5_000,
             escape_stall_factor: 2.0,
             ladder_top: 4.0,
+            ladder_mode: LadderMode::Shipped,
+            ladder_window: 10,
+            ladder_pilot: 200,
+            ladder_target_accept: crate::tempering::TARGET_SWAP_ACCEPT,
             return_screen: false,
             soap_class_residual: false,
-            soap_hop: true,
+            soap_mode: SoapProposalMode::Flexible,
             return_polish: 0,
             return_polish_after: 0,
             path_on_stall: false,
@@ -766,9 +1385,13 @@ impl Config {
             diversity_floor: 0.75,
             height_revisits: 4.0,
             screen_margin: LennardJonesPreset::SCREEN_MARGIN * energy_scale,
+            calibrated_screen: true,
+            finish_improving: true,
             screen_steps: 25,
             adaptive_screen: false,
             record_gradient: LennardJonesPreset::RECORD_GRADIENT * energy_scale / length_scale,
+            trace_quenched: false,
+            polish_records: 0,
             surrogate_tolerance: 0.5,
             delayed_acceptance: false,
             construct_width: 4,
@@ -776,6 +1399,10 @@ impl Config {
             quench_warmup: 4,
             quench_confidence: 2.0,
             relax_steps: 200,
+            two_phase: None,
+            reoccupy: None,
+            reoccupy_interval: 5_000,
+            surfaces: Vec::new(),
             // Calibrated against published minima: the largest atomic distance
             // from the centre of mass divides by N^(1/3) to between 0.46 and
             // 0.63, and the literature's 2.5 N^(1/3) is sized for a method
@@ -783,7 +1410,170 @@ impl Config {
                 * length_scale
                 * (n_points as f64).cbrt(),
             min_separation: LennardJonesPreset::MIN_SEPARATION * length_scale,
+            displacement_only: false,
+            superbasin_report: false,
+            superbasin_escape: false,
+            superbasin_period: 2_000,
+            energy_trace: false,
+            superbasin_quotient: false,
+            superbasin_features: false,
+            hmc: None,
         }
+    }
+
+    /// Basin-hopping settings for a rigid TIP4P water cluster.
+    ///
+    /// `n_molecules` is the number of waters. The state is six coordinates
+    /// per molecule (centre of mass plus an exponential-map rotation). The
+    /// move library is Wales--Hodges translation and rotation, each with
+    /// its own step, not the atomic Cartesian kernels.
+    pub fn for_tip4p(n_molecules: usize) -> Self {
+        assert!(
+            n_molecules >= 2,
+            "a TIP4P cluster needs at least two waters"
+        );
+        let length_scale = crate::potentials::SIGMA;
+        let mut cfg = Self::with_scales(n_molecules, length_scale, 1.0);
+        cfg.move_library = MoveLibrary::RigidBody {
+            n_molecules,
+            translate_step: 0.35,
+            rotate_step: 0.40,
+            local: false,
+        };
+        cfg.rigid_body_geometry =
+            Some(crate::potentials::Tip4pCluster::new(n_molecules).rigid_geometry());
+        // Accepted returns to the same well do not explore the landscape.
+        // Basin-return feedback expands the rigid displacement until it exits.
+        cfg.minima_hopping = true;
+        cfg.temperature = 2.0;
+        cfg.bias_height = 2.0;
+        cfg.screen_margin = 25.0;
+        cfg.merge_radius = 0.6;
+        cfg.record_gradient = 1.0e-3;
+        cfg.neighbour_cutoff = 3.5;
+        cfg.min_separation = 2.70;
+        cfg.container = 3.5 * 2.75 * (n_molecules as f64).cbrt();
+        cfg.soap_mode = SoapProposalMode::Off;
+        cfg.angular_moves = false;
+        cfg.allocate_moves = true;
+        cfg.relax_steps = 80;
+        cfg.screen_steps = 15;
+        cfg
+    }
+
+    /// Attach species labels, and optional per-atom diameters, to a preset.
+    ///
+    /// Temperature, allocation, and the other preset flags stay as they were.
+    /// Diameters, when present, widen the container and the neighbour cutoff
+    /// by the largest one and set the minimum separation from the smallest,
+    /// because a reduced-unit sphere built for `σ = 1` clips a larger species.
+    pub fn with_species(mut self, species: Vec<u32>, sigma: Option<Vec<f64>>) -> Self {
+        assert_eq!(
+            species.len(),
+            self.n_points,
+            "species length must match n_points"
+        );
+        if let Some(values) = sigma.as_ref() {
+            assert_eq!(
+                values.len(),
+                self.n_points,
+                "sigma length must match n_points"
+            );
+            assert!(
+                values.iter().all(|value| value.is_finite() && *value > 0.0),
+                "sigma must be finite and positive"
+            );
+            let max_sigma = values.iter().copied().fold(0.0_f64, f64::max);
+            let min_sigma = values.iter().copied().fold(f64::INFINITY, f64::min);
+            // Neighbour shells were cut for σ = 1. A larger species still
+            // has its contacts inside a cutoff grown by that diameter.
+            self.neighbour_cutoff *= max_sigma.max(1.0);
+            let span = LennardJonesPreset::CONTAINER_RADIUS
+                * self.length_scale
+                * max_sigma
+                * (self.n_points as f64).cbrt();
+            if span > self.container {
+                self.container = span;
+            }
+            let contact = LennardJonesPreset::MIN_SEPARATION * self.length_scale * min_sigma;
+            if contact.is_finite() && contact > 0.0 {
+                self.min_separation = contact;
+            }
+        }
+        self.species = Some(species);
+        self.species_sigma = sigma;
+        self
+    }
+
+    /// Install a rigid centre-and-rotation chart on a preset.
+    ///
+    /// `n_points` is the number of bodies. The state the hop minimises is
+    /// `6 n_points`: centres, then Rodrigues rotations. The orientation
+    /// step replaces the Cartesian library. Cartesian surfaces, SOAP, and
+    /// point-group completion read those centres as atoms, so they are
+    /// cleared. Temperature, allocation, the return screen, depth reward,
+    /// and tabu stay on the preset. The container grows to fit the
+    /// body-frame site reach. The orientation cap is
+    /// [`super::moves::RIGID_ORIENTATION_CAP`].
+    pub fn with_rigid_bodies(mut self, geometry: crate::rigid_body::RigidBodyGeometry) -> Self {
+        assert!(
+            self.n_points >= 2,
+            "a rigid cluster needs at least two bodies"
+        );
+        let reach = geometry.site_reach().max(1.0e-6);
+        self.move_library = MoveLibrary::RigidBody {
+            n_molecules: self.n_points,
+            translate_step: LennardJonesPreset::ALL_POINTS_STEP * self.length_scale,
+            rotate_step: super::moves::RIGID_ORIENTATION_CAP,
+            local: true,
+        };
+        let contact = 4.0 * reach;
+        let span = LennardJonesPreset::CONTAINER_RADIUS * contact * (self.n_points as f64).cbrt();
+        if span > self.container {
+            self.container = span;
+        }
+        self.min_separation = (2.8 * reach).max(self.min_separation);
+        self.surfaces.clear();
+        self.two_phase = None;
+        self.soap_mode = SoapProposalMode::Off;
+        self.soap_repel = false;
+        self.soap_class_residual = false;
+        self.symmetrise_on_stall = false;
+        self.point_symmetrise = false;
+        self.point_symmetrise_on_new = false;
+        self.orbit_complete_on_new = false;
+        self.angular_moves = false;
+        self.continuous_symmetry = ContinuousSymmetry::Off;
+        self.rigid_body_geometry = Some(geometry);
+        self
+    }
+
+    /// [`Config::communicating`]'s search controls on [`Config::for_tip4p`].
+    ///
+    /// Thompson allocation, the return screen and Recognition carry over.
+    /// Orbit completion, symmetrisation and the two-phase surface act on
+    /// atom positions, not on centre-and-rotation states, so they stay off.
+    pub fn communicating_tip4p(n_molecules: usize) -> Self {
+        let mut cfg = Self::for_tip4p(n_molecules);
+        cfg.allocate_moves = true;
+        cfg.return_screen = true;
+        cfg.shared_deposits = 0;
+        cfg.shared_visit_policy = crate::methods::minima_hopping::SharedVisitPolicy::Recognition;
+        cfg
+    }
+
+    /// [`Config::recommended`]'s search controls on [`Config::for_tip4p`].
+    ///
+    /// Thompson allocation with depth reward, the return screen and tabu
+    /// on stall carry over; the atom-position moves stay off, as in
+    /// [`Config::communicating_tip4p`].
+    pub fn recommended_tip4p(n_molecules: usize) -> Self {
+        let mut cfg = Self::for_tip4p(n_molecules);
+        cfg.allocate_moves = true;
+        cfg.depth_reward = true;
+        cfg.tabu_on_stall = true;
+        cfg.return_screen = true;
+        cfg
     }
 
     /// Species-aware molecular preset with rigid groups.
@@ -822,9 +1612,13 @@ impl Config {
         cfg.depth_reward = true;
         cfg.tabu_on_stall = true;
         cfg.soap_class_residual = false;
-        cfg.soap_hop = true;
+        cfg.soap_mode = SoapProposalMode::Flexible;
         cfg.adaptive_height = true;
         cfg.height_revisits = 20.0;
+        // The reduced-unit gate is 1e-3 where forces are order one. A
+        // GFN-class force is eV per angstrom, and an iteration-capped
+        // quasi-Newton step leaves a maximum component near 1e-2.
+        cfg.record_gradient = 5.0e-2;
         #[cfg(feature = "featomic")]
         {
             cfg.keying = Keying::SoapPacking;

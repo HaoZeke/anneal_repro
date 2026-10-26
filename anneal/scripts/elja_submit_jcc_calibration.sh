@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Submit four independent hard-LJ calibration tasks and their validator.
+# Submit independent hard-LJ calibration tasks and their validator.
 set -euo pipefail
 
 ROOT=${LJ_ROOT:-$HOME/anneal-build}
@@ -12,13 +12,9 @@ LOG_DIR=${JCC_CALIBRATION_LOG_DIR:-$REPRO_ROOT/results_jcc/calibration/logs}
 [[ -x $FINALIZER ]] || { echo "missing finalizer: $FINALIZER" >&2; exit 1; }
 mkdir -p "$LOG_DIR"
 
-declare -A ENERGY=(
-  [75]=-397.492331
-  [98]=-543.665361
-  [102]=-569.363652
-  [104]=-582.086642
-)
 declare -A BASE_SEED=(
+  [38]=3800000
+  [55]=5500000
   [75]=7500000
   [98]=9800000
   [102]=10200000
@@ -26,7 +22,7 @@ declare -A BASE_SEED=(
 )
 
 job_ids=()
-for n in 75 98 102 104; do
+for n in 38 55 75 98 102 104; do
   job_id=$(sbatch \
     --parsable \
     --job-name="jcc-cal-lj${n}" \
@@ -37,7 +33,7 @@ for n in 75 98 102 104; do
     --mem="${JCC_CALIBRATION_MEM:-8G}" \
     --output="$LOG_DIR/lj${n}-%j.out" \
     --export="ALL,ANNEAL_REPRO_ROOT=${REPRO_ROOT}" \
-    "$CALIBRATOR" "$n" "${ENERGY[$n]}" "${BASE_SEED[$n]}" "${JCC_CALIBRATION_SIGMA:-0.01}")
+    "$CALIBRATOR" "$n" "${BASE_SEED[$n]}" "${JCC_CALIBRATION_SIGMA:-0.01}")
   job_ids+=("${job_id%%;*}")
   echo "submitted lj${n}: ${job_id}"
 done

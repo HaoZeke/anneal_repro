@@ -8,25 +8,58 @@ set -euo pipefail
 ROOT=${LJ_ROOT:-$HOME/anneal-build}
 RGPOT=${RGPOT_ROOT:-$HOME/rgpot}
 PIXI=${PIXI:-$HOME/.pixi/bin/pixi}
-BDIR=${RGPOT_BDIR:-$RGPOT/bdir-xtb}
+RGPOT_EXPECTED_COMMIT=${RGPOT_EXPECTED_COMMIT:?set RGPOT_EXPECTED_COMMIT}
+BDIR=${RGPOT_BDIR:-$RGPOT/bdir-xtb-${RGPOT_EXPECTED_COMMIT:0:12}}
 GCCLIB=${GCCLIB:-/opt/ohpc/pub/compiler/gcc/12.4.0/lib64}
 IRA_LIB_DIR=${IRA_LIB_DIR:-$HOME/ira/lib}
+
+dynamic_symbol_is_defined() {
+  local library=$1 symbol=$2
+  nm -D --defined-only "$library" |
+    awk -v symbol="$symbol" '$NF == symbol { found = 1 } END { exit found ? 0 : 1 }'
+}
 
 if [[ -z ${SLURM_JOB_ID:-} && ${1:-} != login-cargo ]]; then
   echo "elja_build_rgpot_ex.sh: engines under srun, cargo as login-cargo" >&2
   exit 1
 fi
 
+verify_rgpot_source() {
+  local head
+  head=$(git -C "$RGPOT" rev-parse HEAD)
+  if [[ $head != "$RGPOT_EXPECTED_COMMIT" ]]; then
+    echo "RGPOT_EXPECTED_COMMIT=$RGPOT_EXPECTED_COMMIT does not match rgpot HEAD=$head" >&2
+    exit 2
+  fi
+  if ! git -C "$RGPOT" diff --quiet HEAD --; then
+    echo "rgpot tracked source differs from HEAD=$head" >&2
+    git -C "$RGPOT" status --short >&2
+    exit 2
+  fi
+  local source_status
+  source_status=$(git -C "$RGPOT" status --porcelain=v1 --untracked-files=all)
+  if [[ -n $source_status ]]; then
+    echo "rgpot source tree differs from HEAD=$head" >&2
+    git -C "$RGPOT" status --short >&2
+    exit 2
+  fi
+  if [[ ! -s $RGPOT/pixi.lock ]]; then
+    echo "missing tracked rgpot Pixi lockfile: $RGPOT/pixi.lock" >&2
+    exit 2
+  fi
+}
+
 build_engines() {
   if [[ ! -x $PIXI ]]; then
     echo "missing pixi at $PIXI" >&2
     exit 1
   fi
+  verify_rgpot_source
   cd "$RGPOT"
   # xtbbld = default compilers + conda-forge xtb.
-  "$PIXI" install -e xtbbld
+  "$PIXI" install --locked -e xtbbld
   if [[ ! -f $BDIR/build.ninja ]]; then
-    "$PIXI" run -e xtbbld meson setup "$BDIR" \
+    "$PIXI" run --locked -e xtbbld meson setup "$BDIR" \
       -Dwith_xtb=true \
       -Dwith_fortran_pots=enabled \
       -Dwith_tests=false \
@@ -34,45 +67,51 @@ build_engines() {
       -Dwith_cache=false \
       --buildtype=release
   fi
-  "$PIXI" run -e xtbbld meson compile -C "$BDIR"
-  local xtbso="" cuh2so=""
+  "$PIXI" run --locked -e xtbbld meson compile -C "$BDIR"
+  local xtbso="" cuh2so
+  cuh2so=$BDIR/CppCore/rgpot/fortran/librgpot_cuh2.so
+  "$PIXI" run --locked -e xtbbld \
+    "$ROOT/scripts/link_rgpot_cuh2_engine.sh" \
+    "$RGPOT" \
+    "$BDIR" \
+    "$ROOT/scripts/rgpot_cuh2.exports" \
+    "$cuh2so"
   if [[ -e $BDIR/CppCore/rgpot/XTBPot/libxtb_engine.so ]]; then
     xtbso=$BDIR/CppCore/rgpot/XTBPot/libxtb_engine.so
   elif [[ -e $BDIR/CppCore/libxtb_engine.so ]]; then
     xtbso=$BDIR/CppCore/libxtb_engine.so
   fi
-  if [[ -e $BDIR/CppCore/rgpot/fortran/librgpot_cuh2.so ]]; then
-    cuh2so=$BDIR/CppCore/rgpot/fortran/librgpot_cuh2.so
-  elif [[ -e $BDIR/CppCore/librgpot_cuh2.so ]]; then
-    cuh2so=$BDIR/CppCore/librgpot_cuh2.so
-  fi
   if [[ -z $xtbso ]]; then
     echo "libxtb_engine.so missing under $BDIR" >&2
     exit 1
   fi
-  if [[ -z $cuh2so ]]; then
-    echo "librgpot_cuh2.so missing under $BDIR" >&2
-    exit 1
-  fi
-  nm -D "$cuh2so" | grep -q rgpot_cuh2_force || {
+  dynamic_symbol_is_defined "$cuh2so" rgpot_cuh2_force || {
     echo "$cuh2so has no rgpot_cuh2_force" >&2
-    nm -D "$cuh2so" | head >&2
+    nm -D --defined-only "$cuh2so" >&2
     exit 1
   }
-  nm -D "$xtbso" | grep -q rgpot_xtb_force || {
+  dynamic_symbol_is_defined "$xtbso" rgpot_xtb_force || {
     echo "$xtbso has no rgpot_xtb_force" >&2
     exit 1
   }
   mkdir -p "$ROOT/engines"
-  ln -sfn "$xtbso" "$ROOT/engines/libxtb_engine.so"
-  ln -sfn "$cuh2so" "$ROOT/engines/librgpot_cuh2.so"
+  cp "$xtbso" "$ROOT/engines/libxtb_engine.so"
+  cp "$cuh2so" "$ROOT/engines/librgpot_cuh2.so"
+  git -C "$RGPOT" rev-parse HEAD >"$ROOT/RGPOT_SOURCE_COMMIT"
+  sha256sum "$RGPOT/pixi.lock" | awk '{print $1}' >"$ROOT/RGPOT_PIXI_LOCK_SHA256"
   echo "ENGINES_OK xtb=$xtbso cuh2=$cuh2so"
 }
 
 build_examples() {
+  verify_rgpot_source
   export PATH="${HOME}/.cargo/bin:${PATH}"
   cd "$ROOT"
-  cargo build --offline --release --features rgpot-ex,featomic,bank-rpc \
+  if ! git diff --quiet HEAD --; then
+    echo "refusing build: tracked source differs from HEAD" >&2
+    git status --short >&2
+    exit 2
+  fi
+  cargo build --offline --locked --release --features rgpot-ex,featomic,bank-rpc \
     --example molecular_cluster --example slab_adsorption --example bank_server \
     --example bank_peek
   local mol slab bank peek
@@ -84,10 +123,47 @@ build_examples() {
     echo "examples missing" >&2
     exit 1
   }
+  [[ -e $ROOT/engines/libxtb_engine.so && -e $ROOT/engines/librgpot_cuh2.so ]] || {
+    echo "molecular engines missing below $ROOT/engines" >&2
+    exit 1
+  }
+  if [[ $(<RGPOT_SOURCE_COMMIT) != "$RGPOT_EXPECTED_COMMIT" ]]; then
+    echo "staged rgpot source record does not match $RGPOT_EXPECTED_COMMIT" >&2
+    exit 2
+  fi
+  rgpot_lock_sha256=$(sha256sum "$RGPOT/pixi.lock" | awk '{print $1}')
+  if [[ $(<RGPOT_PIXI_LOCK_SHA256) != "$rgpot_lock_sha256" ]]; then
+    echo "staged rgpot Pixi lock digest does not match $RGPOT/pixi.lock" >&2
+    exit 2
+  fi
+  git rev-parse HEAD >SOURCE_COMMIT
+  {
+    printf 'source_commit=%s\n' "$(<SOURCE_COMMIT)"
+    printf 'rgpot_source_commit=%s\n' "$(<RGPOT_SOURCE_COMMIT)"
+    printf 'rgpot_pixi_lock_sha256=%s\n' "$(<RGPOT_PIXI_LOCK_SHA256)"
+    printf 'pixi=%s\n' "$("$PIXI" --version)"
+  } >MOLSLAB_BUILD_PROVENANCE
+  sha256sum \
+    target/release/examples/molecular_cluster \
+    target/release/examples/slab_adsorption \
+    target/release/examples/bank_server \
+    target/release/examples/bank_peek \
+    engines/libxtb_engine.so \
+    engines/librgpot_cuh2.so \
+    scripts/link_rgpot_cuh2_engine.sh \
+    scripts/rgpot_cuh2.exports \
+    SOURCE_COMMIT \
+    RGPOT_SOURCE_COMMIT \
+    RGPOT_PIXI_LOCK_SHA256 \
+    MOLSLAB_BUILD_PROVENANCE \
+    >MOLSLAB_BUILD_SHA256SUMS
+  sha256sum -c MOLSLAB_BUILD_SHA256SUMS
   echo "EXAMPLES_OK $mol $slab $bank $peek"
 }
 
 smoke() {
+  verify_rgpot_source
+  (cd "$ROOT" && sha256sum -c MOLSLAB_BUILD_SHA256SUMS)
   export RGPOT_XTB_ENGINE=$ROOT/engines/libxtb_engine.so
   export RGPOT_CUH2_LIBRARY=$ROOT/engines/librgpot_cuh2.so
   export LD_LIBRARY_PATH="${RGPOT}/.pixi/envs/xtbbld/lib:${IRA_LIB_DIR}:${GCCLIB}:${LD_LIBRARY_PATH:-}"

@@ -19,7 +19,10 @@
 //! is a Dirac the residual vanishes and SOAP yields rather than
 //! inventing a packing. The Cartesian step is the Tikhonov pullback
 //! of the stacked leftover `[Δp; Δχ]` through the stacked analytic
-//! Jacobian. The hop fingerprint is SOAP at `l_max = 6` plus the ACE
+//! Jacobian. Molecular steps are ambient Cartesian proposals by default, so
+//! the physical relaxation decides whether internal deformation survives.
+//! A rigid-group retraction is available as a diagnostic mode. The hop
+//! fingerprint is SOAP at `l_max = 6` plus the ACE
 //! ν=3 / λ-SOAP CG contraction of the same spherical expansion.
 //! Ih is silent in the power spectrum until `l = 6`. Surface
 //! coordination is SOFI/IRA (a length), not this map. The 555→421 /
@@ -145,8 +148,9 @@ pub fn local_spectra_z(x: ArrayView1<f64>, spec: SoapSpec, species: Option<&[u32
     if !(rcut > 0.0) {
         return out;
     }
+    let table = crate::neighbors::NeighborTable::build(x, n_at, rcut);
     for i in 0..n_at {
-        let (p, _) = atom_expand(x, i, n_at, rcut, spec, species);
+        let (p, _) = atom_expand(x, i, n_at, rcut, spec, species, &table);
         for t in 0..dim {
             out[[i, t]] = p[t];
         }
@@ -177,14 +181,19 @@ pub fn local_nu3_z(x: ArrayView1<f64>, spec: SoapSpec, species: Option<&[u32]>) 
     let n_chan = channels.len();
     let ace1 = spec.nu3_dim();
     let rcut = spec.rcut_nn;
+    let table = if n_at >= 2 && rcut > 0.0 {
+        Some(crate::neighbors::NeighborTable::build(x, n_at, rcut))
+    } else {
+        None
+    };
     for i in 0..n_at {
         for t in 0..d0 {
             out[[i, t]] = soap[[i, t]];
         }
-        if n_at < 2 || !(rcut > 0.0) {
+        let Some(table) = table.as_ref() else {
             continue;
-        }
-        let (_, c) = atom_expand(x, i, n_at, rcut, spec, species);
+        };
+        let (_, c) = atom_expand(x, i, n_at, rcut, spec, species, table);
         for ch in 0..n_chan {
             let c0 = ch * spec.n_max * n_lm;
             let sl = &c[c0..c0 + spec.n_max * n_lm];
@@ -234,12 +243,20 @@ fn gather_neigh(
     rcut: f64,
     species: Option<&[u32]>,
 ) -> Vec<Neigh> {
+    let table = crate::neighbors::NeighborTable::build(x, n_at, rcut);
+    gather_neigh_from_table(x, i, rcut, species, &table)
+}
+
+fn gather_neigh_from_table(
+    x: ArrayView1<f64>,
+    i: usize,
+    rcut: f64,
+    species: Option<&[u32]>,
+    table: &crate::neighbors::NeighborTable,
+) -> Vec<Neigh> {
     let mut neigh = Vec::new();
     let xi = [x[3 * i], x[3 * i + 1], x[3 * i + 2]];
-    for j in 0..n_at {
-        if j == i {
-            continue;
-        }
+    for &j in table.neighbors(i) {
         let d = [x[3 * j] - xi[0], x[3 * j + 1] - xi[1], x[3 * j + 2] - xi[2]];
         let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         if r >= rcut || r < 1e-12 {
@@ -269,6 +286,7 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+#[cfg(test)]
 fn four_body(
     x: ArrayView1<f64>,
     i: usize,
@@ -564,10 +582,11 @@ pub fn jacobian_ace(x: ArrayView1<f64>, spec: SoapSpec, species: Option<&[u32]>)
     }
     let n_lm = (spec.l_max + 1) * (spec.l_max + 1);
     let c_atom = n_chan * spec.n_max * n_lm;
+    let table = crate::neighbors::NeighborTable::build(x, n_at, rcut);
     let mut c = vec![vec![0.0; c_atom]; n_at];
     let mut dbdc = Vec::with_capacity(n_at * n_chan);
     for i in 0..n_at {
-        let (_, ci) = atom_expand(x, i, n_at, rcut, spec, species);
+        let (_, ci) = atom_expand(x, i, n_at, rcut, spec, species, &table);
         c[i] = ci;
         for ch in 0..n_chan {
             let c0 = ch * spec.n_max * n_lm;
@@ -676,9 +695,10 @@ pub fn jacobian_z(x: ArrayView1<f64>, spec: SoapSpec, species: Option<&[u32]>) -
     }
     let n_lm = (spec.l_max + 1) * (spec.l_max + 1);
     let c_atom = n_chan * spec.n_max * n_lm;
+    let table = crate::neighbors::NeighborTable::build(x, n_at, rcut);
     let mut c = vec![vec![0.0; c_atom]; n_at];
     for i in 0..n_at {
-        let (_, ci) = atom_expand(x, i, n_at, rcut, spec, species);
+        let (_, ci) = atom_expand(x, i, n_at, rcut, spec, species, &table);
         c[i] = ci;
     }
     for i in 0..n_at {
@@ -903,6 +923,316 @@ pub fn pullback_nu3(
         }
     }
     dr
+}
+
+/// Extra ArchiveHole in the DECAF packing feature, not SOAP leftover.
+///
+/// Packing identity is per-center [`local_nu3_z`] (SOAP plus ACE
+/// \(\nu=3\)). Leftover SOAP \(p_i-\mu\) collapses across the paper
+/// funnels. ACE leftover on those rows stays finite on a closed
+/// shell. A packing-mean kick in the stacked map is species-aware
+/// and names no morphology. Universal MLIP features are this ACE
+/// basis plus learned mixing; occupancy Leave uses the invertible
+/// contractions, not an energy model's last layer. The Leave quench
+/// invert ([`crate::known_basin`]) applies the dimer Householder to
+/// the same increment-on-every-center pullback \(J_\mu^{\mathsf T}
+/// \hat u_\varphi\).
+pub fn kick_packing_nu3<R: Rng + ?Sized>(
+    x: ArrayView1<f64>,
+    spec: SoapSpec,
+    rmsd: f64,
+    species: Option<&[u32]>,
+    mobile: Option<&[usize]>,
+    rng: &mut R,
+) -> Array1<f64> {
+    let loc = local_nu3_z(x, spec, species);
+    let n_at = loc.nrows();
+    let dim = loc.ncols();
+    if n_at == 0 || dim == 0 {
+        return x.to_owned();
+    }
+    let keep = mobile_mask(n_at, mobile);
+    let mut mu = vec![0.0; dim];
+    let mut cnt = 0.0;
+    for i in 0..n_at {
+        if !keep[i] {
+            continue;
+        }
+        cnt += 1.0;
+        for t in 0..dim {
+            mu[t] += loc[[i, t]];
+        }
+    }
+    if cnt > 0.0 {
+        for item in &mut mu {
+            *item /= cnt;
+        }
+    }
+    let mut u = vec![0.0; dim];
+    for v in &mut u {
+        let a: f64 = rng.random();
+        let b: f64 = rng.random();
+        let r = (-2.0 * a.max(1e-15).ln()).sqrt();
+        *v = r * (2.0 * PI * b).cos();
+    }
+    let proj = u.iter().zip(mu.iter()).map(|(a, c)| a * c).sum::<f64>();
+    let n2 = mu.iter().map(|c| c * c).sum::<f64>();
+    if n2 > 1e-15 {
+        for (v, c) in u.iter_mut().zip(mu.iter()) {
+            *v -= proj * *c / n2;
+        }
+    }
+    let nrm = u.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if nrm < 1e-15 {
+        return x.to_owned();
+    }
+    for v in &mut u {
+        *v /= nrm;
+    }
+    let mut target = Array1::zeros(n_at * dim);
+    for i in 0..n_at {
+        for t in 0..dim {
+            target[i * dim + t] = loc[[i, t]] + u[t];
+        }
+    }
+    let dr = pullback_nu3(x, target.view(), spec, species, mobile);
+    scale_to_cap(x, dr, rmsd)
+}
+
+/// One packing-map increment: add `direction` to every centre's \(\nu=3\)
+/// row, pull the result back through the analytic Jacobian, and cap the
+/// Cartesian size at `rmsd`.
+///
+/// [`kick_packing_nu3`] draws the direction from a Gaussian orthogonal to
+/// \(\mu\). A Leave has a direction already: the covering point it was
+/// handed, flipped to point away from the packings on file. The cap here is
+/// the size of one rung of a ladder, not a grain: what ends the ladder is the
+/// DECAF L1 the step reaches.
+pub fn packing_step_nu3(
+    x: ArrayView1<f64>,
+    spec: SoapSpec,
+    direction: &[f64],
+    rmsd: f64,
+    species: Option<&[u32]>,
+    mobile: Option<&[usize]>,
+) -> Array1<f64> {
+    let loc = local_nu3_z(x, spec, species);
+    let n_at = loc.nrows();
+    let dim = loc.ncols();
+    if n_at == 0 || dim == 0 || direction.len() != dim {
+        return x.to_owned();
+    }
+    let mut target = Array1::zeros(n_at * dim);
+    for i in 0..n_at {
+        for t in 0..dim {
+            target[i * dim + t] = loc[[i, t]] + direction[t];
+        }
+    }
+    let dr = pullback_nu3(x, target.view(), spec, species, mobile);
+    scale_to_cap(x, dr, rmsd)
+}
+
+/// Increase packing-map separation from the nearest supplied neighbour.
+///
+/// The descriptor difference is pulled back through the analytic map. A
+/// proposal must increase clearance from every supplied packing, within
+/// the Cartesian RMSD cap. Coincident descriptors supply no direction.
+pub fn push_away_clouds(
+    x: ArrayView1<f64>,
+    neighbors: &[Vec<f64>],
+    spec: SoapSpec,
+    rmsd: f64,
+) -> Option<Array1<f64>> {
+    let means: Vec<Vec<f64>> = neighbors
+        .iter()
+        .filter(|neighbor| {
+            neighbor.len() == x.len()
+                && neighbor.len() % 3 == 0
+                && neighbor.iter().all(|value| value.is_finite())
+        })
+        .map(|neighbor| {
+            packing_mean_nu3(ArrayView1::from(neighbor.as_slice()), spec, None, None).to_vec()
+        })
+        .collect();
+    push_away_means(x, &means, spec, rmsd)
+}
+
+/// [`push_away_clouds`] with the neighbours' packing means already
+/// computed. The means of the population's reference structures change
+/// only when the coordinates or descriptor parameters change. A caller
+/// caches them to avoid recomputing every reference for each proposal.
+pub fn push_away_means(
+    x: ArrayView1<f64>,
+    neighbor_means: &[Vec<f64>],
+    spec: SoapSpec,
+    rmsd: f64,
+) -> Option<Array1<f64>> {
+    if x.is_empty()
+        || !x.len().is_multiple_of(3)
+        || !x.iter().all(|value| value.is_finite())
+        || !rmsd.is_finite()
+        || rmsd <= 0.0
+    {
+        return None;
+    }
+    let here = packing_mean_nu3(x, spec, None, None);
+    if here.is_empty() || !here.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let peers: Vec<&[f64]> = neighbor_means
+        .iter()
+        .filter(|held| held.len() == here.len() && held.iter().all(|value| value.is_finite()))
+        .map(Vec::as_slice)
+        .collect();
+    let distance = |point: ArrayView1<f64>, peer: &[f64]| {
+        point
+            .iter()
+            .zip(peer)
+            .fold(0.0_f64, |norm, (a, b)| norm.hypot(a - b))
+    };
+    let (nearest, clearance) = peers
+        .iter()
+        .map(|peer| (*peer, distance(here.view(), peer)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    if !clearance.is_finite() || clearance == 0.0 {
+        return None;
+    }
+    let direction: Vec<f64> = here
+        .iter()
+        .zip(nearest)
+        .map(|(a, b)| (a - b) / clearance)
+        .collect();
+    let stepped = packing_step_nu3(x, spec, &direction, rmsd, None, None);
+    let mut displacement = &stepped - &x;
+    let size = displacement
+        .iter()
+        .fold(0.0_f64, |norm, value| norm.hypot(*value))
+        / (x.len() as f64 / 3.0).sqrt();
+    if !size.is_finite() || size == 0.0 {
+        return None;
+    }
+    displacement *= (rmsd / size).min(1.0);
+    // The packing map is nonlinear. Reuse one pullback while shrinking a
+    // step that approaches another occupied packing or reverses direction.
+    for _ in 0..8 {
+        let candidate = &x + &displacement;
+        if candidate.iter().all(|value| value.is_finite()) {
+            let moved = packing_mean_nu3(candidate.view(), spec, None, None);
+            if moved.len() == here.len()
+                && moved.iter().all(|value| value.is_finite())
+                && peers
+                    .iter()
+                    .all(|peer| distance(moved.view(), peer) > clearance)
+            {
+                return Some(candidate);
+            }
+        }
+        displacement *= 0.5;
+    }
+    None
+}
+
+/// Mean per-centre \(\nu=3\) row: the DECAF packing mean \(\mu\).
+pub fn packing_mean_nu3(
+    x: ArrayView1<f64>,
+    spec: SoapSpec,
+    species: Option<&[u32]>,
+    mobile: Option<&[usize]>,
+) -> Array1<f64> {
+    let loc = local_nu3_z(x, spec, species);
+    let n_at = loc.nrows();
+    let dim = loc.ncols();
+    if n_at == 0 || dim == 0 {
+        return Array1::zeros(0);
+    }
+    let keep = mobile_mask(n_at, mobile);
+    let mut mu = Array1::<f64>::zeros(dim);
+    let mut count = 0.0;
+    for i in 0..n_at {
+        if !keep[i] {
+            continue;
+        }
+        count += 1.0;
+        for t in 0..dim {
+            mu[t] += loc[[i, t]];
+        }
+    }
+    if count > 0.0 {
+        mu /= count;
+    }
+    mu
+}
+
+/// Fraction of packing leftover the active volume must hold.
+///
+/// Xu, Osetsky and Stoller (*Phys. Rev. B* **84**, 132103 (2011);
+/// <https://doi.org/10.1103/PhysRevB.84.132103>) restrict saddle
+/// search to an active volume around the defect. Full-system searches
+/// fail or find high-barrier junk. The leftover \(\|h_i-\mu\|\) is
+/// that defect: centres unlike the occupied packing.
+pub const ACTIVE_VOLUME_MASS: f64 = 0.80;
+
+/// Smallest active volume, in atoms.
+pub const ACTIVE_VOLUME_MIN: usize = 8;
+
+/// Atoms that carry the packing leftover: the SEAKMC active volume.
+///
+/// Ranked by per-centre \(\|h_i-\mu\|\). The volume is the smallest
+/// prefix that holds [`ACTIVE_VOLUME_MASS`] of that leftover, at least
+/// [`ACTIVE_VOLUME_MIN`] and at most half the cluster. Outside it the
+/// packing increment is frozen. Béland, Osetsky, Stoller and Xu
+/// (arXiv:1409.1253) launch several searches in that volume and flush
+/// the catalog after one event; occupancy is not kMC, so the extra
+/// starts of one Leave are discarded after the adopt.
+pub fn packing_active_volume(
+    x: ArrayView1<f64>,
+    spec: SoapSpec,
+    species: Option<&[u32]>,
+) -> Vec<usize> {
+    let loc = local_nu3_z(x, spec, species);
+    let n_at = loc.nrows();
+    if n_at == 0 {
+        return Vec::new();
+    }
+    let mu = packing_mean_nu3(x, spec, species, None);
+    if mu.is_empty() {
+        return (0..n_at).collect();
+    }
+    let mut weight = vec![0.0; n_at];
+    let mut total = 0.0;
+    for i in 0..n_at {
+        let mut s = 0.0;
+        for t in 0..mu.len() {
+            let d = loc[[i, t]] - mu[t];
+            s += d * d;
+        }
+        weight[i] = s;
+        total += s;
+    }
+    let mut order: Vec<usize> = (0..n_at).collect();
+    order.sort_by(|a, b| {
+        weight[*b]
+            .partial_cmp(&weight[*a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    if !(total.is_finite() && total > 0.0) {
+        return order
+            .into_iter()
+            .take(n_at.min(ACTIVE_VOLUME_MIN.max(1)))
+            .collect();
+    }
+    let cap = n_at.max(1) / 2;
+    let floor = ACTIVE_VOLUME_MIN.min(n_at);
+    let mut kept = Vec::with_capacity(floor);
+    let mut mass = 0.0;
+    for i in order {
+        kept.push(i);
+        mass += weight[i];
+        if kept.len() >= floor && (mass >= ACTIVE_VOLUME_MASS * total || kept.len() >= cap) {
+            break;
+        }
+    }
+    kept
 }
 
 fn soap_dist2(a: ArrayView1<f64>, b: &[f64]) -> f64 {
@@ -1203,6 +1533,7 @@ fn scale_support_to_cap(x: ArrayView1<f64>, mut dr: Array1<f64>, rmsd: f64) -> A
 ///
 /// On a Mackay 13-mer the fivefold core sits well above this. A
 /// regular tetrahedron sits at zero. Below the floor the hop yields.
+#[cfg_attr(feature = "featomic", allow(dead_code))]
 const NU3_DEFECT: f64 = 0.05;
 
 /// Oracle residual: 555 toward 421 / fcc prototype, pulled back by analytic `J`.
@@ -1244,6 +1575,13 @@ pub fn step_away_mean<R: Rng + ?Sized>(
 /// does not keep the arm live.
 const FIVEFOLD_AXIS: f64 = 1.40;
 
+/// Yield threshold of the measured LJ packing hop.
+///
+/// The 58/72 LJ38 campaign fires the SOFI C5 residual on the best
+/// axis while that length is at most this gate, and yields only when
+/// the structure is already off the fivefold funnel.
+const FIVEFOLD_GATE: f64 = 1.15;
+
 /// How many distinct fivefold axes count as the icosahedral funnel.
 ///
 /// Ih has six. Marks D5h has one. Cuboctahedral packing has none.
@@ -1265,7 +1603,11 @@ const PENTAGON_CAP: f64 = 0.75;
 const RECON_LO: f64 = 0.89;
 const RECON_HI: f64 = 1.00;
 
-/// Fivefold SOFI/greedy length of `x` about the best candidate axis.
+/// Fivefold length of `x` about the best candidate axis.
+///
+/// SOFI/IRA when that feature is linked. Otherwise the length is the
+/// root-mean-square of the minimum-cost assignment, which does not
+/// depend on storage order.
 pub fn fivefold_length(x: ArrayView1<f64>) -> f64 {
     fivefold_residual(x).0
 }
@@ -1326,31 +1668,87 @@ fn ico_axes() -> [[f64; 3]; 6] {
     ]
 }
 
-fn nearest_perm(x: ArrayView1<f64>, y: &[f64]) -> Vec<usize> {
-    let n = x.len() / 3;
-    let mut used = vec![false; n];
-    let mut perm = vec![0usize; n];
-    for i in 0..n {
-        let mut best = 0usize;
-        let mut best_d = f64::INFINITY;
-        for j in 0..n {
-            if used[j] {
-                continue;
+/// Minimum-cost assignment of a square matrix.
+///
+/// `cost[i * n + j]` is the cost of matching row `i` to column `j`.
+/// The result is `perm[i] = column`. The optimum is a property of the
+/// costs, so a simultaneous permutation of the rows and columns does
+/// not change which points are matched. An index-order greedy pass does.
+#[cfg_attr(feature = "ira", allow(dead_code))]
+fn hungarian(cost: &[f64], n: usize) -> Vec<usize> {
+    let mut u = vec![0.0; n + 1];
+    let mut v = vec![0.0; n + 1];
+    let mut p = vec![0usize; n + 1];
+    let mut way = vec![0usize; n + 1];
+    for i in 1..=n {
+        p[0] = i;
+        let mut j0 = 0usize;
+        let mut minv = vec![f64::INFINITY; n + 1];
+        let mut used = vec![false; n + 1];
+        loop {
+            used[j0] = true;
+            let i0 = p[j0];
+            let mut delta = f64::INFINITY;
+            let mut j1 = 0usize;
+            for j in 1..=n {
+                if used[j] {
+                    continue;
+                }
+                let cur = cost[(i0 - 1) * n + (j - 1)] - u[i0] - v[j];
+                if cur < minv[j] {
+                    minv[j] = cur;
+                    way[j] = j0;
+                }
+                if minv[j] < delta {
+                    delta = minv[j];
+                    j1 = j;
+                }
             }
+            for j in 0..=n {
+                if used[j] {
+                    u[p[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    minv[j] -= delta;
+                }
+            }
+            j0 = j1;
+            if p[j0] == 0 {
+                break;
+            }
+        }
+        loop {
+            let j1 = way[j0];
+            p[j0] = p[j1];
+            j0 = j1;
+            if j0 == 0 {
+                break;
+            }
+        }
+    }
+    let mut perm = vec![0usize; n];
+    for j in 1..=n {
+        perm[p[j] - 1] = j - 1;
+    }
+    perm
+}
+
+/// Columns matched to each row of `x` under the minimum sum of squared distances.
+#[cfg_attr(feature = "ira", allow(dead_code))]
+fn optimal_perm(x: ArrayView1<f64>, y: &[f64]) -> Vec<usize> {
+    let n = x.len() / 3;
+    let mut cost = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..n {
             let mut d2 = 0.0;
             for a in 0..3 {
                 let d = x[3 * i + a] - y[3 * j + a];
                 d2 += d * d;
             }
-            if d2 < best_d {
-                best_d = d2;
-                best = j;
-            }
+            cost[i * n + j] = d2;
         }
-        used[best] = true;
-        perm[i] = best;
     }
-    perm
+    hungarian(&cost, n)
 }
 
 fn com_of(x: ArrayView1<f64>) -> [f64; 3] {
@@ -1406,12 +1804,30 @@ fn candidate_axes(x: ArrayView1<f64>) -> Vec<[f64; 3]> {
         let r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
         far.push((r2, v));
     }
-    far.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+    far.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(
+                b.1[2]
+                    .partial_cmp(&a.1[2])
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(
+                b.1[1]
+                    .partial_cmp(&a.1[1])
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(
+                b.1[0]
+                    .partial_cmp(&a.1[0])
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+    });
     for &(_, v) in far.iter().take(12.min(n)) {
-        if let Some(u) = norm3(v) {
-            if axis_unique(&axes, u) {
-                axes.push(u);
-            }
+        if let Some(u) = norm3(v)
+            && axis_unique(&axes, u)
+        {
+            axes.push(u);
         }
     }
     axes
@@ -1459,14 +1875,7 @@ fn residual_about(x: ArrayView1<f64>, axis: [f64; 3]) -> (f64, Array1<f64>) {
             y[3 * i + 1] = q[1];
             y[3 * i + 2] = q[2];
         }
-        let xc_view = {
-            let mut t = Array1::zeros(x.len());
-            for i in 0..x.len() {
-                t[i] = xc[i];
-            }
-            t
-        };
-        let perm = nearest_perm(xc_view.view(), &y);
+        let perm = optimal_perm(ArrayView1::from(xc.as_slice()), &y);
         let mut y_m = vec![0.0; x.len()];
         for i in 0..n {
             for a in 0..3 {
@@ -1488,7 +1897,7 @@ fn residual_about(x: ArrayView1<f64>, axis: [f64; 3]) -> (f64, Array1<f64>) {
 }
 
 /// Residual `x − R_5 x` under the best fivefold axis, and that axis's
-/// deviation length. SOFI/IRA when linked; greedy assignment otherwise.
+/// deviation length. SOFI/IRA when linked; Hungarian assignment otherwise.
 fn fivefold_residual(x: ArrayView1<f64>) -> (f64, [f64; 3], Array1<f64>) {
     let mut best_d = f64::INFINITY;
     let mut best_ax = [0.0, 0.0, 1.0];
@@ -1647,11 +2056,172 @@ pub fn fivefold_probe(x: ArrayView1<f64>, rmsd: f64) -> FivefoldProbe {
     }
 }
 
+/// Measured LJ packing hop: SOFI C5 residual on the best axis.
+///
+/// Yields only when the best-axis fivefold length already exceeds
+/// [`FIVEFOLD_GATE`]. This is the hop that produced the LJ38 58/72
+/// campaign. The multi-axis gated hop is [`step_away_fivefold`].
+pub fn step_away_fivefold_measured(x: ArrayView1<f64>, rmsd: f64) -> Array1<f64> {
+    let (d5, axis, mut dr) = fivefold_residual(x);
+    if d5 > FIVEFOLD_GATE {
+        return x.to_owned();
+    }
+    let n = (x.len() / 3).max(1) as f64;
+    let cur = (dr.iter().map(|v| v * v).sum::<f64>() / n).sqrt();
+    if cur < 1e-8 {
+        dr = pentagon_break(x, axis);
+    }
+    scale_to_cap(x, dr, rmsd)
+}
+
+/// Interior angle of a regular pentagon, `3π/5`.
+///
+/// A fivefold symmetry is a turn by `2π/5`. The interior angle is not a
+/// power of that turn. Assigning the cloud onto a copy rotated by the
+/// interior angle is a minimum-cost matching, and the residual of that
+/// matching sits on five atoms. Scaling it by [`PENTAGON_CAP`] is the
+/// step from a Mackay pentagon onto the anti-Mackay sites.
+const PENTAGON_INTERIOR: f64 = 3.0 * PI / 5.0;
+
+/// Quench rise that is the Mackay to anti-Mackay reconstruction.
+///
+/// One nearest-neighbour Lennard-Jones contact is a well of depth 1.
+/// The second neighbour lies at `2^{2/3}` and contributes `-15/64`.
+/// The reconstruction drops one nearest neighbour and keeps that
+/// second shell, so the rise sits above a bare contact,
+/// `1 + (15/64)/10 = 1.0234375`, and below one well plus half the
+/// second shell, `1 + (15/64)/2 = 1.1171875`. Widened outward to the
+/// hundredth, the open interval is `(1.02, 1.12)`. The other pentagon
+/// of the same shell returns by about a tenth and stays Mackay. A
+/// second broken contact rises by about two wells. This is the pair
+/// potential, not a fit to search seeds.
+const DOORWAY_LO: f64 = 1.02;
+const DOORWAY_HI: f64 = 1.12;
+
+fn canonical_direction(u: [f64; 3]) -> [f64; 3] {
+    for component in u {
+        if component > 1e-9 {
+            return u;
+        }
+        if component < -1e-9 {
+            return [-u[0], -u[1], -u[2]];
+        }
+    }
+    u
+}
+
+/// Candidate axes with a fixed sign and a geometric order.
+///
+/// Opposite vertices name one axis. The sign is the one whose first
+/// nonzero component is positive, and the list is sorted by that
+/// direction, so a permutation of the atoms does not reorder it.
+fn opening_axes(x: ArrayView1<f64>) -> Vec<[f64; 3]> {
+    let mut axes = Vec::new();
+    for axis in candidate_axes(x) {
+        let direction = canonical_direction(axis);
+        if axis_unique(&axes, direction) {
+            axes.push(direction);
+        }
+    }
+    axes.sort_by(|left, right| {
+        left[0]
+            .partial_cmp(&right[0])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(
+                left[1]
+                    .partial_cmp(&right[1])
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(
+                left[2]
+                    .partial_cmp(&right[2])
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+    });
+    axes
+}
+
+/// Optimal residual of a turn by the pentagon's interior angle.
+fn interior_opening(x: ArrayView1<f64>, axis: [f64; 3], sign: f64) -> Array1<f64> {
+    let n = x.len() / 3;
+    let com = com_of(x);
+    let rmat = rotation_about(axis, sign * PENTAGON_INTERIOR);
+    let mut centred = vec![0.0; x.len()];
+    let mut turned = vec![0.0; x.len()];
+    for i in 0..n {
+        let point = [
+            x[3 * i] - com[0],
+            x[3 * i + 1] - com[1],
+            x[3 * i + 2] - com[2],
+        ];
+        for axis_i in 0..3 {
+            centred[3 * i + axis_i] = point[axis_i];
+        }
+        let image = rot_apply(&rmat, point);
+        for axis_i in 0..3 {
+            turned[3 * i + axis_i] = image[axis_i];
+        }
+    }
+    let perm = optimal_perm(ArrayView1::from(centred.as_slice()), &turned);
+    let mut dr = Array1::zeros(x.len());
+    for i in 0..n {
+        for axis_i in 0..3 {
+            dr[3 * i + axis_i] = centred[3 * i + axis_i] - turned[3 * perm[i] + axis_i];
+        }
+    }
+    concentrate_residual(&mut dr, 5);
+    scale_support_to_cap(x, dr, PENTAGON_CAP)
+}
+
+/// Stall openings off a shell whose 555 fraction is still icosahedral.
+///
+/// Each entry turns one candidate axis by the pentagon's interior
+/// angle, in either sense, and steps the five atoms that carry the
+/// optimal residual. Marks and the tetrahedral minimum sit below the
+/// 555 cut. No deposited geometry is compared, and the call does not
+/// name an energy or a size.
+pub fn fivefold_openings(x: ArrayView1<f64>) -> Vec<Array1<f64>> {
+    let n = x.len() / 3;
+    if n <= 13 || !ih_dominated(x, SoapSpec::default()) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for axis in opening_axes(x) {
+        for sign in [1.0, -1.0] {
+            let opened = interior_opening(x, axis, sign);
+            let moved = opened
+                .iter()
+                .zip(x.iter())
+                .any(|(after, before)| (after - before).abs() > 1e-12);
+            if moved {
+                found.push(opened);
+            }
+        }
+    }
+    found
+}
+
+/// Whether a quenched opening is the Mackay to anti-Mackay doorway.
+///
+/// A descent back onto the occupied shelf is not this step, and neither
+/// is the first rise above half a unit. The rise has to fall in
+/// `(1.02, 1.12)`, the one-bond window around the reconstruction.
+pub fn opening_left(current: f64, opened: f64) -> bool {
+    let rise = opened - current;
+    rise.is_finite() && rise > DOORWAY_LO && rise < DOORWAY_HI
+}
+
 /// Leave the fivefold funnel: amplify the SOFI C5 residual on the
 /// high-mismatch shell, or break a perfect pentagon. Yields unless
 /// at least two candidate axes are still fivefold. On an open shell
 /// the axis is drawn from the good set so the hop is not a single
 /// deterministic pentagon.
+///
+/// This draw is not the stall opening. A random choice between the
+/// pentagon near 0.90 and the one near 0.99, used on every hop, rescued
+/// one subset of the shelf and lost another. The stall opening is
+/// [`fivefold_openings`], which takes the lower pentagon after the
+/// chain has stopped improving.
 pub fn step_away_fivefold<R: Rng + ?Sized>(
     x: ArrayView1<f64>,
     rmsd: f64,
@@ -1708,10 +2278,11 @@ pub fn step_away_fivefold_about(x: ArrayView1<f64>, rmsd: f64, axis: [f64; 3]) -
 /// Observed-cloud residual, partitioned by observed atomic number and
 /// restricted to the mobile set. Frozen atoms are neighbours, not movers.
 ///
-/// On a packing cluster the hop is the SOFI fivefold residual: it
-/// fires only while the fivefold length is small and the step
-/// increases that length. Molecules and slabs keep the ACE leftover.
-/// `groups` is accepted for call-site compatibility.
+/// Every system uses its observed descriptor cloud; no structural prototype or
+/// named morphology selects the direction. Supplying molecular groups retracts
+/// the ambient pullback onto their product rigid-body manifold by the nearest
+/// Kabsch motions. Production flexible mode supplies no groups; rigid
+/// diagnostic mode supplies the declared groups.
 pub fn step_away_cloud<R: Rng + ?Sized>(
     x: ArrayView1<f64>,
     spec: SoapSpec,
@@ -1721,32 +2292,15 @@ pub fn step_away_cloud<R: Rng + ?Sized>(
     groups: Option<&[Vec<usize>]>,
     rng: &mut R,
 ) -> Array1<f64> {
-    let packing = species.is_none() && mobile.is_none();
-    if packing {
-        let y = step_away_fivefold(x, rmsd, rng);
-        let moved = y.iter().zip(x.iter()).any(|(a, b)| (a - b).abs() > 1e-12);
-        if moved {
-            return y;
-        }
-    }
     #[cfg(feature = "featomic")]
     {
         let _ = spec;
-        let _ = groups;
-        return crate::featomic_hop::step_away_featomic(
-            x,
-            rmsd,
-            spec.rcut_nn,
-            species,
-            mobile,
-            rng,
-        );
+        let y =
+            crate::featomic_hop::step_away_featomic(x, rmsd, spec.rcut_nn, species, mobile, rng);
+        retract_rigid_groups(x, y, groups)
     }
     #[cfg(not(feature = "featomic"))]
     {
-        if packing {
-            return x.to_owned();
-        }
         let loc = local_nu3_z(x, spec, species);
         let n_at = loc.nrows();
         let dim = loc.ncols();
@@ -1818,20 +2372,41 @@ pub fn step_away_cloud<R: Rng + ?Sized>(
         }
         let nu3_rms = if nnu > 0.0 { (nu32 / nnu).sqrt() } else { 0.0 };
         let _ = rng;
-        let _ = groups;
         if nu3_rms < NU3_DEFECT {
             return x.to_owned();
         }
         // Direction is J⁺ of the observed leftover. Amplitude is the
         // caller's cap: Tikhonov otherwise leaves a near-identity.
         let dr = pullback_nu3(x, target.view(), spec, species, mobile);
-        scale_to_cap(x, dr, rmsd)
+        let y = scale_to_cap(x, dr, rmsd);
+        retract_rigid_groups(x, y, groups)
     }
+}
+
+/// Retract an ambient Cartesian proposal onto the product rigid-body manifold.
+///
+/// Kabsch gives the nearest finite rigid motion for each declared group. The
+/// identity map covers atomic systems and preserves the analytic pullback.
+fn retract_rigid_groups(
+    x: ArrayView1<f64>,
+    y: Array1<f64>,
+    groups: Option<&[Vec<usize>]>,
+) -> Array1<f64> {
+    let Some(groups) = groups else {
+        return y;
+    };
+    let mut dr = &y - &x;
+    project_rigid_groups(x, &mut dr, groups);
+    &x.to_owned() + &dr
 }
 
 /// Replace `dr` on each group by the rigid motion (Kabsch) that best
 /// matches it. Atoms not in a group are left as the atomic pullback.
-fn project_rigid_groups(x: ArrayView1<f64>, dr: &mut Array1<f64>, groups: &[Vec<usize>]) {
+pub(crate) fn project_rigid_groups(
+    x: ArrayView1<f64>,
+    dr: &mut Array1<f64>,
+    groups: &[Vec<usize>],
+) {
     let n_at = x.len() / 3;
     for g in groups {
         if g.len() < 2 {
@@ -1899,7 +2474,7 @@ fn project_rigid_groups(x: ArrayView1<f64>, dr: &mut Array1<f64>, groups: &[Vec<
 /// Optimal rotation taking centred `from` onto centred `to` (Horn 1987).
 /// The Newton polar factor of the covariance is singular for a planar
 /// water; the quaternion eigenproblem is not.
-fn horn_rotation(from: &[[f64; 3]], to: &[[f64; 3]]) -> [[f64; 3]; 3] {
+pub(crate) fn horn_rotation(from: &[[f64; 3]], to: &[[f64; 3]]) -> [[f64; 3]; 3] {
     let mut s = [[0.0_f64; 3]; 3];
     for (p, q) in from.iter().zip(to.iter()) {
         for i in 0..3 {
@@ -1938,7 +2513,7 @@ fn horn_rotation(from: &[[f64; 3]], to: &[[f64; 3]]) -> [[f64; 3]; 3] {
         n[i][i] += shift;
     }
     let mut q = [1.0, 0.0, 0.0, 0.0];
-    for _ in 0..40 {
+    for _ in 0..128 {
         let mut nq = [0.0; 4];
         for i in 0..4 {
             for j in 0..4 {
@@ -1950,8 +2525,14 @@ fn horn_rotation(from: &[[f64; 3]], to: &[[f64; 3]]) -> [[f64; 3]; 3] {
             norm += v * v;
         }
         let norm = norm.sqrt().max(1e-15);
+        let mut change = 0.0_f64;
         for i in 0..4 {
-            q[i] = nq[i] / norm;
+            let next = nq[i] / norm;
+            change = change.max((next - q[i]).abs());
+            q[i] = next;
+        }
+        if change < 1e-14 {
+            break;
         }
     }
     let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
@@ -2000,10 +2581,11 @@ pub fn jacobian_fd(x: ArrayView1<f64>, spec: SoapSpec, eps: f64) -> Array2<f64> 
 fn atom_expand(
     x: ArrayView1<f64>,
     i: usize,
-    n_at: usize,
+    _n_at: usize,
     rcut: f64,
     spec: SoapSpec,
     species: Option<&[u32]>,
+    table: &crate::neighbors::NeighborTable,
 ) -> (Array1<f64>, Vec<f64>) {
     let n_max = spec.n_max;
     let l_max = spec.l_max;
@@ -2013,10 +2595,7 @@ fn atom_expand(
     let c_atom = n_chan * n_max * n_lm;
     let mut c = vec![0.0; c_atom];
     let xi = [x[3 * i], x[3 * i + 1], x[3 * i + 2]];
-    for j in 0..n_at {
-        if j == i {
-            continue;
-        }
+    for &j in table.neighbors(i) {
         let d = [x[3 * j] - xi[0], x[3 * j + 1] - xi[1], x[3 * j + 2] - xi[2]];
         let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         if r >= rcut || r < 1e-12 {
@@ -2054,6 +2633,57 @@ fn atom_expand(
         }
     }
     (p, c)
+}
+
+/// One fixed-channel SOAP spectrum and spherical expansion from centre-relative vectors.
+///
+/// The displacement list admits minimum-image vectors and deterministic neighbour
+/// weights without changing the public Cartesian SOAP map.
+pub(crate) fn central_spectrum_from_displacements(
+    displacements: &[([f64; 3], f64)],
+    spec: SoapSpec,
+) -> (Vec<f64>, Vec<f64>) {
+    let n_lm = (spec.l_max + 1) * (spec.l_max + 1);
+    let mut coefficients = vec![0.0; spec.n_max * n_lm];
+    for &(displacement, neighbor_weight) in displacements {
+        let distance = (displacement[0] * displacement[0]
+            + displacement[1] * displacement[1]
+            + displacement[2] * displacement[2])
+            .sqrt();
+        if distance >= spec.rcut_nn || distance < 1e-12 {
+            continue;
+        }
+        let direction = [
+            displacement[0] / distance,
+            displacement[1] / distance,
+            displacement[2] / distance,
+        ];
+        let (harmonics, _) = tesseral(direction, spec.l_max);
+        let cutoff = fcut(distance, spec.rcut_nn);
+        for radial_index in 0..spec.n_max {
+            let weight = neighbor_weight * radial(radial_index, distance, spec.rcut_nn) * cutoff;
+            let base = radial_index * n_lm;
+            for (harmonic, value) in harmonics.iter().copied().enumerate() {
+                coefficients[base + harmonic] += weight * value;
+            }
+        }
+    }
+
+    let mut spectrum = vec![0.0; spec.dim()];
+    let mut feature = 0usize;
+    for radial in 0..spec.n_max {
+        for radial_prime in radial..spec.n_max {
+            for angular in 0..=spec.l_max {
+                for magnetic in -(angular as i32)..=(angular as i32) {
+                    let harmonic = lm_index(angular, magnetic);
+                    spectrum[feature] += coefficients[radial * n_lm + harmonic]
+                        * coefficients[radial_prime * n_lm + harmonic];
+                }
+                feature += 1;
+            }
+        }
+    }
+    (spectrum, coefficients)
 }
 
 fn radial(n: usize, r: f64, rcut: f64) -> f64 {
@@ -2224,7 +2854,7 @@ fn ylm_real(u: [f64; 3], l_max: usize) -> Vec<f64> {
         p[m][m] = -(2.0 * m as f64 - 1.0) * rho * p[m - 1][m - 1];
     }
     for m in 0..l_max {
-        if m + 1 <= l_max {
+        if m < l_max {
             p[m + 1][m] = z * (2.0 * m as f64 + 1.0) * p[m][m];
         }
     }
@@ -2885,6 +3515,24 @@ mod tests {
     }
 
     #[test]
+    fn packing_active_volume_is_a_proper_subset_of_ico13() {
+        let x = ico13();
+        let spec = SoapSpec {
+            n_max: 3,
+            l_max: 6,
+            rcut_nn: 1.4,
+        };
+        let mobile = packing_active_volume(x.view(), spec, None);
+        assert!(!mobile.is_empty());
+        assert!(
+            mobile.len() < 13,
+            "active volume must freeze the core, got {}",
+            mobile.len()
+        );
+        assert!(mobile.iter().all(|&i| i < 13));
+    }
+
+    #[test]
     fn frozen_slab_atoms_do_not_move() {
         let spec = SoapSpec {
             rcut_nn: 4.0,
@@ -2918,6 +3566,34 @@ mod tests {
         let y1 = step_away_cloud(x.view(), spec, 0.5, None, None, None, &mut b);
         for i in 0..x.len() {
             assert!((y0[i] - y1[i]).abs() < 1e-12, "mono cloud drifted at {i}");
+        }
+    }
+
+    #[cfg(feature = "featomic")]
+    #[test]
+    fn packing_cloud_uses_observed_descriptor_residual() {
+        let spec = SoapSpec {
+            l_max: 6,
+            ..SoapSpec::default()
+        };
+        let x = squashed();
+        crate::featomic_hop::set_packing_archive(Vec::new());
+        let mut expected_rng = StdRng::seed_from_u64(19);
+        let expected = crate::featomic_hop::step_away_featomic(
+            x.view(),
+            0.4,
+            spec.rcut_nn,
+            None,
+            None,
+            &mut expected_rng,
+        );
+        let mut actual_rng = StdRng::seed_from_u64(19);
+        let actual = step_away_cloud(x.view(), spec, 0.4, None, None, None, &mut actual_rng);
+        for index in 0..x.len() {
+            assert!(
+                (actual[index] - expected[index]).abs() < 1e-12,
+                "packing cloud selected a morphology-specific path at {index}"
+            );
         }
     }
 
@@ -3053,7 +3729,15 @@ mod tests {
         );
     }
 
+    /// Every atom of a regular tetrahedron has the same environment, so
+    /// the descriptor carries no direction to step away in. The native
+    /// pullback answers that by standing still. The featomic path reads
+    /// a vanishing leftover as a packing rather than as an absence of
+    /// signal and kicks along the cloud mean, which is the escape
+    /// `packing_kick` exists to provide; a hop of the requested size is
+    /// the contract there, not a freeze.
     #[test]
+    #[cfg(not(feature = "featomic"))]
     fn equivalent_tetra_yields() {
         let spec = SoapSpec::default();
         let x = tetra();
@@ -3062,6 +3746,27 @@ mod tests {
         for i in 0..x.len() {
             assert_eq!(y[i], x[i], "equivalent tetra hopped at {i}");
         }
+    }
+
+    #[test]
+    #[cfg(feature = "featomic")]
+    fn equivalent_tetra_takes_the_packing_kick() {
+        let spec = SoapSpec::default();
+        let x = tetra();
+        let mut rng = StdRng::seed_from_u64(3);
+        let y = step_away_cloud(x.view(), spec, 0.4, None, None, None, &mut rng);
+        let moved = (0..x.len())
+            .map(|i| (y[i] - x[i]) * (y[i] - x[i]))
+            .sum::<f64>();
+        let atom_rms = (moved / (x.len() / 3) as f64).sqrt();
+        assert!(
+            atom_rms > 0.0,
+            "a degenerate leftover must still leave the packing"
+        );
+        assert!(
+            atom_rms <= 0.4 + 1e-8,
+            "packing kick overshot its cap: {atom_rms}"
+        );
     }
 
     #[test]
@@ -3104,5 +3809,100 @@ mod tests {
             max_d < 1e-4 * max_a.max(1e-6) + 1e-6,
             "nu3 J disagrees with FD: max|Δ|={max_d} max|FD|={max_a}"
         );
+    }
+
+    fn load_xyz(text: &str) -> Array1<f64> {
+        let mut coords = Vec::new();
+        for line in text.lines().skip(2) {
+            let mut parts = line.split_whitespace();
+            if parts.next().is_none() {
+                continue;
+            }
+            for _ in 0..3 {
+                coords.push(parts.next().unwrap().parse::<f64>().unwrap());
+            }
+        }
+        Array1::from_vec(coords)
+    }
+
+    fn quench_lj_state(x: ArrayView1<f64>) -> (f64, Array1<f64>) {
+        let n = x.len() / 3;
+        let potential = crate::potentials::PairPotential::lennard_jones(n);
+        let mut optimiser = crate::methods::warm_lbfgs::WarmLbfgs::default();
+        let (value, relaxed, _) =
+            optimiser.minimize(x, 400, |v| Some(potential.value_and_gradient(v)));
+        (value, relaxed)
+    }
+
+    fn permute_atoms(x: &Array1<f64>, order: &[usize]) -> Array1<f64> {
+        let mut y = Array1::zeros(x.len());
+        for (slot, &src) in order.iter().enumerate() {
+            for axis in 0..3 {
+                y[3 * slot + axis] = x[3 * src + axis];
+            }
+        }
+        y
+    }
+
+    /// The deposited Mackay shell, in every storage order the rejection tried.
+    ///
+    /// The doorway is a property of the cloud. Shuffling the quenched
+    /// atoms must still land in the Mackay to anti-Mackay window, and on
+    /// the same minimum. Marks, the 38-point octahedron, and the
+    /// tetrahedral minimum are not icosahedral shells.
+    #[test]
+    fn fivefold_opening_is_invariant_under_deposited_order() {
+        let fixture = load_xyz(include_str!("../tests/fixtures/lj75_ico.xyz"));
+        let marks = load_xyz(include_str!("../tests/fixtures/lj75_marks.xyz"));
+        let fcc = load_xyz(include_str!("../tests/fixtures/lj38_fcc.xyz"));
+        let tetrahedral = load_xyz(include_str!("../tests/fixtures/lj98_gm.xyz"));
+        assert!(fivefold_openings(marks.view()).is_empty());
+        assert!(fivefold_openings(fcc.view()).is_empty());
+        assert!(fivefold_openings(tetrahedral.view()).is_empty());
+        let (shelf, quenched) = quench_lj_state(fixture.view());
+        let length = fivefold_length(quenched.view());
+        let doorway = |cloud: &Array1<f64>| -> f64 {
+            let mut rise = None;
+            for opened in fivefold_openings(cloud.view()) {
+                let (landed, _) = quench_lj_state(opened.view());
+                let gap = landed - shelf;
+                if opening_left(shelf, landed) {
+                    rise = Some(gap);
+                    break;
+                }
+            }
+            rise.expect("no Mackay to anti-Mackay opening")
+        };
+        let deposited = doorway(&quenched);
+        assert!(
+            (super::DOORWAY_LO..super::DOORWAY_HI).contains(&deposited),
+            "deposited rise {deposited} from {shelf}"
+        );
+        let n = quenched.len() / 3;
+        let mut rng = StdRng::seed_from_u64(0);
+        for seed in 0..24 {
+            let mut order: Vec<usize> = (0..n).collect();
+            for i in (1..n).rev() {
+                let j = rng.random_range(0..=i);
+                order.swap(i, j);
+            }
+            let scrambled = permute_atoms(&quenched, &order);
+            let scrambled_length = fivefold_length(scrambled.view());
+            assert!(
+                (scrambled_length - length).abs() < 1e-8,
+                "perm {seed} length {scrambled_length} vs {length}"
+            );
+            let rise = doorway(&scrambled);
+            assert!(
+                (rise - deposited).abs() < 1e-4,
+                "perm {seed} rise {rise} left the doorway {deposited}"
+            );
+        }
+        let mut reversed: Vec<usize> = (0..n).rev().collect();
+        let rise = doorway(&permute_atoms(&quenched, &reversed));
+        assert!((rise - deposited).abs() < 1e-4, "reversed rise {rise}");
+        reversed.rotate_left(1);
+        let rise = doorway(&permute_atoms(&quenched, &reversed));
+        assert!((rise - deposited).abs() < 1e-4, "rotated rise {rise}");
     }
 }

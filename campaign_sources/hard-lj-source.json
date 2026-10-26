@@ -6,5 +6,7 @@
   "base_sha256sums": "anneal-molslab-4e11d29.SHA256SUMS",
   "patch": "anneal-hard-lj-6fb8179-from-4e11d29.patch",
   "patch_sha256": "11c89afbca41ea1343e6056eac6b5780d996a0732a0b12823c50ccdca6b9d90e",
-  "target_sha256sums": "anneal-hard-lj-6fb8179.SHA256SUMS"
+  "target_sha256sums": "anneal-hard-lj-6fb8179.SHA256SUMS",
+  "frozen_base_archive": "anneal-molslab-4e11d29.tar.zst",
+  "frozen_base_archive_sha256": "d0d1f502ec4b84fb7dd473357c70bcd6008cd70ea2910eaa42df32b1e18f8d1f"
 }

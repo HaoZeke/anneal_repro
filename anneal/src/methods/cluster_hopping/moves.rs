@@ -7,14 +7,23 @@ use super::*;
 ///
 /// The adaptive allocator may still choose among the kernels inside the
 /// selected library.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MoveLibrary {
-    /// Wales-Doye atomic moves.
+    /// Collective Cartesian displacement used by Wales--Doye basin hopping.
+    WalesDoye,
+    /// Anneal's mixed atomic proposal library.
     Atomic,
     /// Productive atomic arms only.
     Lean,
     /// Productive atomic arms plus composed surface relocation.
     LeanBurst,
+    /// The lean burst library with the hollow-site relocation as one more
+    /// arm for the allocator.
+    LeanBurstHollow,
+    /// The lean burst library with the greedy hollow-site fill as one more
+    /// arm.
+    LeanBurstFill,
     /// Atomic moves plus the heavy-tailed visiting kernel.
     Visit,
     /// Atomic moves plus twinning.
@@ -34,6 +43,47 @@ pub enum MoveLibrary {
         /// Keep atomic moves reachable for bond breaking and formation.
         reactive: bool,
     },
+    /// Separate centre-of-mass translation and rotation, Wales--Hodges style.
+    ///
+    /// The state is `6 n` rigid-body coordinates, not `3 n` Cartesian atoms.
+    /// Atomic kernels would treat the rotation vectors as positions.
+    RigidBody {
+        /// Waters (or other rigid bodies) in the state.
+        n_molecules: usize,
+        /// Half-width of a uniform centre-of-mass displacement, in length units.
+        translate_step: f64,
+        /// Half-width of a uniform rotation-vector displacement, in radians.
+        /// On the local chart this is the cap of the orientation draw.
+        rotate_step: f64,
+        /// All-body orientation step instead of the collective pair.
+        ///
+        /// [`Config::for_tip4p`] leaves this off so its kernel names stay
+        /// `rtrans` and `rrot`. [`Config::with_rigid_bodies`] turns it on.
+        local: bool,
+    },
+}
+
+thread_local! {
+    static REPEL_MEAN_CACHE: std::cell::RefCell<std::collections::HashMap<RepelMeanKey, Vec<f64>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// A cached mean belongs to both the coordinates and the descriptor map.
+#[derive(PartialEq, Eq, Hash)]
+struct RepelMeanKey {
+    coordinates: Vec<u64>,
+    n_max: usize,
+    l_max: usize,
+    cutoff: u64,
+}
+
+fn repel_mean_key(coordinates: &[f64], spec: crate::soap::SoapSpec) -> RepelMeanKey {
+    RepelMeanKey {
+        coordinates: coordinates.iter().map(|value| value.to_bits()).collect(),
+        n_max: spec.n_max,
+        l_max: spec.l_max,
+        cutoff: spec.rcut_nn.to_bits(),
+    }
 }
 
 impl MoveLibrary {
@@ -55,6 +105,11 @@ impl MoveLibrary {
                 cfg.symmetrise_cutoff,
             )
         };
+        let wales_doye = || {
+            vec![ClusterMove::AllPoints {
+                step: LennardJonesPreset::ALL_POINTS_STEP * cfg.length_scale,
+            }]
+        };
         let lean = || {
             ClusterMove::library_lean_scaled(
                 cfg.n_points,
@@ -63,17 +118,31 @@ impl MoveLibrary {
                 cfg.symmetrise_cutoff,
             )
         };
-        match self {
+        let mut kernels = match self {
+            Self::WalesDoye => wales_doye(),
             Self::Atomic => atomic(),
             Self::Lean => lean(),
-            Self::LeanBurst => {
+            Self::LeanBurst | Self::LeanBurstHollow | Self::LeanBurstFill => {
                 let mut kernels = lean();
                 kernels.push(ClusterMove::Burst {
                     n_points: cfg.n_points,
                     neighbour_cutoff: cfg.neighbour_cutoff,
                 });
-                if cfg.soap_hop {
+                if cfg.soap_mode != SoapProposalMode::Off {
                     kernels.push(soap_arm(cfg, None, None));
+                }
+                if matches!(self, Self::LeanBurstHollow) {
+                    kernels.push(ClusterMove::HollowRelocate(HollowRelocate {
+                        n_points: cfg.n_points,
+                        neighbour_cutoff: cfg.neighbour_cutoff,
+                    }));
+                }
+                if matches!(self, Self::LeanBurstFill) {
+                    kernels.push(ClusterMove::HollowFill(HollowFill {
+                        n_points: cfg.n_points,
+                        neighbour_cutoff: cfg.neighbour_cutoff,
+                        max_moves: 12,
+                    }));
                 }
                 kernels
             }
@@ -133,18 +202,74 @@ impl MoveLibrary {
                         cfg.length_scale,
                     )
                 };
-                let mobile: Vec<usize> = groups.iter().flatten().copied().collect();
-                let mobile = if mobile.len() == cfg.n_points {
-                    None
-                } else {
-                    Some(mobile)
-                };
-                if cfg.soap_hop {
+                let mobile = mobile_atoms(cfg, groups);
+                if cfg.soap_mode != SoapProposalMode::Off {
                     kernels.push(soap_arm(cfg, mobile, Some(groups.clone())));
                 }
                 kernels
             }
+            Self::RigidBody {
+                n_molecules,
+                translate_step,
+                rotate_step,
+                local,
+            } => {
+                // A one-body spin and a collective centre kick both quench
+                // back into the hydrogen-bond basin they left. The local
+                // chart composes one orientation step onto every body and
+                // leaves the centres where they are.
+                if *local {
+                    vec![ClusterMove::RigidOrientAll {
+                        n_molecules: *n_molecules,
+                        step: *rotate_step,
+                    }]
+                } else {
+                    vec![
+                        ClusterMove::RigidTranslate {
+                            n_molecules: *n_molecules,
+                            step: *translate_step,
+                        },
+                        ClusterMove::RigidRotate {
+                            n_molecules: *n_molecules,
+                            step: *rotate_step,
+                        },
+                    ]
+                }
+            }
+        };
+        if !self.is_rigid_body()
+            && !self.is_molecular()
+            && let Some(species) = cfg.species.as_ref()
+        {
+            let distinct = {
+                let mut labels = species.clone();
+                labels.sort_unstable();
+                labels.dedup();
+                labels.len()
+            };
+            if distinct >= 2 && species.len() == cfg.n_points {
+                kernels.push(ClusterMove::SpeciesSwap {
+                    n_points: cfg.n_points,
+                    species: species.clone(),
+                    sigma: cfg.species_sigma.clone(),
+                });
+            }
         }
+        if cfg.soap_repel {
+            kernels.push(ClusterMove::SoapRepel {
+                rmsd: LennardJonesPreset::SOAP_RMSD * cfg.length_scale,
+                cutoff: LennardJonesPreset::SOAP_CUTOFF * cfg.length_scale,
+            });
+        }
+        if cfg.point_symmetrise {
+            kernels.push(ClusterMove::PointSymmetrise {
+                n_points: cfg.n_points,
+                tolerance: cfg.symmetry_tolerance,
+                pair_cutoff: cfg.symmetry_merge_radius,
+                fallback_step: LennardJonesPreset::SINGLE_POINT_STEP * cfg.length_scale,
+            });
+        }
+        kernels
     }
 
     /// Whether the library asks the construction posterior to select growth.
@@ -155,6 +280,11 @@ impl MoveLibrary {
     /// Whether the library contains rigid molecular proposal arms.
     pub fn is_molecular(&self) -> bool {
         matches!(self, Self::Molecular { .. })
+    }
+
+    /// Whether the library operates on centre-of-mass plus rotation coordinates.
+    pub fn is_rigid_body(&self) -> bool {
+        matches!(self, Self::RigidBody { .. })
     }
 
     /// Reactive setting carried by a molecular library.
@@ -268,10 +398,49 @@ pub enum ClusterMove {
     },
     /// Relocate the least-coordinated point onto the surface.
     SurfaceRelocate(SurfaceRelocate),
+    /// Relocate the least-coordinated point into the structure's best hollow
+    /// site, the dynamic-lattice move.
+    HollowRelocate(HollowRelocate),
+    /// Greedy fill of hollow sites as one proposal, the dynamic-lattice sweep.
+    HollowFill(HollowFill),
     /// Rotate the outer shell against the core.
     ShellRotate(ShellRotate),
     /// Enforce an approximate rotational symmetry.
     Symmetrise(Symmetrise),
+    /// Push the structure onto the point group it nearly has, as a proposal.
+    ///
+    /// Oakley, Johnston and Wales, Phys. Chem. Chem. Phys. 15, 3965 (2013):
+    /// the approximate symmetries of the current minimum are measured, closed
+    /// into a group, and the structure is made exactly symmetric under that
+    /// group before the quench. Unlike [`ClusterMove::Symmetrise`] nothing is
+    /// random about the axis, and unlike the stall-gated symmetrisation this
+    /// is an ordinary arm drawn every hop the allocator chooses it, on any
+    /// packing. A structure with no approximate symmetry falls back to a
+    /// single-point displacement so the arm is never a no-op.
+    PointSymmetrise {
+        /// Points in a state.
+        n_points: usize,
+        /// Largest RMS deviation at which an operation counts as approximate.
+        tolerance: f64,
+        /// Largest separation at which a point and an image are partners.
+        pair_cutoff: f64,
+        /// Half-width of the fallback single-point displacement.
+        fallback_step: f64,
+    },
+    /// Step away, in descriptor space, from the packings the population
+    /// occupies, pulled back to Cartesian displacements through the SOAP
+    /// Jacobian.
+    ///
+    /// The direction is this structure's packing mean minus its nearest
+    /// reference mean. An installed live-peer view supplies nearby peers;
+    /// otherwise [`crate::catalog::packing_references`] supplies history.
+    /// With no usable separation direction the independent escape applies.
+    SoapRepel {
+        /// Cap on the Cartesian RMSD of one step.
+        rmsd: f64,
+        /// SOAP neighbour cutoff.
+        cutoff: f64,
+    },
     /// Twin the structure across one of its dense planes.
     ///
     /// The move between a displacement, which never leaves the funnel, and a
@@ -334,14 +503,83 @@ pub enum ClusterMove {
         /// Lennard-Jones energy scale used by the binding criterion.
         energy_scale: f64,
     },
+    /// Exchange coordinates of unlike species.
+    ///
+    /// With per-atom diameters, a large atom in the inner shell swaps with
+    /// a small atom outside it. When the largest diameter is at least 1.2
+    /// times the smallest, only the innermost large atom and the outermost
+    /// small atom are exchanged: exchanging every mismatched pair climbs
+    /// out of a partially mixed core-shell minimum. A smaller mismatch
+    /// exchanges every such pair. A segregated cluster has no such pair,
+    /// so one random unlike exchange is drawn instead and the move is not
+    /// the identity. Without diameters, `1 + round(n^(1/3))` random unlike
+    /// pairs are exchanged. Species counts stay on the indices; only
+    /// coordinates move.
+    SpeciesSwap {
+        /// Atoms in the state.
+        n_points: usize,
+        /// Species label of each atom.
+        species: Vec<u32>,
+        /// Lennard-Jones diameter of each atom, when the caller has one.
+        sigma: Option<Vec<f64>>,
+    },
+    /// Translate every rigid-body centre of mass, leaving orientations fixed.
+    RigidTranslate {
+        /// Rigid bodies in the state.
+        n_molecules: usize,
+        /// Half-width of the per-coordinate displacement.
+        step: f64,
+    },
+    /// Add a rotation-vector increment to every rigid body.
+    RigidRotate {
+        /// Rigid bodies in the state.
+        n_molecules: usize,
+        /// Half-width of the per-component rotation-vector increment, radians.
+        step: f64,
+    },
+    /// Translate one rigid-body centre, leaving the others and every orientation fixed.
+    RigidTranslateOne {
+        /// Rigid bodies in the state.
+        n_molecules: usize,
+        /// Half-width of the per-coordinate displacement.
+        step: f64,
+    },
+    /// Add a rotation-vector increment to one rigid body.
+    RigidRotateOne {
+        /// Rigid bodies in the state.
+        n_molecules: usize,
+        /// Half-width of the per-component rotation-vector increment, radians.
+        step: f64,
+    },
+    /// Replace one body's orientation by a uniform random rotation composed with it.
+    ///
+    /// The draw is the Haar measure on SO(3). It has no step length: a
+    /// uniform orientation is the move that is not a small kick in the
+    /// exponential chart.
+    RigidReorient {
+        /// Rigid bodies in the state.
+        n_molecules: usize,
+    },
+    /// Compose one orientation step onto every rigid body.
+    ///
+    /// The axis is uniform on the sphere. The angle lies in `[0, step]`
+    /// with density proportional to `sin²(θ/2)`. Centres stay put. The
+    /// composition is on the angle-axis chart whose sense is opposite the
+    /// stored Rodrigues vector, which is the chart the rigid TIP4P
+    /// objective minimises.
+    RigidOrientAll {
+        /// Rigid bodies in the state.
+        n_molecules: usize,
+        /// Maximum angle of the draw, in radians.
+        step: f64,
+    },
     /// Step in the SOAP power spectrum and pull back through \(J = \partial p/\partial R\).
     ///
-    /// Concerted, not a one-atom hop. On a packing cluster the first
-    /// try is the SOFI C5 residual. If that yields, the featomic hop
-    /// is leftover `p − μ` on a defect or a kick of the mean SOAP
-    /// when leftover is a closed-shell breath. Partitioned by
-    /// `species`, restricted to `mobile`. `class` turns on the
-    /// 555→421 / fcc prototype, cluster-only.
+    /// Concerted, not a one-atom hop. The featomic direction is the observed
+    /// descriptor-cloud leftover `p − μ` on a defect or a kick of the mean SOAP
+    /// when the leftover is a closed-shell breath. Partitioned by `species`,
+    /// restricted to `mobile`. `class` turns on the explicit 555→421 / fcc
+    /// diagnostic, cluster-only.
     Soap {
         /// Cartesian RMSD of the pulled-back step.
         rmsd: f64,
@@ -353,8 +591,8 @@ pub enum ClusterMove {
         species: Option<Vec<u32>>,
         /// Mobile atom indices. `None` is all atoms. Frozen stay as neighbours.
         mobile: Option<Vec<usize>>,
-        /// Rigid groups, forwarded for call-site compatibility. The
-        /// hop is `J⁺` of the stacked leftover, not a post-hoc fit.
+        /// Rigid groups. The ambient `J⁺` step is retracted to their
+        /// nearest finite rigid motions before the proposal is returned.
         groups: Option<Vec<Vec<usize>>>,
     },
 }
@@ -375,7 +613,11 @@ fn soap_arm(
         class: cfg.soap_class_residual && packing,
         species: cfg.species.clone(),
         mobile,
-        groups,
+        groups: if cfg.soap_mode == SoapProposalMode::Rigid {
+            groups
+        } else {
+            None
+        },
     }
 }
 
@@ -469,13 +711,84 @@ pub fn worst_bound_scaled(
     }
 }
 
+fn substrate_indices(n: usize, groups: &[Vec<usize>]) -> Vec<usize> {
+    let mut grouped = vec![false; n];
+    for atoms in groups {
+        for &a in atoms {
+            if a < n {
+                grouped[a] = true;
+            }
+        }
+    }
+    (0..n).filter(|&i| !grouped[i]).collect()
+}
+
+fn group_relocate_on_slab<R: Rng + ?Sized>(
+    x: ArrayView1<f64>,
+    groups: &[Vec<usize>],
+    substrate: &[usize],
+    contacts: &[usize],
+    rng: &mut R,
+) -> Array1<f64> {
+    let mut out = x.to_owned();
+    let n = x.len() / 3;
+    let z_top = substrate
+        .iter()
+        .map(|&i| x[3 * i + 2])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for &i in substrate {
+        for k in 0..2 {
+            lo[k] = lo[k].min(x[3 * i + k]);
+            hi[k] = hi[k].max(x[3 * i + k]);
+        }
+    }
+    if !z_top.is_finite() || !lo[0].is_finite() || hi[0] <= lo[0] || hi[1] <= lo[1] {
+        return out;
+    }
+    let worst = (0..groups.len()).min_by_key(|&g| contacts[g]).unwrap_or(0);
+    let atoms = &groups[worst];
+    let gc = group_centroid(x, atoms);
+    let mut target = [0.0; 3];
+    for _ in 0..256 {
+        target = [
+            lo[0] + rng.random::<f64>() * (hi[0] - lo[0]),
+            lo[1] + rng.random::<f64>() * (hi[1] - lo[1]),
+            z_top + 2.0 + rng.random::<f64>() * 1.5,
+        ];
+        let ok = groups.iter().enumerate().all(|(g, other)| {
+            if g == worst {
+                return true;
+            }
+            let oc = group_centroid(x, other);
+            let dx = target[0] - oc[0];
+            let dy = target[1] - oc[1];
+            dx * dx + dy * dy >= 1.5 * 1.5
+        });
+        if ok {
+            break;
+        }
+    }
+    for &a in atoms {
+        if a >= n {
+            continue;
+        }
+        for k in 0..3 {
+            out[3 * a + k] = x[3 * a + k] - gc[k] + target[k];
+        }
+    }
+    out
+}
+
 /// Rigidly relocates the least-bound group of a molecular cluster.
 ///
 /// Contacts are counted between atoms of different groups only, so a tightly
-/// bonded molecule does not read as well-bound by its own bonds. The chosen
-/// group is translated so its centroid lands on a random direction at the
-/// cluster's surface radius and rotated rigidly about its centroid by a
-/// uniform random rotation, preserving intra-group geometry exactly.
+/// bonded molecule does not read as well-bound by its own bonds. On a free
+/// cluster the chosen group lands on a random direction at the surface
+/// radius. When ungrouped atoms are a majority they are the substrate:
+/// the group is placed above that face instead of on a sphere about the
+/// all-atom centroid, which sits inside the metal.
 pub(super) fn group_relocate<R: Rng + ?Sized>(
     x: ArrayView1<f64>,
     groups: &[Vec<usize>],
@@ -514,6 +827,10 @@ pub(super) fn group_relocate<R: Rng + ?Sized>(
                 contacts[owner[j]] += 1;
             }
         }
+    }
+    let substrate = substrate_indices(n, groups);
+    if substrate.len() * 2 >= n {
+        return group_relocate_on_slab(x, groups, &substrate, &contacts, rng);
     }
     let worst = (0..groups.len()).min_by_key(|&g| contacts[g]).unwrap_or(0);
     // Cluster centroid and surface radius from group centroids.
@@ -842,6 +1159,7 @@ impl ClusterMove {
         v
     }
 
+    /// Builds the reduced-unit lean Lennard-Jones move library.
     pub fn library_lean(n: usize) -> Vec<ClusterMove> {
         Self::library_lean_scaled(
             n,
@@ -1046,17 +1364,28 @@ impl ClusterMove {
             ClusterMove::AllPoints { .. } => "all".into(),
             ClusterMove::SinglePoint { .. } => "single".into(),
             ClusterMove::SurfaceRelocate(_) => "surface".into(),
+            ClusterMove::HollowRelocate(_) => "hollow".into(),
+            ClusterMove::HollowFill(_) => "fill".into(),
             ClusterMove::GroupRelocate { .. } => "gsurface".into(),
             ClusterMove::GroupShake { .. } => "gshake".into(),
             ClusterMove::GroupBurst { .. } => "gburst".into(),
             ClusterMove::Burst { .. } => "burst".into(),
             ClusterMove::ShellRotate(_) => "shell".into(),
             ClusterMove::Symmetrise(_) => "sym".into(),
+            ClusterMove::PointSymmetrise { .. } => "psym".into(),
+            ClusterMove::SoapRepel { .. } => "repel".into(),
             ClusterMove::Visit { .. } => "visit".into(),
             ClusterMove::Angular { .. } => "angular".into(),
             ClusterMove::Twin { .. } => "twin".into(),
             ClusterMove::Soap { .. } => "soap".into(),
             ClusterMove::Reseed { source, .. } => format!("grow:{}", source.name()),
+            ClusterMove::SpeciesSwap { .. } => "swap".into(),
+            ClusterMove::RigidTranslate { .. } => "rtrans".into(),
+            ClusterMove::RigidRotate { .. } => "rrot".into(),
+            ClusterMove::RigidTranslateOne { .. } => "rtrans1".into(),
+            ClusterMove::RigidRotateOne { .. } => "rrot1".into(),
+            ClusterMove::RigidReorient { .. } => "rreor".into(),
+            ClusterMove::RigidOrientAll { .. } => "rorient".into(),
         }
     }
 
@@ -1096,7 +1425,53 @@ impl ClusterMove {
                 }
                 y
             }
-            ClusterMove::Twin { n_points } => crate::twin::propose(x, *n_points, rng),
+            ClusterMove::Twin { n_points } => crate::packing::propose_twin(x, *n_points, rng),
+            ClusterMove::SoapRepel { rmsd, cutoff } => {
+                let spec = crate::soap::SoapSpec {
+                    rcut_nn: *cutoff,
+                    ..Default::default()
+                };
+                // Live occupancy overrides archived history, including an
+                // empty neighborhood. One nearby peer supplies a difference;
+                // a larger threshold is an explicit crowding policy.
+                let min_refs: usize = std::env::var("REPEL_MIN_REFS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1);
+                let refs = crate::catalog::packing::nearby_packing_peers(&x.to_vec())
+                    .unwrap_or_else(crate::catalog::packing_references);
+                if refs.len() >= min_refs {
+                    // Coordinate and map keys keep retained reference means
+                    // valid when chains use different physical cutoffs.
+                    let means: Vec<Vec<f64>> = REPEL_MEAN_CACHE.with(|cache| {
+                        let mut cache = cache.borrow_mut();
+                        if cache.len() > 4096 {
+                            cache.clear();
+                        }
+                        refs.iter()
+                            .map(|r| {
+                                let key = repel_mean_key(r, spec);
+                                cache
+                                    .entry(key)
+                                    .or_insert_with(|| {
+                                        crate::soap::packing_mean_nu3(
+                                            ArrayView1::from(r.as_slice()),
+                                            spec,
+                                            None,
+                                            None,
+                                        )
+                                        .to_vec()
+                                    })
+                                    .clone()
+                            })
+                            .collect()
+                    });
+                    if let Some(y) = crate::soap::push_away_means(x, &means, spec, *rmsd) {
+                        return y;
+                    }
+                }
+                crate::soap::step_away_cloud(x, spec, *rmsd, None, None, None, rng)
+            }
             ClusterMove::Reseed { n_points, source } => {
                 // Both the order and the length scale are read off the current
                 // structure, so the move carries no knowledge of the potential
@@ -1192,7 +1567,7 @@ impl ClusterMove {
                 };
                 // A modest rotation, half a radian at most, so the shake stays
                 // a shake rather than a relocation.
-                let angle = (rng.random::<f64>() - 0.5);
+                let angle = rng.random::<f64>() - 0.5;
                 let (sa, ca) = angle.sin_cos();
                 let n = x.len() / 3;
                 for &a in atoms {
@@ -1244,8 +1619,170 @@ impl ClusterMove {
                 cur
             }
             ClusterMove::SurfaceRelocate(k) => k.propose(x, t, rng),
+            ClusterMove::HollowRelocate(k) => k.propose(x, t, rng),
+            ClusterMove::HollowFill(k) => k.propose(x, t, rng),
             ClusterMove::ShellRotate(k) => k.propose(x, t, rng),
             ClusterMove::Symmetrise(k) => k.propose(x, t, rng),
+            ClusterMove::PointSymmetrise {
+                n_points,
+                tolerance,
+                pair_cutoff,
+                fallback_step,
+            } => {
+                let n = *n_points;
+                if n >= 3 {
+                    let cands = crate::symmetrise::detect_all(x, n, &[2, 3, 4, 5, 6], *tolerance);
+                    if !cands.is_empty() {
+                        // One generator per distinct axis, lowest deviation
+                        // first, at most three: two generate every axial and
+                        // cubic group the hard minima carry, and more only
+                        // manufactures a spurious closure the pair cutoff then
+                        // has to reject.
+                        let mut gens: Vec<crate::symmetrise::Candidate> = Vec::new();
+                        for c in &cands {
+                            let seen = gens.iter().any(|g| {
+                                let dot = g.axis[0] * c.axis[0]
+                                    + g.axis[1] * c.axis[1]
+                                    + g.axis[2] * c.axis[2];
+                                dot.abs() > 0.995 && g.improper == c.improper
+                            });
+                            if !seen {
+                                gens.push(*c);
+                            }
+                            if gens.len() >= 3 {
+                                break;
+                            }
+                        }
+                        let group = crate::symmetrise::generate_group(&gens, 48);
+                        let y = if group.len() > 1 {
+                            crate::symmetrise::symmetrise_group(x, n, &group, *pair_cutoff)
+                        } else {
+                            crate::symmetrise::symmetrise(x, n, &cands[0], *pair_cutoff)
+                        };
+                        // An exactly symmetric structure comes back as itself;
+                        // proposing the incumbent wastes a quench, so fall
+                        // through to the displacement.
+                        let moved = y.iter().zip(x.iter()).any(|(a, b)| (a - b).abs() > 1e-9);
+                        if moved {
+                            return y;
+                        }
+                    }
+                }
+                let mut y = x.to_owned();
+                if n > 0 {
+                    let i = rng.random_range(0..n);
+                    let h = fallback_step * scale;
+                    for k in 0..3 {
+                        y[3 * i + k] += rng.random_range(-h..h);
+                    }
+                }
+                y
+            }
+            ClusterMove::RigidTranslate { n_molecules, step } => {
+                let mut y = x.to_owned();
+                let h = step * scale;
+                for i in 0..*n_molecules {
+                    for k in 0..3 {
+                        y[3 * i + k] += rng.random_range(-h..h);
+                    }
+                }
+                y
+            }
+            ClusterMove::RigidRotate { n_molecules, step } => {
+                let mut y = x.to_owned();
+                let h = step * scale;
+                let n = *n_molecules;
+                for i in 0..n {
+                    let base = 3 * n + 3 * i;
+                    for k in 0..3 {
+                        y[base + k] += rng.random_range(-h..h);
+                    }
+                }
+                if let Some(slice) = y.as_slice_mut() {
+                    crate::potentials::fold_rotation_vectors(n, slice);
+                }
+                y
+            }
+            ClusterMove::RigidTranslateOne { n_molecules, step } => {
+                let mut y = x.to_owned();
+                let n = *n_molecules;
+                if n > 0 && y.len() >= 3 * n {
+                    let h = step * scale;
+                    let i = rng.random_range(0..n);
+                    for k in 0..3 {
+                        y[3 * i + k] += rng.random_range(-h..h);
+                    }
+                }
+                y
+            }
+            ClusterMove::RigidRotateOne { n_molecules, step } => {
+                let mut y = x.to_owned();
+                let n = *n_molecules;
+                if n > 0 && y.len() >= 6 * n {
+                    let h = step * scale;
+                    let i = rng.random_range(0..n);
+                    let base = 3 * n + 3 * i;
+                    for k in 0..3 {
+                        y[base + k] += rng.random_range(-h..h);
+                    }
+                    if let Some(slice) = y.as_slice_mut() {
+                        crate::potentials::fold_rotation_vectors(n, slice);
+                    }
+                }
+                y
+            }
+            ClusterMove::RigidReorient { n_molecules } => {
+                let mut y = x.to_owned();
+                let n = *n_molecules;
+                if n > 0 && y.len() >= 6 * n {
+                    // A hydrogen-bond cycle is three waters. Spinning one
+                    // body quenches back to the orientation the other two
+                    // still demand. Three is the whole cycle; two is the
+                    // fallback when the cluster has no third body.
+                    let cycle = if n >= 3 { 3 } else { n };
+                    let mut which = Vec::with_capacity(cycle);
+                    while which.len() < cycle {
+                        let j = rng.random_range(0..n);
+                        if !which.contains(&j) {
+                            which.push(j);
+                        }
+                    }
+                    for body in which {
+                        let base = 3 * n + 3 * body;
+                        let omega = [y[base], y[base + 1], y[base + 2]];
+                        let spun = crate::potentials::compose_rotation(haar_rotation(rng), omega);
+                        for k in 0..3 {
+                            y[base + k] = spun[k];
+                        }
+                    }
+                }
+                let _ = scale;
+                y
+            }
+            ClusterMove::RigidOrientAll { n_molecules, step } => {
+                let mut y = x.to_owned();
+                let n = *n_molecules;
+                let max_theta = (*step * scale).abs();
+                if n > 0 && y.len() >= 6 * n && max_theta > 0.0 {
+                    for body in 0..n {
+                        let base = 3 * n + 3 * body;
+                        let stored = [y[base], y[base + 1], y[base + 2]];
+                        // The stored vector is the opposite of the angle-axis
+                        // the composition is written in.
+                        let chart = [-stored[0], -stored[1], -stored[2]];
+                        let updated = rot_rotate_aa(chart, small_random_aa(rng, max_theta));
+                        y[base] = -updated[0];
+                        y[base + 1] = -updated[1];
+                        y[base + 2] = -updated[2];
+                    }
+                }
+                y
+            }
+            ClusterMove::SpeciesSwap {
+                n_points,
+                species,
+                sigma,
+            } => species_swap(x, *n_points, species, sigma.as_deref(), rng),
             ClusterMove::Soap {
                 rmsd,
                 cutoff,
@@ -1262,6 +1799,27 @@ impl ClusterMove {
                 let packing = species.is_none() && mobile.is_none();
                 if *class && packing {
                     crate::soap::step_away(x, &[], spec, *rmsd, rng)
+                } else if packing {
+                    // SOFI C5 residual on a fivefold axis. The measured
+                    // single-axis hop is a deterministic function of x,
+                    // so drawing this arm twice from one minimum
+                    // proposes the same trial twice and pays for it
+                    // twice; a chain that revisits a minimum pays every
+                    // time. The drawn-axis hop varies, but yields on a
+                    // disordered shell where too few axes are still
+                    // fivefold, and a proposal that never moves is
+                    // worse than a repeated one. So draw first and keep
+                    // the measured hop for when the draw declines.
+                    let drawn = crate::soap::step_away_fivefold(x, *rmsd, rng);
+                    let moved = drawn
+                        .iter()
+                        .zip(x.iter())
+                        .any(|(after, before)| (after - before).abs() > 1e-12);
+                    if moved {
+                        drawn
+                    } else {
+                        crate::soap::step_away_fivefold_measured(x, *rmsd)
+                    }
                 } else {
                     crate::soap::step_away_cloud(
                         x,
@@ -1276,6 +1834,295 @@ impl ClusterMove {
             }
         }
     }
+}
+
+/// Atoms the SOAP pullback is allowed to move.
+///
+/// Rigid groups say what moves *together*; `active_region` and
+/// `frozen` say what moves *at all*, and on a slab those disagree:
+/// every atom belongs to a water while only the adsorbate is free.
+/// Reading the groups alone therefore hands the pullback the frozen
+/// layer to displace, the quench pins it straight back, and the
+/// descriptor target the step was computed for is never reached.
+///
+/// `active_region` first because it names the movers directly, then
+/// the complement of `frozen`, and only then the grouped atoms, which
+/// is the free-cluster case where all three agree anyway.
+fn mobile_atoms(cfg: &Config, groups: &[Vec<usize>]) -> Option<Vec<usize>> {
+    if let Some((seeds, _)) = cfg.active_region.as_ref()
+        && !seeds.is_empty()
+        && seeds.len() != cfg.n_points
+    {
+        return Some(seeds.clone());
+    }
+    if let Some(frozen) = cfg.frozen.as_ref() {
+        let free: Vec<usize> = frozen
+            .iter()
+            .enumerate()
+            .filter(|(_, held)| !**held)
+            .map(|(index, _)| index)
+            .collect();
+        if free.len() != frozen.len() {
+            return Some(free);
+        }
+    }
+    let grouped: Vec<usize> = groups.iter().flatten().copied().collect();
+    (grouped.len() != cfg.n_points).then_some(grouped)
+}
+
+/// Cap of the all-body orientation draw, in radians.
+///
+/// The angle density on `[0, cap]` is proportional to `sin²(θ/2)`.
+pub(crate) const RIGID_ORIENTATION_CAP: f64 = 1.64;
+
+fn small_random_aa<R: Rng + ?Sized>(rng: &mut R, max_theta: f64) -> [f64; 3] {
+    let axis = random_unit_vector(rng);
+    let theta = small_orientation_angle(rng, max_theta);
+    [axis[0] * theta, axis[1] * theta, axis[2] * theta]
+}
+
+fn random_unit_vector<R: Rng + ?Sized>(rng: &mut R) -> [f64; 3] {
+    let z = rng.random::<f64>().mul_add(2.0, -1.0);
+    let phi = rng.random::<f64>() * std::f64::consts::TAU;
+    let radial = (1.0 - z * z).max(0.0).sqrt();
+    let (s, c) = phi.sin_cos();
+    [radial * c, radial * s, z]
+}
+
+/// Angle on `[0, max_theta]` with density proportional to `sin²(θ/2)`.
+fn small_orientation_angle<R: Rng + ?Sized>(rng: &mut R, max_theta: f64) -> f64 {
+    if max_theta <= 1.0e-6 {
+        return rng.random::<f64>() * max_theta.max(0.0);
+    }
+    let half_cap = 0.5 * max_theta;
+    let peak = if half_cap <= std::f64::consts::FRAC_PI_2 {
+        half_cap.sin().powi(2).max(1.0e-12)
+    } else {
+        1.0
+    };
+    let envelope = 1.0 / peak;
+    for _ in 0..64 {
+        let angle = rng.random::<f64>() * max_theta;
+        let weight = envelope * (0.5 * angle).sin().powi(2);
+        if rng.random::<f64>() <= weight {
+            return angle;
+        }
+    }
+    max_theta
+}
+
+fn aa_to_quat(p: [f64; 3]) -> [f64; 4] {
+    let theta = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+    let half = 0.5 * theta;
+    let q0 = half.cos();
+    let qv = if half < 1.0e-6 {
+        [0.5 * p[0], 0.5 * p[1], 0.5 * p[2]]
+    } else {
+        let scale = half.sin() / theta;
+        [scale * p[0], scale * p[1], scale * p[2]]
+    };
+    let mut q = [q0, qv[0], qv[1], qv[2]];
+    if q[0] < 0.0 {
+        for component in &mut q {
+            *component = -*component;
+        }
+    }
+    q
+}
+
+fn quat_mul(left: [f64; 4], right: [f64; 4]) -> [f64; 4] {
+    [
+        left[0] * right[0] - left[1] * right[1] - left[2] * right[2] - left[3] * right[3],
+        left[0] * right[1] + left[1] * right[0] + left[2] * right[3] - left[3] * right[2],
+        left[0] * right[2] - left[1] * right[3] + left[2] * right[0] + left[3] * right[1],
+        left[0] * right[3] + left[1] * right[2] - left[2] * right[1] + left[3] * right[0],
+    ]
+}
+
+fn quat_to_aa(qin: [f64; 4]) -> [f64; 3] {
+    let mut q = qin;
+    if q[0] < 0.0 {
+        for component in &mut q {
+            *component = -*component;
+        }
+    }
+    let norm = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if norm > 0.0 && q[0] > 1.0 {
+        for component in &mut q {
+            *component /= norm;
+        }
+    }
+    let theta = 2.0 * q[0].clamp(-1.0, 1.0).acos();
+    let s = (1.0 - q[0] * q[0]).max(0.0).sqrt();
+    if s < 1.0e-6 {
+        [2.0 * q[1], 2.0 * q[2], 2.0 * q[3]]
+    } else {
+        [q[1] / s * theta, q[2] / s * theta, q[3] / s * theta]
+    }
+}
+
+/// `p3 = p2 ∘ p1` on the angle-axis chart.
+fn rot_rotate_aa(p1: [f64; 3], p2: [f64; 3]) -> [f64; 3] {
+    quat_to_aa(quat_mul(aa_to_quat(p2), aa_to_quat(p1)))
+}
+
+#[cfg(test)]
+fn orientation_increment_angle(before: [f64; 3], after: [f64; 3]) -> f64 {
+    let q_before = aa_to_quat([-before[0], -before[1], -before[2]]);
+    let q_after = aa_to_quat([-after[0], -after[1], -after[2]]);
+    let conj = [q_before[0], -q_before[1], -q_before[2], -q_before[3]];
+    let relative = quat_mul(q_after, conj);
+    2.0 * relative[0].abs().clamp(0.0, 1.0).acos()
+}
+
+fn haar_rotation<R: Rng + ?Sized>(rng: &mut R) -> [[f64; 3]; 3] {
+    let u1 = rng.random::<f64>();
+    let u2 = rng.random::<f64>() * std::f64::consts::TAU;
+    let u3 = rng.random::<f64>() * std::f64::consts::TAU;
+    let a = (1.0 - u1).sqrt();
+    let b = u1.sqrt();
+    let (s2, c2) = u2.sin_cos();
+    let (s3, c3) = u3.sin_cos();
+    let (x, y, z, w) = (a * s2, a * c2, b * s3, b * c3);
+    [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - z * w),
+            2.0 * (x * z + y * w),
+        ],
+        [
+            2.0 * (x * y + z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - x * w),
+        ],
+        [
+            2.0 * (x * z - y * w),
+            2.0 * (y * z + x * w),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ]
+}
+
+fn species_swap<R: Rng + ?Sized>(
+    x: ArrayView1<f64>,
+    n_points: usize,
+    species: &[u32],
+    sigma: Option<&[f64]>,
+    rng: &mut R,
+) -> Array1<f64> {
+    let mut y = x.to_owned();
+    if n_points < 2 || species.len() != n_points || y.len() < 3 * n_points {
+        return y;
+    }
+    let mut centre = [0.0; 3];
+    for i in 0..n_points {
+        for k in 0..3 {
+            centre[k] += y[3 * i + k];
+        }
+    }
+    for value in centre.iter_mut() {
+        *value /= n_points as f64;
+    }
+    let radii: Vec<f64> = (0..n_points)
+        .map(|i| {
+            let mut radius = 0.0;
+            for k in 0..3 {
+                let delta = y[3 * i + k] - centre[k];
+                radius += delta * delta;
+            }
+            radius.sqrt()
+        })
+        .collect();
+    let mut swapped = 0usize;
+    if let Some(sigma) = sigma.filter(|values| values.len() == n_points) {
+        let mean = sigma.iter().sum::<f64>() / n_points as f64;
+        let n_small = sigma.iter().filter(|value| **value <= mean + 1e-12).count();
+        let mut order: Vec<usize> = (0..n_points).collect();
+        order.sort_by(|&left, &right| radii[left].total_cmp(&radii[right]));
+        let mut in_core = vec![false; n_points];
+        for &index in order.iter().take(n_small) {
+            in_core[index] = true;
+        }
+        let mut core_large: Vec<usize> = (0..n_points)
+            .filter(|&index| in_core[index] && sigma[index] > mean + 1e-12)
+            .collect();
+        let mut shell_small: Vec<usize> = (0..n_points)
+            .filter(|&index| !in_core[index] && sigma[index] <= mean + 1e-12)
+            .collect();
+        core_large.sort_by(|&left, &right| radii[left].total_cmp(&radii[right]));
+        shell_small.sort_by(|&left, &right| radii[right].total_cmp(&radii[left]));
+        let pairs = core_large.len().min(shell_small.len());
+        let max_sigma = sigma.iter().copied().fold(0.0_f64, f64::max);
+        let min_sigma = sigma.iter().copied().fold(f64::INFINITY, f64::min);
+        let wide = min_sigma > 0.0 && max_sigma / min_sigma >= 1.2;
+        let pair_limit = if wide { 1.min(pairs) } else { pairs };
+        for pair in 0..pair_limit {
+            swap_atoms(&mut y, core_large[pair], shell_small[pair]);
+        }
+        swapped = pair_limit;
+    }
+    if swapped == 0 {
+        let draws = if sigma.is_some() {
+            1
+        } else {
+            1 + (n_points as f64).cbrt().round() as usize
+        };
+        for _ in 0..draws {
+            for _try in 0..16 {
+                let i = rng.random_range(0..n_points);
+                let j = rng.random_range(0..n_points);
+                if i != j && species[i] != species[j] {
+                    swap_atoms(&mut y, i, j);
+                    break;
+                }
+            }
+        }
+    }
+    y
+}
+
+fn swap_atoms(y: &mut Array1<f64>, i: usize, j: usize) {
+    for k in 0..3 {
+        y.swap(3 * i + k, 3 * j + k);
+    }
+}
+
+/// One random unlike-pair coordinate exchange.
+///
+/// Doye and Meyer's fixed-composition move swaps the coordinates of one A
+/// with one B and leaves every other atom where it is. `None` when a second
+/// label does not exist. The caller supplies the draw, so a side generator
+/// can propose the pair without advancing the chain generator.
+pub(crate) fn doye_unlike_exchange<R: Rng + ?Sized>(
+    x: ArrayView1<f64>,
+    species: &[u32],
+    rng: &mut R,
+) -> Option<Array1<f64>> {
+    let n = species.len();
+    if n < 2 || x.len() < 3 * n {
+        return None;
+    }
+    let mut distinct = false;
+    let first = species[0];
+    for label in species.iter().skip(1) {
+        if *label != first {
+            distinct = true;
+            break;
+        }
+    }
+    if !distinct {
+        return None;
+    }
+    let mut y = x.to_owned();
+    for _ in 0..32 {
+        let i = rng.random_range(0..n);
+        let j = rng.random_range(0..n);
+        if i != j && species[i] != species[j] {
+            swap_atoms(&mut y, i, j);
+            return Some(y);
+        }
+    }
+    None
 }
 
 impl MoveKernel<f64> for ClusterMove {
@@ -1326,6 +2173,30 @@ mod move_scaling_tests {
     use super::*;
     use rand::SeedableRng;
     use rand::rngs::StdRng;
+
+    #[test]
+    fn wales_doye_library_is_the_collective_displacement_kernel() {
+        let cfg = Config::for_cluster(13);
+        let kernels = MoveLibrary::WalesDoye.kernels(&cfg);
+
+        assert_eq!(kernels.len(), 1);
+        assert!(matches!(kernels[0], ClusterMove::AllPoints { .. }));
+        assert_eq!(kernels[0].name(), "all");
+    }
+
+    #[test]
+    fn tip4p_library_is_separate_translation_and_rotation() {
+        let cfg = Config::for_tip4p(6);
+        let names: Vec<String> = cfg
+            .move_library
+            .kernels(&cfg)
+            .iter()
+            .map(|k| k.name())
+            .collect();
+        assert_eq!(names, ["rtrans", "rrot"]);
+        assert!(cfg.move_library.is_rigid_body());
+        assert_eq!(cfg.n_points, 6);
+    }
 
     /// The escape scale has to reach the step, which is the whole mechanism.
     /// It did not: the amplitude moves ignored the temperature argument, so a
@@ -1431,29 +2302,73 @@ mod move_scaling_tests {
             "recommended SOAP arm is not the observed-cloud residual"
         );
         assert!(
-            rec.adaptive_height,
-            "recommended must fill a packing over many revisits"
+            !rec.adaptive_height,
+            "recommended keeps the measured pair-spectrum basins"
         );
+        assert_eq!(rec.keying, Keying::Distances);
         assert!(
-            (rec.height_revisits - 20.0).abs() < 1e-12,
-            "recommended N_f analogue is 20 revisits, got {}",
-            rec.height_revisits
+            (rec.merge_radius - 0.7).abs() < 1e-12,
+            "recommended merge is the pair-spectrum 0.7, got {}",
+            rec.merge_radius
         );
-        #[cfg(feature = "featomic")]
-        {
-            assert_eq!(rec.keying, Keying::SoapPacking);
+    }
+
+    #[test]
+    fn recommended_packing_soap_is_the_fivefold_residual() {
+        let rec = Config::recommended(13);
+        let soap = rec
+            .move_library
+            .kernels(&rec)
+            .into_iter()
+            .find(|k| matches!(k, ClusterMove::Soap { class: false, .. }))
+            .expect("recommended LeanBurst has a packing SOAP arm");
+        let ClusterMove::Soap { rmsd, .. } = soap else {
+            panic!("recommended SOAP arm is not Soap");
+        };
+        let x = Array1::from_vec(vec![
+            0.0, 0.0, 0.0, 1.15, 0.08, 0.02, 0.18, 1.22, 0.11, 0.95, 0.85, 1.28, -0.2, 0.9, -0.1,
+            0.4, -1.1, 0.3, -1.0, -0.2, 0.7, 0.6, 0.3, -1.2, -0.7, 0.5, 1.1, 1.2, -0.4, 0.2, -0.3,
+            -0.8, -0.9, 0.1, 1.3, -0.6, 0.8, -1.0, 0.4,
+        ]);
+        let mut move_rng = StdRng::seed_from_u64(11);
+        let proposed = soap.propose(x.view(), 0.8, &mut move_rng);
+        let five = crate::soap::step_away_fivefold_measured(x.view(), rmsd);
+        for index in 0..x.len() {
             assert!(
-                (rec.merge_radius - crate::featomic_hop::SOAP_PACK_MERGE).abs() < 1e-12,
-                "SOAP packing merge is {}, got {}",
-                crate::featomic_hop::SOAP_PACK_MERGE,
-                rec.merge_radius
+                (proposed[index] - five[index]).abs() < 1e-12,
+                "packing SOAP left the measured fivefold residual at {index}"
             );
         }
     }
 
     #[test]
-    fn recommended_molecular_offers_soap_with_species() {
+    fn packing_superbasin_fills_mean_soap_wells() {
+        let pack = Config::packing_superbasin(13);
+        assert!(
+            pack.adaptive_height,
+            "packing superbasin must fill a packing over many revisits"
+        );
+        assert!(
+            (pack.height_revisits - 20.0).abs() < 1e-12,
+            "packing N_f analogue is 20 revisits, got {}",
+            pack.height_revisits
+        );
+        #[cfg(feature = "featomic")]
+        {
+            assert_eq!(pack.keying, Keying::SoapPacking);
+            assert!(
+                (pack.merge_radius - crate::featomic_hop::SOAP_PACK_MERGE).abs() < 1e-12,
+                "SOAP packing merge is {}, got {}",
+                crate::featomic_hop::SOAP_PACK_MERGE,
+                pack.merge_radius
+            );
+        }
+    }
+
+    #[test]
+    fn recommended_molecular_offers_flexible_soap_with_species() {
         let rec = Config::recommended_molecular(vec![8, 1, 1], vec![vec![0, 1, 2]], 1.0);
+        assert_eq!(rec.soap_mode, SoapProposalMode::Flexible);
         assert!(
             !rec.packing_cna_applies(),
             "CNA 555 must not apply to a molecule"
@@ -1465,17 +2380,210 @@ mod move_scaling_tests {
                 ClusterMove::Soap {
                     class: false,
                     species: Some(_),
-                    groups: Some(_),
+                    groups: None,
                     ..
                 }
             )),
-            "recommended_molecular missing species-aware SOAP: {:?}",
+            "recommended_molecular missing flexible species-aware SOAP: {:?}",
             rec.move_library
                 .kernels(&rec)
                 .iter()
                 .map(|k| k.name())
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn molecular_soap_modes_control_internal_deformation() {
+        // The fivefold cloud has an ACE residual above the proposal floor.
+        // One declared group isolates ambient deformation from its Kabsch
+        // retraction without changing the descriptor or its activation gate.
+        let phi = (1.0 + 5.0_f64.sqrt()) / 2.0;
+        let vertices = [
+            [0.0, 1.0, phi],
+            [0.0, 1.0, -phi],
+            [0.0, -1.0, phi],
+            [0.0, -1.0, -phi],
+            [1.0, phi, 0.0],
+            [1.0, -phi, 0.0],
+            [-1.0, phi, 0.0],
+            [-1.0, -phi, 0.0],
+            [phi, 0.0, 1.0],
+            [-phi, 0.0, 1.0],
+            [phi, 0.0, -1.0],
+            [-phi, 0.0, -1.0],
+        ];
+        let scale = 2.0_f64.powf(1.0 / 6.0) / (1.0 + phi * phi).sqrt();
+        let mut x = Array1::zeros(39);
+        for (index, vertex) in vertices.iter().enumerate() {
+            for axis in 0..3 {
+                x[3 * (index + 1) + axis] = scale * vertex[axis];
+            }
+        }
+        let species = vec![1; 13];
+        let groups = vec![(0..13).collect::<Vec<_>>()];
+        let internal = |y: &Array1<f64>| {
+            groups
+                .iter()
+                .flat_map(|group| {
+                    (0..group.len()).flat_map(move |a| {
+                        ((a + 1)..group.len()).map(move |b| {
+                            let i = group[a];
+                            let j = group[b];
+                            (0..3)
+                                .map(|axis| {
+                                    let d = y[3 * i + axis] - y[3 * j + axis];
+                                    d * d
+                                })
+                                .sum::<f64>()
+                                .sqrt()
+                        })
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let mut flexible = Config::recommended_molecular(species.clone(), groups.clone(), 1.0);
+        flexible.length_scale = 1.0;
+        flexible.soap_mode = SoapProposalMode::Flexible;
+        let flexible_move = flexible
+            .move_library
+            .kernels(&flexible)
+            .into_iter()
+            .find(|kernel| matches!(kernel, ClusterMove::Soap { .. }))
+            .expect("flexible mode has no SOAP proposal");
+
+        let mut rigid = flexible.clone();
+        rigid.soap_mode = SoapProposalMode::Rigid;
+        let rigid_move = rigid
+            .move_library
+            .kernels(&rigid)
+            .into_iter()
+            .find(|kernel| matches!(kernel, ClusterMove::Soap { .. }))
+            .expect("rigid mode has no SOAP proposal");
+
+        let mut rng_flexible = StdRng::seed_from_u64(17);
+        let mut rng_rigid = StdRng::seed_from_u64(17);
+        let y_flexible = flexible_move.propose(x.view(), 0.8, &mut rng_flexible);
+        let y_rigid = rigid_move.propose(x.view(), 0.8, &mut rng_rigid);
+        let d0 = internal(&x);
+        let df = internal(&y_flexible);
+        let dr = internal(&y_rigid);
+
+        assert!(
+            df.iter()
+                .zip(&d0)
+                .any(|(after, before)| (after - before).abs() > 1e-8),
+            "flexible SOAP did not deform any internal distance"
+        );
+        for (after, before) in dr.iter().zip(&d0) {
+            assert!(
+                (after - before).abs() < 1e-10,
+                "rigid SOAP changed {before} to {after}"
+            );
+        }
+
+        let mut off = flexible;
+        off.soap_mode = SoapProposalMode::Off;
+        assert!(
+            off.move_library
+                .kernels(&off)
+                .iter()
+                .all(|kernel| !matches!(kernel, ClusterMove::Soap { .. })),
+            "off mode retained a SOAP proposal"
+        );
+    }
+
+    /// What the slab arm actually proposes, as opposed to what mask it
+    /// carries.
+    ///
+    /// A two-water adsorbate is all surface and all alike, so the
+    /// leftover has nothing local in it and `shell_leftover` vetoes
+    /// following the residual. The arm then declines rather than
+    /// kicking: a kick the residual never asked for costs a quench and
+    /// takes the hop from a move that had something to say. Whatever it
+    /// returns, it must never displace the frozen layer, because the
+    /// quench pins that straight back.
+    #[test]
+    fn the_slab_soap_proposal_declines_rather_than_kicking() {
+        use rand::SeedableRng;
+        let mut rec = Config::recommended_molecular(
+            vec![8, 1, 1, 8, 1, 1, 8, 1, 1, 8, 1, 1],
+            vec![vec![0, 1, 2], vec![3, 4, 5], vec![6, 7, 8], vec![9, 10, 11]],
+            1.0,
+        );
+        rec.n_points = 12;
+        rec.active_region = Some((vec![0, 1, 2, 3, 4, 5], 0));
+        rec.frozen = Some(vec![
+            false, false, false, false, false, false, true, true, true, true, true, true,
+        ]);
+        let proto = [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]];
+        let origins = [
+            [0.0, 0.0, 3.3],
+            [1.7, 1.7, 4.1],
+            [0.0, 0.0, 0.0],
+            [3.4, 0.0, 0.0],
+        ];
+        let mut coordinates = Vec::with_capacity(36);
+        for origin in &origins {
+            for point in &proto {
+                for axis in 0..3 {
+                    coordinates.push(point[axis] + origin[axis]);
+                }
+            }
+        }
+        let x = Array1::from(coordinates);
+        let soap = rec
+            .move_library
+            .kernels(&rec)
+            .into_iter()
+            .find(|k| matches!(k, ClusterMove::Soap { .. }))
+            .expect("slab library has a SOAP arm");
+        let mut rng = rand::rngs::StdRng::seed_from_u64(5);
+        let y = ClusterMove::propose(&soap, x.view(), 1.0, &mut rng);
+
+        let adsorbate: f64 = (0..18).map(|i| (y[i] - x[i]).abs()).sum();
+        let slab: f64 = (18..36).map(|i| (y[i] - x[i]).abs()).sum();
+        assert!(
+            slab < 1e-9,
+            "the slab SOAP proposal displaced the frozen layer by {slab}, which the quench pins back"
+        );
+        assert!(
+            adsorbate < 1e-9,
+            "the arm kicked ({adsorbate}) on a leftover with nothing local in it"
+        );
+    }
+
+    /// The shape a real slab has: every atom is in a rigid group, so
+    /// the grouped set covers the structure and says nothing, while
+    /// the active region names the two atoms that actually move. The
+    /// existing mask test uses groups that are already a strict
+    /// subset, so it never sees this.
+    #[test]
+    fn a_fully_grouped_slab_still_masks_to_its_active_region() {
+        let mut rec = Config::recommended_molecular(
+            vec![8, 1, 1, 8, 1, 1],
+            vec![vec![0, 1, 2], vec![3, 4, 5]],
+            1.0,
+        );
+        rec.n_points = 6;
+        rec.active_region = Some((vec![0, 1, 2], 0));
+        rec.frozen = Some(vec![false, false, false, true, true, true]);
+        let soap = rec
+            .move_library
+            .kernels(&rec)
+            .into_iter()
+            .find(|k| matches!(k, ClusterMove::Soap { .. }));
+        match soap {
+            Some(ClusterMove::Soap { mobile, .. }) => {
+                assert_eq!(
+                    mobile.as_deref(),
+                    Some(&[0, 1, 2][..]),
+                    "the pullback was handed the frozen layer to move"
+                );
+            }
+            _ => panic!("slab recommended library has no SOAP arm"),
+        }
     }
 
     #[test]
@@ -1501,6 +2609,200 @@ mod move_scaling_tests {
             }
             _ => panic!("slab recommended library has no SOAP arm"),
         }
+    }
+
+    #[test]
+    fn a_size_swap_puts_small_atoms_in_the_core() {
+        let n = 8;
+        let mut species = vec![1u32; 4];
+        species.extend(std::iter::repeat_n(2u32, 4));
+        let mut sigma = vec![1.0; 4];
+        sigma.extend(std::iter::repeat_n(1.3, 4));
+        let mut coords = vec![0.0; 3 * n];
+        // Small atoms (sigma 1) sit outside; large atoms sit in the core.
+        let outer = [
+            [3.0, 0.0, 0.0],
+            [-3.0, 0.0, 0.0],
+            [0.0, 3.0, 0.0],
+            [0.0, -3.0, 0.0],
+        ];
+        let inner = [
+            [0.4, 0.0, 0.0],
+            [-0.4, 0.0, 0.0],
+            [0.0, 0.4, 0.0],
+            [0.0, -0.4, 0.0],
+        ];
+        for i in 0..4 {
+            for k in 0..3 {
+                coords[3 * i + k] = outer[i][k];
+                coords[3 * (4 + i) + k] = inner[i][k];
+            }
+        }
+        let mut cfg = Config::recommended(n);
+        let bare = cfg.resolved_json().unwrap();
+        cfg = cfg.with_species(species.clone(), Some(sigma.clone()));
+        assert!(!bare.contains("species_sigma"));
+        assert_eq!(cfg.temperature, Config::recommended(n).temperature);
+        let names: Vec<String> = cfg
+            .move_library
+            .kernels(&cfg)
+            .iter()
+            .map(|kernel| kernel.name())
+            .collect();
+        assert!(names.iter().any(|name| name == "swap"));
+        assert!(
+            Config::recommended(n)
+                .move_library
+                .kernels(&Config::recommended(n))
+                .iter()
+                .all(|kernel| kernel.name() != "swap")
+        );
+        let mv = ClusterMove::SpeciesSwap {
+            n_points: n,
+            species,
+            sigma: Some(sigma),
+        };
+        let x = Array1::from_vec(coords);
+        let mut rng = StdRng::seed_from_u64(3);
+        let y = mv.propose(x.view(), 0.8, &mut rng);
+        let mut centre = [0.0; 3];
+        for i in 0..n {
+            for k in 0..3 {
+                centre[k] += y[3 * i + k];
+            }
+        }
+        let mut radii: Vec<(usize, f64)> = (0..n)
+            .map(|i| {
+                let mut radius = 0.0;
+                for k in 0..3 {
+                    let delta = y[3 * i + k] - centre[k] / n as f64;
+                    radius += delta * delta;
+                }
+                (i, radius.sqrt())
+            })
+            .collect();
+        radii.sort_by(|left, right| left.1.total_cmp(&right.1));
+        let small_in_core = radii
+            .iter()
+            .take(4)
+            .filter(|(index, _)| cfg.species.as_ref().unwrap()[*index] == 1)
+            .count();
+        assert_eq!(
+            small_in_core, 1,
+            "a wide size ratio exchanges one mismatched pair"
+        );
+    }
+
+    #[test]
+    fn a_doye_exchange_swaps_one_unlike_pair() {
+        let species = [1u32, 1, 2, 2];
+        let mut coords = vec![0.0; 12];
+        for i in 0..4 {
+            coords[3 * i] = i as f64;
+        }
+        let x = Array1::from_vec(coords);
+        let mut pairs = std::collections::HashSet::new();
+        for seed in 0..24u64 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let y = doye_unlike_exchange(x.view(), &species, &mut rng).expect("unlike pair");
+            let moved: Vec<usize> = (0..4)
+                .filter(|&i| (0..3).any(|k| y[3 * i + k] != x[3 * i + k]))
+                .collect();
+            assert_eq!(moved.len(), 2, "seed {seed} moved {moved:?}");
+            assert_ne!(species[moved[0]], species[moved[1]]);
+            pairs.insert((moved[0].min(moved[1]), moved[0].max(moved[1])));
+        }
+        assert!(pairs.len() > 1, "every seed exchanged the same pair");
+        let mut rng = StdRng::seed_from_u64(1);
+        assert!(doye_unlike_exchange(x.view(), &[1, 1, 1, 1], &mut rng).is_none());
+    }
+
+    #[test]
+    fn rigid_stock_preset_orients_every_body() {
+        let bare = Config::recommended(4);
+        let cfg = bare
+            .clone()
+            .with_rigid_bodies(crate::potentials::gmin_water_geometry());
+        let names: Vec<String> = cfg
+            .move_library
+            .kernels(&cfg)
+            .iter()
+            .map(|kernel| kernel.name())
+            .collect();
+        assert_eq!(names, ["rorient"]);
+        assert_eq!(cfg.temperature, bare.temperature);
+        assert_eq!(cfg.screen_steps, bare.screen_steps);
+        assert_eq!(cfg.relax_steps, bare.relax_steps);
+        assert_eq!(cfg.record_gradient, bare.record_gradient);
+    }
+
+    #[test]
+    fn an_orientation_step_turns_every_body_and_keeps_the_centres() {
+        let step = RIGID_ORIENTATION_CAP;
+        let mv = ClusterMove::RigidOrientAll {
+            n_molecules: 4,
+            step,
+        };
+        let mut state = Array1::<f64>::zeros(24);
+        for body in 0..4 {
+            state[3 * body] = 0.4 * body as f64;
+            state[12 + 3 * body] = 0.2 * (body as f64 - 1.0);
+            state[12 + 3 * body + 1] = -0.15;
+        }
+        let mut rng = StdRng::seed_from_u64(11);
+        let mut angle_sum = 0.0;
+        let mut draws = 0usize;
+        for _ in 0..32 {
+            let proposed = mv.propose(state.view(), 1.0, &mut rng);
+            for k in 0..12 {
+                assert_eq!(proposed[k], state[k], "centre {k} moved");
+            }
+            for body in 0..4 {
+                let base = 12 + 3 * body;
+                let before = [state[base], state[base + 1], state[base + 2]];
+                let after = [proposed[base], proposed[base + 1], proposed[base + 2]];
+                let angle = orientation_increment_angle(before, after);
+                assert!(
+                    angle <= step + 1e-8,
+                    "body {body} turned by {angle}, cap {step}"
+                );
+                angle_sum += angle;
+                draws += 1;
+            }
+        }
+        let mean = angle_sum / draws as f64;
+        assert!(
+            (1.05..1.40).contains(&mean),
+            "mean orientation angle {mean} left the sin^2 draw"
+        );
+    }
+
+    #[test]
+    fn a_reorientation_spins_a_three_body_cycle_and_keeps_the_centres() {
+        let mv = ClusterMove::RigidReorient { n_molecules: 3 };
+        let mut state = Array1::<f64>::zeros(18);
+        state[0] = 1.0;
+        state[4] = 2.0;
+        state[8] = -1.5;
+        state[9] = 0.2;
+        state[13] = -0.4;
+        let mut rng = StdRng::seed_from_u64(9);
+        let proposed = mv.propose(state.view(), 1.0, &mut rng);
+        for k in 0..9 {
+            assert_eq!(proposed[k], state[k], "centre {k} moved");
+        }
+        let mut changed = 0usize;
+        for body in 0..3 {
+            let base = 9 + 3 * body;
+            let moved = (0..3).any(|k| (proposed[base + k] - state[base + k]).abs() > 1e-8);
+            if moved {
+                changed += 1;
+            }
+            let omega = [proposed[base], proposed[base + 1], proposed[base + 2]];
+            let angle = (omega[0] * omega[0] + omega[1] * omega[1] + omega[2] * omega[2]).sqrt();
+            assert!(angle <= std::f64::consts::PI + 1e-8, "angle {angle}");
+        }
+        assert_eq!(changed, 3, "spun {changed} bodies");
     }
 
     #[test]

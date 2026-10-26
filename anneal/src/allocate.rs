@@ -84,15 +84,31 @@ impl BudgetWindowTemperature {
     /// Temperature for a chain `gap` above its incumbent with `remaining` left.
     pub fn temperature(&mut self, gap: f64, remaining: usize) -> f64 {
         self.calls += 1;
+        let (t, forced) = self.window(gap, remaining);
+        if forced {
+            self.escape_forced += 1;
+        }
+        t
+    }
+
+    /// As [`Self::temperature`], without counting the evaluation.
+    ///
+    /// For reading the temperature a chain would be given without it being a
+    /// step that chain took: a replica swap reads it for a rung that is not
+    /// hopping, and `calls` and `escape_forced` stay counts of steps.
+    pub fn peek(&self, gap: f64, remaining: usize) -> f64 {
+        self.window(gap, remaining).0
+    }
+
+    fn window(&self, gap: f64, remaining: usize) -> (f64, bool) {
         let g = gap.max(1e-12);
         let hi = 2.0 * g / self.dim;
         let lo = self.barrier / ((remaining.max(1) as f64) + E).ln();
         let design = self.theta * g / self.dim;
         if lo < hi {
-            design.clamp(lo, hi)
+            (design.clamp(lo, hi), false)
         } else {
-            self.escape_forced += 1;
-            lo.max(self.floor_temp)
+            (lo.max(self.floor_temp), true)
         }
     }
 }
@@ -190,6 +206,232 @@ impl FlooredThompson {
     }
 }
 
+/// One auditable EXP3-IX arm draw.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Exp3IxSelection {
+    arm: usize,
+    probability: f64,
+    learning_rate: f64,
+    implicit_exploration: f64,
+    round: u64,
+}
+
+impl Exp3IxSelection {
+    /// Selected arm.
+    pub fn arm(self) -> usize {
+        self.arm
+    }
+
+    /// Probability assigned to the selected arm.
+    pub fn probability(self) -> f64 {
+        self.probability
+    }
+
+    /// Exponential-weights learning rate `eta_t`.
+    pub fn learning_rate(self) -> f64 {
+        self.learning_rate
+    }
+
+    /// Implicit-exploration bias `gamma_t = eta_t / 2`.
+    pub fn implicit_exploration(self) -> f64 {
+        self.implicit_exploration
+    }
+
+    /// One-indexed bandit round.
+    pub fn round(self) -> u64 {
+        self.round
+    }
+}
+
+/// Anytime EXP3-IX allocation for overlapping, non-stationary arms.
+///
+/// The learner follows Algorithm 1 and the horizon-free rates in Theorem 1 of
+/// Neu, *Explore no more: Improved high-probability regret bounds for
+/// non-stochastic bandits* (NeurIPS 2015):
+/// `eta_t = sqrt(log(K) / (K t))` and `gamma_t = eta_t / 2`. Observed losses
+/// must lie in `[0, 1]`. Unlike [`FlooredThompson`], this rule assumes neither a
+/// stationary Bernoulli likelihood nor a hand-set discount or exploration
+/// floor.
+#[derive(Debug, Clone)]
+pub struct Exp3Ix {
+    estimated_losses: Vec<f64>,
+    pulls: Vec<usize>,
+    rewards: Vec<f64>,
+    rounds: u64,
+    pending: Option<Exp3IxSelection>,
+}
+
+impl Exp3Ix {
+    /// Construct an equal-weight learner over `arms` actions.
+    pub fn new(arms: usize) -> Self {
+        assert!(arms > 0, "an EXP3-IX learner needs at least one arm");
+        Self {
+            estimated_losses: vec![0.0; arms],
+            pulls: vec![0; arms],
+            rewards: vec![0.0; arms],
+            rounds: 0,
+            pending: None,
+        }
+    }
+
+    fn next_rates(&self) -> (f64, f64) {
+        let arms = self.estimated_losses.len() as f64;
+        let round = self.rounds.saturating_add(1) as f64;
+        let eta = (arms.ln() / (arms * round)).sqrt();
+        (eta, eta / 2.0)
+    }
+
+    /// Sampling distribution for the next round.
+    pub fn next_probabilities(&self) -> Vec<f64> {
+        let (eta, _) = self.next_rates();
+        let logits = self
+            .estimated_losses
+            .iter()
+            .map(|loss| -eta * loss)
+            .collect::<Vec<_>>();
+        let maximum = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let minimum_log_weight = f64::MIN_POSITIVE.ln();
+        let weights = logits
+            .iter()
+            .map(|logit| (*logit - maximum).max(minimum_log_weight).exp())
+            .collect::<Vec<_>>();
+        let total = weights.iter().sum::<f64>();
+        weights.into_iter().map(|weight| weight / total).collect()
+    }
+
+    /// Draw one arm from the current exponential-weights distribution.
+    ///
+    /// Every draw must be followed by exactly one [`Exp3Ix::update`].
+    pub fn select<R: Rng + ?Sized>(&mut self, rng: &mut R) -> Exp3IxSelection {
+        assert!(self.pending.is_none(), "EXP3-IX selection needs its loss");
+        let probabilities = self.next_probabilities();
+        let draw = rng.random::<f64>();
+        let mut cumulative = 0.0;
+        let mut arm = probabilities.len() - 1;
+        for (index, probability) in probabilities.iter().copied().enumerate() {
+            cumulative += probability;
+            if draw < cumulative {
+                arm = index;
+                break;
+            }
+        }
+        let (learning_rate, implicit_exploration) = self.next_rates();
+        let selection = Exp3IxSelection {
+            arm,
+            probability: probabilities[arm],
+            learning_rate,
+            implicit_exploration,
+            round: self.rounds.saturating_add(1),
+        };
+        self.pending = Some(selection);
+        selection
+    }
+
+    /// Apply the selected arm's observed loss in `[0, 1]`.
+    pub fn update(&mut self, loss: f64) {
+        assert!(loss.is_finite() && (0.0..=1.0).contains(&loss));
+        let selection = self
+            .pending
+            .take()
+            .expect("EXP3-IX update needs a selected arm");
+        let estimate = loss / (selection.probability + selection.implicit_exploration);
+        self.estimated_losses[selection.arm] += estimate;
+        self.pulls[selection.arm] = self.pulls[selection.arm]
+            .checked_add(1)
+            .expect("EXP3-IX pull count must fit usize");
+        self.rewards[selection.arm] += 1.0 - loss;
+        self.rounds = self.rounds.saturating_add(1);
+    }
+
+    /// Completed selections per arm.
+    pub fn pulls(&self) -> &[usize] {
+        &self.pulls
+    }
+
+    /// Empirical mean reward per arm without a prior or discount.
+    pub fn success_rates(&self) -> Vec<f64> {
+        self.rewards
+            .iter()
+            .zip(&self.pulls)
+            .map(|(reward, pulls)| {
+                if *pulls == 0 {
+                    0.0
+                } else {
+                    reward / *pulls as f64
+                }
+            })
+            .collect()
+    }
+}
+
+/// Exact diagnostic counters for stationary-object discovery mechanisms.
+///
+/// Selection belongs to the coordinator's exact-species discovery rule. This
+/// type only reports completed attempts, distinct-object yield, and charged PES
+/// work without a prior, discount, exploration floor, or sampling policy.
+#[derive(Debug, Clone)]
+pub struct DiscoveryAccounting {
+    pulls: Vec<usize>,
+    discoveries: Vec<u64>,
+    charged_calls: Vec<u64>,
+}
+
+impl DiscoveryAccounting {
+    /// Create zeroed counters for `n_arms` discovery mechanisms.
+    pub fn new(n_arms: usize) -> Self {
+        assert!(n_arms > 0, "discovery accounting needs at least one arm");
+        Self {
+            pulls: vec![0; n_arms],
+            discoveries: vec![0; n_arms],
+            charged_calls: vec![0; n_arms],
+        }
+    }
+
+    /// Record one completed attempt and its distinct-object yield.
+    pub fn observe(&mut self, arm: usize, discoveries: u64, charged_calls: u64) {
+        assert!(arm < self.pulls.len(), "discovery arm is out of range");
+        self.pulls[arm] = self.pulls[arm]
+            .checked_add(1)
+            .expect("discovery attempt count must fit usize");
+        self.discoveries[arm] = self.discoveries[arm]
+            .checked_add(discoveries)
+            .expect("discovery count must fit u64");
+        self.charged_calls[arm] = self.charged_calls[arm]
+            .checked_add(charged_calls)
+            .expect("charged discovery work must fit u64");
+    }
+
+    /// Empirical distinct discoveries per charged PES evaluation for each arm.
+    pub fn rates(&self) -> Vec<f64> {
+        self.discoveries
+            .iter()
+            .zip(&self.charged_calls)
+            .map(|(discoveries, charged)| {
+                if *charged == 0 {
+                    0.0
+                } else {
+                    *discoveries as f64 / *charged as f64
+                }
+            })
+            .collect()
+    }
+
+    /// Measured exposures assigned to each arm.
+    pub fn pulls(&self) -> &[usize] {
+        &self.pulls
+    }
+
+    /// Distinct stationary-object discoveries attributed to each arm.
+    pub fn discoveries(&self) -> &[u64] {
+        &self.discoveries
+    }
+
+    /// Charged PES evaluations attributed to each arm.
+    pub fn charged_calls(&self) -> &[u64] {
+        &self.charged_calls
+    }
+}
+
 /// A Beta draw from two Gamma draws, since the crate carries no Beta sampler.
 /// A Beta draw, public for posteriors held outside this module.
 pub fn beta_draw<R: Rng + ?Sized>(a: f64, b: f64, rng: &mut R) -> f64 {
@@ -230,6 +472,32 @@ fn sample_gamma<R: Rng + ?Sized>(shape: f64, rng: &mut R) -> f64 {
 }
 
 #[cfg(test)]
+mod discovery_accounting_tests {
+    use super::DiscoveryAccounting;
+
+    #[test]
+    fn discovery_accounting_retains_exact_exposures() {
+        let mut accounting = DiscoveryAccounting::new(3);
+        accounting.observe(0, 0, 50);
+        accounting.observe(1, 2, 75);
+        accounting.observe(1, 1, 25);
+
+        assert_eq!(accounting.pulls(), &[1, 2, 0]);
+        assert_eq!(accounting.discoveries(), &[0, 3, 0]);
+        assert_eq!(accounting.charged_calls(), &[50, 100, 0]);
+    }
+
+    #[test]
+    fn discovery_rates_have_no_prior_or_discount() {
+        let mut accounting = DiscoveryAccounting::new(2);
+        accounting.observe(0, 1, 1_000);
+        accounting.observe(1, 1, 100);
+
+        assert_eq!(accounting.rates(), vec![0.001, 0.01]);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rand::{SeedableRng, rngs::StdRng};
@@ -266,6 +534,22 @@ mod tests {
         law.observe_rejection(0.0);
         law.observe_rejection(f64::NAN);
         assert_eq!(law.barrier(), 0.0);
+    }
+
+    #[test]
+    fn peeking_gives_the_temperature_without_counting_a_step() {
+        let mut law = BudgetWindowTemperature::new(30, 0.5);
+        for _ in 0..500 {
+            law.observe_rejection(5.0);
+        }
+        for (gap, remaining) in [(300.0, 1000), (0.01, 1000), (0.5, 10)] {
+            let (calls, forced) = (law.calls, law.escape_forced);
+            let peeked = law.peek(gap, remaining);
+            assert_eq!((law.calls, law.escape_forced), (calls, forced));
+            assert_eq!(peeked.to_bits(), law.temperature(gap, remaining).to_bits());
+            assert_eq!(law.calls, calls + 1);
+        }
+        assert!(law.escape_forced > 0, "no case reached the empty window");
     }
 
     #[test]
@@ -363,6 +647,104 @@ mod tests {
             "the reversal was not tracked: {after:?}"
         );
     }
+
+    #[test]
+    fn exp3_ix_uses_the_anytime_learning_and_implicit_exploration_rates() {
+        let mut rng = StdRng::seed_from_u64(17);
+        let mut alloc = Exp3Ix::new(2);
+
+        assert_eq!(alloc.next_probabilities(), vec![0.5, 0.5]);
+        let selection = alloc.select(&mut rng);
+        let expected_eta = (2.0_f64.ln() / 2.0).sqrt();
+        assert!((selection.learning_rate() - expected_eta).abs() < 1e-15);
+        assert!((selection.implicit_exploration() - expected_eta / 2.0).abs() < 1e-15);
+
+        let penalized = selection.arm();
+        alloc.update(1.0);
+        let probabilities = alloc.next_probabilities();
+        assert!(probabilities[penalized] < 0.5, "{probabilities:?}");
+        assert!(probabilities[1 - penalized] > 0.5, "{probabilities:?}");
+    }
+
+    #[test]
+    fn exp3_ix_tracks_the_best_fixed_kernel_under_adversarial_feedback() {
+        let mut rng = StdRng::seed_from_u64(23);
+        let mut alloc = Exp3Ix::new(3);
+        for _ in 0..2_000 {
+            let selection = alloc.select(&mut rng);
+            alloc.update(if selection.arm() == 1 { 0.0 } else { 1.0 });
+        }
+
+        assert!(alloc.pulls()[1] > alloc.pulls()[0] + alloc.pulls()[2]);
+        assert_eq!(alloc.success_rates()[1], 1.0);
+        assert_eq!(alloc.success_rates()[0], 0.0);
+        assert_eq!(alloc.success_rates()[2], 0.0);
+    }
+}
+
+/// Mergeable sufficient statistics for finite depth rewards.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct RewardMoments {
+    /// Number of independently credited observations.
+    pub count: u64,
+    /// Arithmetic mean reward.
+    pub mean: f64,
+    /// Sum of squared deviations from the mean.
+    pub m2: f64,
+}
+
+impl RewardMoments {
+    /// Reject invalid moments and counts that lose integer precision in a posterior.
+    pub fn validate(self) -> Result<(), &'static str> {
+        if self.count > (1_u64 << 53)
+            || !self.mean.is_finite()
+            || !self.m2.is_finite()
+            || self.m2 < 0.0
+        {
+            return Err("invalid reward moments");
+        }
+        if (self.count == 0 && (self.mean != 0.0 || self.m2 != 0.0))
+            || (self.count == 1 && self.m2 != 0.0)
+        {
+            return Err("inconsistent reward moments");
+        }
+        Ok(())
+    }
+
+    /// Add one observation without changing the record on invalid input.
+    pub fn observe(&mut self, reward: f64) -> Result<(), &'static str> {
+        *self = self.merge(Self {
+            count: 1,
+            mean: reward,
+            m2: 0.0,
+        })?;
+        Ok(())
+    }
+
+    /// Combine disjoint observations using the parallel variance identity.
+    pub fn merge(self, other: Self) -> Result<Self, &'static str> {
+        self.validate()?;
+        other.validate()?;
+        if self.count == 0 {
+            return Ok(other);
+        }
+        if other.count == 0 {
+            return Ok(self);
+        }
+        let count = self
+            .count
+            .checked_add(other.count)
+            .ok_or("reward count overflow")?;
+        let delta = other.mean - self.mean;
+        let weight = other.count as f64 / count as f64;
+        let combined = Self {
+            count,
+            mean: self.mean + weight * delta,
+            m2: self.m2 + other.m2 + delta * delta * self.count as f64 * weight,
+        };
+        combined.validate()?;
+        Ok(combined)
+    }
 }
 
 /// Thompson sampling over arms by the depth they reach, not by whether they are
@@ -399,6 +781,30 @@ pub struct DepthAllocator {
 }
 
 impl DepthAllocator {
+    /// Reconstruct the same Normal-Gamma posterior as sequential observations.
+    pub fn from_moments(moments: &[RewardMoments]) -> Result<Self, &'static str> {
+        if moments.is_empty() {
+            return Err("an allocator needs at least one arm");
+        }
+        let mut allocator = Self::new(moments.len());
+        for (arm, moment) in moments.iter().copied().enumerate() {
+            moment.validate()?;
+            let n = moment.count as f64;
+            let kappa = 1e-6 + n;
+            allocator.mu[arm] = n / kappa * moment.mean;
+            allocator.kappa[arm] = kappa;
+            allocator.alpha[arm] = 1.0 + 0.5 * n;
+            allocator.beta[arm] =
+                1.0 + 0.5 * moment.m2 + 0.5 * (1e-6 * n / kappa) * moment.mean * moment.mean;
+            allocator.draws[arm] =
+                usize::try_from(moment.count).map_err(|_| "reward count overflow")?;
+            if !allocator.beta[arm].is_finite() {
+                return Err("reward posterior overflow");
+            }
+        }
+        Ok(allocator)
+    }
+
     /// An allocator over `n_arms`, uninformative until fed.
     pub fn new(n_arms: usize) -> Self {
         Self {
@@ -478,6 +884,43 @@ mod depth_allocator_tests {
     use super::*;
     use rand::SeedableRng;
     use rand::rngs::StdRng;
+
+    #[test]
+    fn sufficient_statistics_reconstruct_every_posterior_parameter() {
+        let values = [[-4.0, 2.0, 1.0, -3.0, 8.0], [0.5, 0.25, 0.75, -1.0, 2.0]];
+        let mut sequential = DepthAllocator::new(2);
+        let mut moments = [RewardMoments::default(); 2];
+        for (arm, values) in values.iter().enumerate() {
+            for &value in values {
+                sequential.update(arm, value);
+                moments[arm].observe(value).unwrap();
+            }
+        }
+        let restored = DepthAllocator::from_moments(&moments).unwrap();
+        for (actual, expected) in [
+            &restored.mu,
+            &restored.kappa,
+            &restored.alpha,
+            &restored.beta,
+        ]
+        .into_iter()
+        .zip([
+            &sequential.mu,
+            &sequential.kappa,
+            &sequential.alpha,
+            &sequential.beta,
+        ]) {
+            for (actual, expected) in actual.iter().zip(expected) {
+                assert!((actual - expected).abs() < 1e-12);
+            }
+        }
+        assert_eq!(restored.draws, sequential.draws);
+        let mut left = StdRng::seed_from_u64(79);
+        let mut right = left.clone();
+        for _ in 0..256 {
+            assert_eq!(restored.select(&mut left), sequential.select(&mut right));
+        }
+    }
 
     /// The allocator has to find the arm that reaches deeper, which is the
     /// whole point of rewarding depth instead of acceptance.

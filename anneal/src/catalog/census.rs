@@ -1,7 +1,33 @@
 //! Append-only descriptor-basin census with exact visit accounting.
 
-const PRODUCTION_MINIMUM_VISITS: u64 = 20;
-const PRODUCTION_MAX_UNSEEN_MASS: f64 = 0.20;
+/// Coverage policy: leftover and packing Good--Turing refuse to call
+/// the census complete while unseen mass is at least `num/den`.
+pub const PRODUCTION_UNSEEN_MASS_NUM: u64 = 1;
+/// Denominator of the coverage policy. With the numerator this is
+/// \(\alpha = 1/5\).
+pub const PRODUCTION_UNSEEN_MASS_DEN: u64 = 5;
+/// Largest leftover-singleton count that must stay hatch-stable at
+/// the visit floor. `n_min(α, k) = \lfloor (k+1)/α \rfloor`.
+pub const PRODUCTION_SINGLETON_BUDGET: u64 = 3;
+
+/// Smallest `n` such that `singleton_budget` leftover singletons stay
+/// hatch-stable at ceiling `ceiling_num/ceiling_den`.
+///
+/// `(k+1)/(n+1) < p/q` iff `n ≥ \lfloor (k+1) q / p \rfloor` when
+/// `p` divides `(k+1)q`. For `α = 1/5` and `k = 3` this is 20.
+pub const fn gt_min_visits(ceiling_num: u64, ceiling_den: u64, singleton_budget: u64) -> u64 {
+    (singleton_budget + 1) * ceiling_den / ceiling_num
+}
+
+/// Production Good--Turing visit floor: `gt_min_visits(1, 5, 3) = 20`.
+pub const PRODUCTION_MINIMUM_VISITS: u64 = gt_min_visits(
+    PRODUCTION_UNSEEN_MASS_NUM,
+    PRODUCTION_UNSEEN_MASS_DEN,
+    PRODUCTION_SINGLETON_BUDGET,
+);
+/// Production Good--Turing unseen-mass ceiling `α = 1/5`.
+pub const PRODUCTION_MAX_UNSEEN_MASS: f64 =
+    PRODUCTION_UNSEEN_MASS_NUM as f64 / PRODUCTION_UNSEEN_MASS_DEN as f64;
 
 /// Stable identifier for one immutable census medoid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -80,6 +106,12 @@ pub enum CensusError {
         /// Index of the first invalid value.
         index: usize,
     },
+    /// An exact-identity assignment names no census entry.
+    #[error("assigned basin {basin} is not present in the census")]
+    UnknownBasin {
+        /// Canonical integer identifier supplied by the caller.
+        basin: u64,
+    },
     /// A visit or identifier counter cannot be represented by `u64`.
     #[error("census counter overflow")]
     CounterOverflow,
@@ -115,12 +147,48 @@ impl BasinCensus {
     /// Assign one descriptor to its nearest existing medoid within the radius.
     pub fn observe(&mut self, descriptor: &[f64]) -> Result<CensusObservation, CensusError> {
         self.validate_descriptor(descriptor)?;
+        let basin = self
+            .nearest_within_radius(descriptor)
+            .map(|index| self.entries[index].id);
+        self.observe_validated_assignment(descriptor, basin)
+    }
+
+    /// Record an observation under an identity assignment made by an exact witness.
+    ///
+    /// `Some` increments that immutable basin irrespective of descriptor
+    /// distance. `None` opens a new basin. The descriptor remains the geometry
+    /// used for retrieval and coverage, while the caller owns structural
+    /// identity.
+    pub fn observe_assigned(
+        &mut self,
+        descriptor: &[f64],
+        basin: Option<BasinId>,
+    ) -> Result<CensusObservation, CensusError> {
+        self.validate_descriptor(descriptor)?;
+        if let Some(basin) = basin
+            && self.entry(basin).is_none()
+        {
+            return Err(CensusError::UnknownBasin {
+                basin: basin.as_raw(),
+            });
+        }
+        self.observe_validated_assignment(descriptor, basin)
+    }
+
+    fn observe_validated_assignment(
+        &mut self,
+        descriptor: &[f64],
+        basin: Option<BasinId>,
+    ) -> Result<CensusObservation, CensusError> {
         let next_total = self
             .total_visits
             .checked_add(1)
             .ok_or(CensusError::CounterOverflow)?;
 
-        if let Some(index) = self.nearest_within_radius(descriptor) {
+        if let Some(basin) = basin {
+            let index = usize::try_from(basin.as_raw()).map_err(|_| CensusError::UnknownBasin {
+                basin: basin.as_raw(),
+            })?;
             let next_basin_visits = self.entries[index]
                 .visits
                 .checked_add(1)
@@ -128,7 +196,7 @@ impl BasinCensus {
             self.entries[index].visits = next_basin_visits;
             self.total_visits = next_total;
             return Ok(CensusObservation {
-                basin_id: self.entries[index].id,
+                basin_id: basin,
                 created: false,
                 basin_visits: next_basin_visits,
                 total_visits: next_total,
@@ -198,6 +266,17 @@ impl BasinCensus {
         .unwrap_or(u64::MAX)
     }
 
+    /// Number of basins observed exactly twice.
+    pub fn doubleton_count(&self) -> u64 {
+        u64::try_from(
+            self.entries
+                .iter()
+                .filter(|entry| entry.visits == 2)
+                .count(),
+        )
+        .unwrap_or(u64::MAX)
+    }
+
     /// Good--Turing unseen-mass estimate `N1 / n`, if any visit exists.
     pub fn unseen_mass(&self) -> Option<f64> {
         (self.total_visits != 0).then(|| self.singleton_count() as f64 / self.total_visits as f64)
@@ -216,7 +295,8 @@ impl BasinCensus {
                 .is_some_and(|mass| mass < maximum_unseen_mass)
     }
 
-    fn validate_descriptor(&self, descriptor: &[f64]) -> Result<(), CensusError> {
+    /// Validate descriptor shape and finiteness without assigning a basin.
+    pub fn validate_descriptor(&self, descriptor: &[f64]) -> Result<(), CensusError> {
         if descriptor.len() != self.descriptor_dim {
             return Err(CensusError::DescriptorDimension {
                 expected: self.descriptor_dim,

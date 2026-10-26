@@ -1,11 +1,31 @@
 //! Versioned multiscale invariant descriptor spaces for catalog geometry.
 
+#[cfg(feature = "featomic")]
+mod featomic;
+mod provider;
 pub mod pullback;
+mod universal;
+
+#[cfg(feature = "featomic")]
+pub use featomic::{
+    FEATOMIC_SOAP_NORMALIZATION, FEATOMIC_SOAP_SCHEMA, FEATOMIC_SOAP_VERSION, FeatomicSoapProvider,
+    FeatomicSoapProviderError, FeatomicSoapScale,
+};
+pub use provider::{
+    DescriptorOutputSpec, DescriptorProviderContract, DescriptorProviderError,
+    DescriptorProviderInput, InvariantDescriptorProvider,
+};
+pub use universal::{
+    DescriptorGeometry, UNIVERSAL_DESCRIPTOR_SCHEMA, UNIVERSAL_DESCRIPTOR_VERSION,
+    UNIVERSAL_LOCAL_ENVIRONMENT_RADIUS, descriptor_cutoff_neighbours, universal_descriptor_space,
+};
 
 use crate::soap::{SoapSpec, jacobian_ace, jacobian_z, local_nu3_z, local_spectra_z};
 use ndarray::{Array2, ArrayView1};
+use std::sync::Arc;
 
-const NORMALIZATION_SCHEMA: &str = "l2-v1";
+const L2_NORMALIZATION_SCHEMA: &str = "l2-v1";
+pub(super) const CONTRACTIVE_L2_NORMALIZATION_SCHEMA: &str = "contractive-l2-unit-v2";
 
 /// Invariant aggregation used by one descriptor block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +36,37 @@ pub enum DescriptorBlockKind {
     SoapVariance,
     /// Mean ACE nu=3 contraction of local spherical expansions.
     AceNu3Mean,
+    /// Stacked species-conditioned leftover \(p_i-\mu_{z(i)}\).
+    SoapLeftover,
+    /// Fixed-channel radial spectrum of minimum-image pair distances.
+    PairRadial,
+    /// Fixed-channel radial and angular spectrum of centred triples.
+    ThreeBodyAngular,
+    /// Multiscale graph moments and connectivity statistics.
+    GraphTopology,
+    /// Fixed-channel rotation-invariant SOAP mean.
+    InvariantSoapMean,
+    /// Fixed-channel rotation-invariant ACE nu=3 mean.
+    InvariantAceNu3Mean,
+    /// Permutation-invariant pseudoscalar moments that distinguish mirror minima.
+    ChiralMoment,
+    /// Fixed-dimensional invariant output supplied by an external provider.
+    ProviderFeature,
+}
+
+impl DescriptorBlockKind {
+    fn requires_geometry(self) -> bool {
+        matches!(
+            self,
+            Self::PairRadial
+                | Self::ThreeBodyAngular
+                | Self::GraphTopology
+                | Self::InvariantSoapMean
+                | Self::InvariantAceNu3Mean
+                | Self::ChiralMoment
+                | Self::ProviderFeature
+        )
+    }
 }
 
 /// Resolution and aggregation contract for one normalized block.
@@ -128,6 +179,7 @@ pub struct DescriptorBlockMetadata {
     offset: usize,
     len: usize,
     raw_norm: f64,
+    normalization: String,
 }
 
 impl DescriptorBlockMetadata {
@@ -172,8 +224,8 @@ impl DescriptorBlockMetadata {
     }
 
     /// Versioned normalization convention.
-    pub fn normalization(&self) -> &'static str {
-        NORMALIZATION_SCHEMA
+    pub fn normalization(&self) -> &str {
+        &self.normalization
     }
 }
 
@@ -184,9 +236,41 @@ pub struct DescriptorVector {
     schema_version: u32,
     values: Vec<f64>,
     blocks: Vec<DescriptorBlockMetadata>,
+    provider_identity: Option<[u8; 32]>,
 }
 
 impl DescriptorVector {
+    /// Design-space coordinates as a one-block descriptor.
+    ///
+    /// Orders exact-witness checks on a PES that is not a 3N point set.
+    /// Identity is still the witness, never this vector's distance.
+    pub fn from_design(values: Vec<f64>) -> Result<Self, DescriptorError> {
+        if values.is_empty() {
+            return Err(DescriptorError::CoordinateDimension { actual: 0 });
+        }
+        if let Some(index) = values.iter().position(|value| !value.is_finite()) {
+            return Err(DescriptorError::NonFiniteCoordinate { index });
+        }
+        let len = values.len();
+        let raw_norm = values.iter().map(|value| value * value).sum::<f64>().sqrt();
+        Ok(Self {
+            schema_name: "anneal-design-space".into(),
+            schema_version: 1,
+            values,
+            blocks: vec![DescriptorBlockMetadata {
+                kind: DescriptorBlockKind::ProviderFeature,
+                n_max: len,
+                l_max: 0,
+                cutoff: 1.0,
+                offset: 0,
+                len,
+                raw_norm,
+                normalization: "none".into(),
+            }],
+            provider_identity: None,
+        })
+    }
+
     /// Stable schema name.
     pub fn schema_name(&self) -> &str {
         &self.schema_name
@@ -211,6 +295,7 @@ impl DescriptorVector {
     pub fn distance(&self, other: &Self) -> Result<f64, DescriptorError> {
         let compatible = self.schema_name == other.schema_name
             && self.schema_version == other.schema_version
+            && self.provider_identity == other.provider_identity
             && self.values.len() == other.values.len()
             && self.blocks.len() == other.blocks.len()
             && self.blocks.iter().zip(&other.blocks).all(|(left, right)| {
@@ -220,6 +305,7 @@ impl DescriptorVector {
                     && left.cutoff == right.cutoff
                     && left.offset == right.offset
                     && left.len == right.len
+                    && left.normalization == right.normalization
             });
         if !compatible {
             return Err(DescriptorError::IncompatibleDescriptorVectors);
@@ -255,6 +341,15 @@ pub enum DescriptorError {
     /// SOAP cutoff must be finite and positive.
     #[error("SOAP cutoff must be finite and positive")]
     InvalidCutoff,
+    /// Universal coordinates require a finite positive reference length.
+    #[error("descriptor length scale must be finite and positive")]
+    InvalidLengthScale,
+    /// Periodic axes require an explicit simulation cell.
+    #[error("periodic descriptor geometry requires a simulation cell")]
+    PeriodicCellRequired,
+    /// A simulation cell must be finite and nonsingular.
+    #[error("descriptor simulation cell must be finite and nonsingular")]
+    InvalidCell,
     /// Cartesian coordinates must have exactly three components per atom.
     #[error("coordinate dimension {actual} is not a positive multiple of three")]
     CoordinateDimension {
@@ -289,23 +384,132 @@ pub enum DescriptorError {
     /// Distances require vectors from one exact descriptor schema.
     #[error("descriptor vectors use incompatible schemas")]
     IncompatibleDescriptorVectors,
+    /// Universal blocks need the length scale and boundary conditions they encode.
+    #[error("universal descriptor blocks require descriptor geometry")]
+    UniversalGeometryRequired,
+    /// Periodic linked-cell construction or search rejected the geometry.
+    #[error("universal descriptor neighbour search failed")]
+    NeighborSearch,
+    /// A provider output needs a stable name.
+    #[error("descriptor provider output name must be nonempty")]
+    EmptyProviderOutput,
+    /// A provider output must have at least one scalar channel.
+    #[error("descriptor provider output dimension must be positive")]
+    ZeroProviderDimension,
+    /// Provider identity must pin a model or complete calculator configuration.
+    #[error("descriptor provider model digest must be nonzero")]
+    MissingProviderDigest,
+    /// Provider interaction range must be finite and positive.
+    #[error("descriptor provider interaction range must be finite and positive")]
+    InvalidProviderInteractionRange,
+    /// Provider normalization must identify its fixed metric semantics.
+    #[error("descriptor provider normalization must be nonempty")]
+    EmptyProviderNormalization,
+    /// The external provider could not evaluate its declared output.
+    #[error("descriptor provider {provider} failed: {message}")]
+    ProviderEvaluation {
+        /// Stable provider schema name.
+        provider: String,
+        /// Provider-supplied diagnostic.
+        message: String,
+    },
+    /// A provider returned a vector that violates its fixed shape contract.
+    #[error("descriptor provider output {output} has dimension {actual}, expected {expected}")]
+    ProviderDimension {
+        /// Declared output name.
+        output: String,
+        /// Declared fixed dimension.
+        expected: usize,
+        /// Returned dimension.
+        actual: usize,
+    },
+    /// Local descriptor rows are required for atom-targeted exploration.
+    #[error("descriptor provider does not declare an atomic output")]
+    ProviderAtomicOutputRequired,
+    /// A provider returned an atomic matrix that violates its fixed shape contract.
+    #[error(
+        "descriptor provider output {output} has shape ({actual_rows}, {actual_columns}), expected ({expected_rows}, {expected_columns})"
+    )]
+    ProviderAtomicShape {
+        /// Declared output name.
+        output: String,
+        /// Expected atom rows.
+        expected_rows: usize,
+        /// Expected feature columns.
+        expected_columns: usize,
+        /// Returned rows.
+        actual_rows: usize,
+        /// Returned columns.
+        actual_columns: usize,
+    },
 }
 
 /// Evaluator bound to one immutable descriptor schema.
 #[derive(Debug, Clone)]
 pub struct DescriptorSpace {
     schema: DescriptorSchema,
+    geometry: Option<DescriptorGeometry>,
+    provider: Option<Arc<dyn InvariantDescriptorProvider>>,
 }
 
 impl DescriptorSpace {
     /// Bind an evaluator to a validated schema.
     pub fn new(schema: DescriptorSchema) -> Self {
-        Self { schema }
+        Self {
+            schema,
+            geometry: None,
+            provider: None,
+        }
+    }
+
+    pub(crate) fn with_geometry(schema: DescriptorSchema, geometry: DescriptorGeometry) -> Self {
+        Self {
+            schema,
+            geometry: Some(geometry),
+            provider: None,
+        }
+    }
+
+    /// Bind an externally implemented invariant descriptor to this evaluator.
+    pub fn from_provider<P>(
+        geometry: DescriptorGeometry,
+        provider: P,
+    ) -> Result<Self, DescriptorError>
+    where
+        P: InvariantDescriptorProvider + 'static,
+    {
+        let contract = provider.contract();
+        let block = DescriptorBlockSpec::new(
+            DescriptorBlockKind::ProviderFeature,
+            contract.system_output().dimension(),
+            0,
+            contract.interaction_range(),
+        )?;
+        let schema = DescriptorSchema::new(
+            contract.schema_name(),
+            contract.schema_version(),
+            vec![block],
+        )?;
+        Ok(Self {
+            schema,
+            geometry: Some(geometry),
+            provider: Some(Arc::new(provider)),
+        })
+    }
+
+    /// External descriptor contract, or `None` for an in-tree legacy evaluator.
+    pub fn provider_contract(&self) -> Option<&DescriptorProviderContract> {
+        self.provider.as_ref().map(|provider| provider.contract())
     }
 
     /// Immutable schema interpreted by this evaluator.
     pub fn schema(&self) -> &DescriptorSchema {
         &self.schema
+    }
+
+    /// Geometry contract carried by universal descriptor spaces.
+    pub fn geometry(&self) -> Option<DescriptorGeometry> {
+        self.geometry
     }
 
     /// Evaluate all invariant blocks and concatenate their normalized values.
@@ -314,32 +518,78 @@ impl DescriptorSpace {
         coordinates: ArrayView1<f64>,
         species: Option<&[u32]>,
     ) -> Result<DescriptorVector, DescriptorError> {
-        if coordinates.is_empty() || coordinates.len() % 3 != 0 {
-            return Err(DescriptorError::CoordinateDimension {
-                actual: coordinates.len(),
-            });
-        }
-        if let Some(index) = coordinates.iter().position(|value| !value.is_finite()) {
-            return Err(DescriptorError::NonFiniteCoordinate { index });
-        }
-        let atoms = coordinates.len() / 3;
-        if let Some(species) = species {
-            if species.len() != atoms {
-                return Err(DescriptorError::SpeciesDimension {
-                    expected: atoms,
-                    actual: species.len(),
+        validate_coordinates(coordinates, species)?;
+
+        if let Some(provider) = &self.provider {
+            let geometry = self
+                .geometry
+                .ok_or(DescriptorError::UniversalGeometryRequired)?;
+            let contract = provider.contract();
+            let output = contract.system_output();
+            let values = provider
+                .describe_system(DescriptorProviderInput::new(geometry, coordinates, species))
+                .map_err(|error| DescriptorError::ProviderEvaluation {
+                    provider: contract.schema_name().into(),
+                    message: error.message().into(),
+                })?;
+            if values.len() != output.dimension() {
+                return Err(DescriptorError::ProviderDimension {
+                    output: output.name().into(),
+                    expected: output.dimension(),
+                    actual: values.len(),
                 });
             }
+            if let Some(index) = values.iter().position(|value| !value.is_finite()) {
+                return Err(DescriptorError::NonFiniteDescriptor { block: 0, index });
+            }
+            let raw_norm = values.iter().map(|value| value * value).sum::<f64>().sqrt();
+            return Ok(DescriptorVector {
+                schema_name: self.schema.name.clone(),
+                schema_version: self.schema.version,
+                values,
+                blocks: vec![DescriptorBlockMetadata {
+                    kind: DescriptorBlockKind::ProviderFeature,
+                    n_max: output.dimension(),
+                    l_max: 0,
+                    cutoff: contract.interaction_range(),
+                    offset: 0,
+                    len: output.dimension(),
+                    raw_norm,
+                    normalization: contract.normalization().into(),
+                }],
+                provider_identity: Some(contract.identity_digest()),
+            });
+        }
+
+        if let Some(geometry) = self.geometry {
+            return universal::describe(&self.schema, geometry, coordinates, species);
+        }
+        if self
+            .schema
+            .blocks
+            .iter()
+            .any(|block| block.kind.requires_geometry())
+        {
+            return Err(DescriptorError::UniversalGeometryRequired);
         }
 
         let mut values = Vec::new();
         let mut metadata = Vec::with_capacity(self.schema.blocks.len());
         for (block_index, block) in self.schema.blocks.iter().copied().enumerate() {
             let local = match block.kind {
-                DescriptorBlockKind::SoapMean | DescriptorBlockKind::SoapVariance => {
+                DescriptorBlockKind::SoapMean
+                | DescriptorBlockKind::SoapVariance
+                | DescriptorBlockKind::SoapLeftover => {
                     local_spectra_z(coordinates, block.soap, species)
                 }
                 DescriptorBlockKind::AceNu3Mean => local_nu3_z(coordinates, block.soap, species),
+                DescriptorBlockKind::PairRadial
+                | DescriptorBlockKind::ThreeBodyAngular
+                | DescriptorBlockKind::GraphTopology
+                | DescriptorBlockKind::InvariantSoapMean
+                | DescriptorBlockKind::InvariantAceNu3Mean
+                | DescriptorBlockKind::ChiralMoment
+                | DescriptorBlockKind::ProviderFeature => unreachable!(),
             };
             let mut aggregated = match block.kind {
                 DescriptorBlockKind::SoapMean => column_mean(&local, 0),
@@ -347,6 +597,14 @@ impl DescriptorSpace {
                 DescriptorBlockKind::AceNu3Mean => {
                     column_mean(&local, block.soap.feat_dim(species))
                 }
+                DescriptorBlockKind::SoapLeftover => leftover_stack(&local, species),
+                DescriptorBlockKind::PairRadial
+                | DescriptorBlockKind::ThreeBodyAngular
+                | DescriptorBlockKind::GraphTopology
+                | DescriptorBlockKind::InvariantSoapMean
+                | DescriptorBlockKind::InvariantAceNu3Mean
+                | DescriptorBlockKind::ChiralMoment
+                | DescriptorBlockKind::ProviderFeature => unreachable!(),
             };
             if let Some(index) = aggregated.iter().position(|value| !value.is_finite()) {
                 return Err(DescriptorError::NonFiniteDescriptor {
@@ -375,6 +633,7 @@ impl DescriptorSpace {
                 offset,
                 len,
                 raw_norm,
+                normalization: L2_NORMALIZATION_SCHEMA.into(),
             });
         }
         Ok(DescriptorVector {
@@ -382,7 +641,53 @@ impl DescriptorSpace {
             schema_version: self.schema.version,
             values,
             blocks: metadata,
+            provider_identity: None,
         })
+    }
+
+    /// Evaluate one fixed-dimensional invariant row for every atomic centre.
+    ///
+    /// Universal local rows use the same geometry, species sketch, ordered
+    /// blocks and contractive normalization as the global descriptor. Their
+    /// final norm is below one, so one schema-bound Euclidean radius has stable
+    /// meaning for clusters, molecules, and surfaces.
+    pub fn describe_local(
+        &self,
+        coordinates: ArrayView1<f64>,
+        species: Option<&[u32]>,
+    ) -> Result<Array2<f64>, DescriptorError> {
+        validate_coordinates(coordinates, species)?;
+        let geometry = self
+            .geometry
+            .ok_or(DescriptorError::UniversalGeometryRequired)?;
+        if let Some(provider) = &self.provider {
+            let contract = provider.contract();
+            let output = contract
+                .atomic_output()
+                .ok_or(DescriptorError::ProviderAtomicOutputRequired)?;
+            let local = provider
+                .describe_atoms(DescriptorProviderInput::new(geometry, coordinates, species))
+                .map_err(|error| DescriptorError::ProviderEvaluation {
+                    provider: contract.schema_name().into(),
+                    message: error.message().into(),
+                })?
+                .ok_or(DescriptorError::ProviderAtomicOutputRequired)?;
+            let expected_rows = coordinates.len() / 3;
+            if local.nrows() != expected_rows || local.ncols() != output.dimension() {
+                return Err(DescriptorError::ProviderAtomicShape {
+                    output: output.name().into(),
+                    expected_rows,
+                    expected_columns: output.dimension(),
+                    actual_rows: local.nrows(),
+                    actual_columns: local.ncols(),
+                });
+            }
+            if let Some(index) = local.iter().position(|value| !value.is_finite()) {
+                return Err(DescriptorError::NonFiniteDescriptor { block: 0, index });
+            }
+            return Ok(local);
+        }
+        universal::describe_local(&self.schema, geometry, coordinates, species)
     }
 
     /// Evaluate the Cartesian Jacobian of the normalized descriptor by central differences.
@@ -421,6 +726,9 @@ impl DescriptorSpace {
         coordinates: ArrayView1<f64>,
         species: Option<&[u32]>,
     ) -> Result<Array2<f64>, DescriptorError> {
+        if self.geometry.is_some() || self.provider.is_some() {
+            return self.jacobian_fd(coordinates, species, 1e-6);
+        }
         let descriptor = self.describe(coordinates, species)?;
         let coordinate_dimension = coordinates.len();
         let mut jacobian = Array2::zeros((descriptor.values.len(), coordinate_dimension));
@@ -448,6 +756,18 @@ impl DescriptorSpace {
                         local.ncols() - soap_dimension,
                     )
                 }
+                DescriptorBlockKind::SoapLeftover => {
+                    return self.jacobian_fd(coordinates, species, 1e-6);
+                }
+                DescriptorBlockKind::PairRadial
+                | DescriptorBlockKind::ThreeBodyAngular
+                | DescriptorBlockKind::GraphTopology
+                | DescriptorBlockKind::InvariantSoapMean
+                | DescriptorBlockKind::InvariantAceNu3Mean
+                | DescriptorBlockKind::ChiralMoment
+                | DescriptorBlockKind::ProviderFeature => {
+                    return Err(DescriptorError::UniversalGeometryRequired);
+                }
             };
             debug_assert_eq!(raw_jacobian.ncols(), coordinate_dimension);
             debug_assert_eq!(raw_jacobian.nrows(), raw.len());
@@ -456,6 +776,30 @@ impl DescriptorSpace {
         }
         Ok(jacobian)
     }
+}
+
+fn validate_coordinates(
+    coordinates: ArrayView1<'_, f64>,
+    species: Option<&[u32]>,
+) -> Result<(), DescriptorError> {
+    if coordinates.is_empty() || !coordinates.len().is_multiple_of(3) {
+        return Err(DescriptorError::CoordinateDimension {
+            actual: coordinates.len(),
+        });
+    }
+    if let Some(index) = coordinates.iter().position(|value| !value.is_finite()) {
+        return Err(DescriptorError::NonFiniteCoordinate { index });
+    }
+    let atoms = coordinates.len() / 3;
+    if let Some(species) = species
+        && species.len() != atoms
+    {
+        return Err(DescriptorError::SpeciesDimension {
+            expected: atoms,
+            actual: species.len(),
+        });
+    }
+    Ok(())
 }
 
 fn mean_with_jacobian(
@@ -523,6 +867,64 @@ fn write_normalized_jacobian(
                 - raw[row] * radial_derivative / (norm_squared * norm);
         }
     }
+}
+
+fn leftover_stack(local: &Array2<f64>, species: Option<&[u32]>) -> Vec<f64> {
+    let rows = local.nrows();
+    let cols = local.ncols();
+    let mut leftover = vec![0.0; rows * cols];
+    if rows == 0 || cols == 0 {
+        return leftover;
+    }
+    match species {
+        None => {
+            let mean = column_mean(local, 0);
+            for row in 0..rows {
+                for column in 0..cols {
+                    leftover[row * cols + column] = local[[row, column]] - mean[column];
+                }
+            }
+        }
+        Some(labels) => {
+            let mut channels = Vec::new();
+            for &atomic_number in labels.iter().take(rows) {
+                if !channels.contains(&atomic_number) {
+                    channels.push(atomic_number);
+                }
+            }
+            let mut mean = vec![vec![0.0; cols]; channels.len()];
+            let mut count = vec![0.0; channels.len()];
+            for row in 0..rows {
+                let Some(channel) = labels.get(row).and_then(|atomic_number| {
+                    channels.iter().position(|value| value == atomic_number)
+                }) else {
+                    continue;
+                };
+                count[channel] += 1.0;
+                for column in 0..cols {
+                    mean[channel][column] += local[[row, column]];
+                }
+            }
+            for (channel, occupancy) in count.iter().copied().enumerate() {
+                if occupancy > 0.0 {
+                    for column in 0..cols {
+                        mean[channel][column] /= occupancy;
+                    }
+                }
+            }
+            for row in 0..rows {
+                let Some(channel) = labels.get(row).and_then(|atomic_number| {
+                    channels.iter().position(|value| value == atomic_number)
+                }) else {
+                    continue;
+                };
+                for column in 0..cols {
+                    leftover[row * cols + column] = local[[row, column]] - mean[channel][column];
+                }
+            }
+        }
+    }
+    leftover
 }
 
 fn column_mean(local: &Array2<f64>, start: usize) -> Vec<f64> {

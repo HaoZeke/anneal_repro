@@ -1,9 +1,12 @@
 #![cfg(feature = "bank-rpc")]
 
 use anneal_core::catalog_rpc::{
-    CatalogCandidate, CatalogIdentity, CatalogOperation, CatalogRequest, PROTOCOL_VERSION,
-    ProtocolError, decode_request, encode_request, validate_identity,
+    BridgeCrossingRecord, CatalogCandidate, CatalogFrontierPost, CatalogIdentity,
+    CatalogLedgerEvent, CatalogOperation, CatalogRequest, CatalogRideConnection,
+    CatalogRideOutcome, CatalogRideReport, CatalogRideSaddleEvidence, PROTOCOL_VERSION,
+    ProtocolError, TransitionDestination, decode_request, encode_request, validate_identity,
 };
+use anneal_core::ride_ledger::RideFailure;
 
 fn identity(ensemble: &str) -> CatalogIdentity {
     CatalogIdentity {
@@ -43,25 +46,163 @@ fn every_catalog_operation_round_trips_all_identity_and_sequence_fields() {
             candidate: candidate(),
         },
         CatalogOperation::Sample { draw: 91 },
+        CatalogOperation::SampleBasin { basin: 17 },
         CatalogOperation::DescriptorHole {
             current: vec![0.1, 0.2, 0.3],
             samples: 4096,
             draw: 92,
         },
+        CatalogOperation::BoundaryCrossing {
+            current: vec![0.1, 0.2, 0.3],
+            draw: 93,
+        },
         CatalogOperation::PolicyState {
             descriptor: vec![0.1, 0.2, 0.3],
             energy: -396.282,
+            leftover_lambda: 0.4,
         },
         CatalogOperation::LedgerEvent {
             kind: 5,
             charged_calls: 3,
             cumulative_charged: 81,
         },
+        CatalogOperation::LedgerBatch {
+            events: vec![
+                CatalogLedgerEvent {
+                    sequence: 40,
+                    kind: 3,
+                    charged_calls: 7,
+                    cumulative_charged: 74,
+                },
+                CatalogLedgerEvent {
+                    sequence: 41,
+                    kind: 2,
+                    charged_calls: 0,
+                    cumulative_charged: 74,
+                },
+                CatalogLedgerEvent {
+                    sequence: 42,
+                    kind: 4,
+                    charged_calls: 7,
+                    cumulative_charged: 81,
+                },
+            ],
+        },
         CatalogOperation::PopulationSubmit {
             epoch: 7,
             candidate: candidate(),
         },
         CatalogOperation::PopulationPlan { epoch: 7 },
+        CatalogOperation::RecordTransition {
+            action: "probe".into(),
+            destination: TransitionDestination::Resolved(candidate()),
+            adopted: true,
+        },
+        CatalogOperation::RecordTransition {
+            action: "probe".into(),
+            destination: TransitionDestination::Unresolved,
+            adopted: false,
+        },
+        CatalogOperation::PopulationAbstain { epoch: 7 },
+        CatalogOperation::PopulationJoin { epoch: 7 },
+        CatalogOperation::ObserverStatus,
+        CatalogOperation::BridgeAssignment { draw: 94 },
+        CatalogOperation::BridgeCrossing {
+            crossing: BridgeCrossingRecord {
+                bridge: 2,
+                from_region: 5,
+                to_region: 6,
+                descriptor: vec![0.4, 0.5, 0.6],
+                state: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+                energy: -391.5,
+            },
+        },
+        CatalogOperation::PostFrontier {
+            post: CatalogFrontierPost {
+                gap: 0.47,
+                energy: -392.7,
+                coordinates: vec![0.0, 0.1, 0.2, 1.1, 0.0, 0.0],
+                producer_replica: 2,
+                posted_sequence: 913,
+            },
+        },
+        CatalogOperation::DrawFrontier { draw: 77 },
+        CatalogOperation::ClaimRide { seed: 8128 },
+        CatalogOperation::ReportRide {
+            report: CatalogRideReport {
+                work: 51,
+                charged_evaluations: 144,
+                outcome: CatalogRideOutcome::Certified(CatalogRideConnection {
+                    saddle: candidate(),
+                    endpoints: [candidate(), candidate()],
+                }),
+            },
+        },
+        CatalogOperation::ReportRide {
+            report: CatalogRideReport {
+                work: 52,
+                charged_evaluations: 91,
+                outcome: CatalogRideOutcome::Failed(RideFailure::HigherIndex),
+            },
+        },
+        CatalogOperation::ReportRide {
+            report: CatalogRideReport {
+                work: 59,
+                charged_evaluations: 2_731,
+                outcome: CatalogRideOutcome::Unresolved(CatalogRideSaddleEvidence {
+                    saddle: candidate(),
+                    failure: RideFailure::CollapsedConnection,
+                }),
+            },
+        },
+        CatalogOperation::ReportRide {
+            report: CatalogRideReport {
+                work: 53,
+                charged_evaluations: 117,
+                outcome: CatalogRideOutcome::Failed(RideFailure::DisconnectedConnection),
+            },
+        },
+        CatalogOperation::ReportRide {
+            report: CatalogRideReport {
+                work: 54,
+                charged_evaluations: 21,
+                outcome: CatalogRideOutcome::Failed(RideFailure::ActivationNotEscaped),
+            },
+        },
+        CatalogOperation::ReportRide {
+            report: CatalogRideReport {
+                work: 55,
+                charged_evaluations: 73,
+                outcome: CatalogRideOutcome::Failed(RideFailure::MinimumModeLostCurvature),
+            },
+        },
+        CatalogOperation::ReportRide {
+            report: CatalogRideReport {
+                work: 56,
+                charged_evaluations: 5_000,
+                outcome: CatalogRideOutcome::Failed(RideFailure::MinimumModeNotConverged),
+            },
+        },
+        CatalogOperation::ReportRide {
+            report: CatalogRideReport {
+                work: 57,
+                charged_evaluations: 4_217,
+                outcome: CatalogRideOutcome::Failed(RideFailure::PrfoNotConverged),
+            },
+        },
+        CatalogOperation::ReportRide {
+            report: CatalogRideReport {
+                work: 58,
+                charged_evaluations: 3_019,
+                outcome: CatalogRideOutcome::Failed(RideFailure::SaddleForceNotConverged),
+            },
+        },
+        CatalogOperation::Attach,
+        CatalogOperation::Detach {
+            reason: "halving".into(),
+        },
+        CatalogOperation::Tick { millis: 1000 },
+        CatalogOperation::Scale { live_target: 4 },
     ];
     for operation in operations {
         let request = CatalogRequest {

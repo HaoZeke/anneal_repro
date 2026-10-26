@@ -1,18 +1,37 @@
-"""anneal: simulated annealing components on the eindir typed primitives.
+"""anneal: simulated annealing on the eindir typed primitives.
 
-Public API:
-  - Boltzmann(t_init, sigma): logarithmic cooling + Gaussian + Metropolis.
-  - Fast(t_init, gamma): reciprocal cooling + Cauchy + Metropolis.
-  - Gsa(t_init, q_v, q_a): Tsallis cooling + Tsallis visit + Tsallis accept.
-  - run(obj_fn, low, high, preset, n_epochs, steps_per_epoch, seed): SA loop.
-  - History, EpochLine: returned by `run`.
-  - Config.recommended(n) / Config.for_cluster(n), Ledger(budget),
-    cluster_search(obj_fn, grad_fn, n, budget, seed, recommended): measured
-    cluster-search layer.
+Search splits on geometry, then on gradient:
 
-The IISE-manuscript composition laws L1-L4 are enforced inside the Rust
-SaVariant::checked constructor; preset constructors call it under the hood.
+  - cluster_search(obj, grad, n, budget, ...): 3N point set, or 6N when
+    rigid=True. species adds a swap move. recommended / derived / ras
+    select the hop preset.
+  - ensemble_optimize(obj, low, high, budget, grad_fn=None, ...): design box.
+    Gradient means hop and quench; no gradient means a values-only search.
+  - minimize(fun, x0, bounds, jac=None, budget=..., replicas=4, store=...):
+    SciPy/ChemFit shape. replicas is the communicating-chain count.
+    store is an existing HDF5 file or a readcon-db campaign directory.
+  - box_ensemble_optimize(...): hop primitive. Requires grad_fn.
+  - global_optimize(...): portfolio arms when the caller does not want hops.
+  - run(obj_fn, low, high, preset, n_epochs, steps_per_epoch, seed, x0): SA
+    loop. Every proposal is reflected into [low, high] and the walk starts
+    at x0 when one is given.
+  - fit_anneal, fit_chemfit, run_benchmark, run_fitter: gradient-free ChemFit
+    bridges. They drive evaluate/step or ask/tell and raise the first
+    exception the fitter raises.
+
+SA algebra (Cool / Move / Accept) stays on run / run_device / run_ensemble
+with Boltzmann, Fast, and Gsa. Last mile is polish / qmc_polish
+(bounded L-BFGS). Cluster quench is WarmLbfgs to rgmin::Lbfgs.
+
+The IISE composition laws L1-L4 are enforced in SaVariant::checked.
+
+A callback that raises BaseException other than Exception, such as
+KeyboardInterrupt or a harness stop, ends the search at once. The best
+state found is kept, and the exception is re-raised. An ordinary
+Exception is scored as the worst value.
 """
+
+import json
 
 import numpy as np
 
@@ -52,10 +71,12 @@ from anneal._core import (
     dmc_population_optimize as _core_dmc_population_optimize,
     gpmd_optimize as _core_gpmd_optimize,
     amsa_optimize as _core_amsa_optimize,
+    box_ensemble_optimize as _core_box_ensemble_optimize,
+    ensemble_optimize as _core_ensemble_optimize,
     bfwt_optimize as _core_bfwt_optimize,
-    run,
-    run_hmc,
-    run_qmc,
+    run as _core_run,
+    run_hmc as _core_run_hmc,
+    run_qmc as _core_run_qmc,
 )
 from anneal.device import DeviceHistory, EnsembleHistory, run_device, run_ensemble
 from anneal.tvm_ffi import (
@@ -66,37 +87,261 @@ from anneal.tvm_ffi import (
 )
 
 
-def cluster_search(obj_fn, grad_fn, n: int, budget: int, seed: int = 0, recommended: bool = True):
+def _flat(value):
+    """A contiguous float64 vector from any array-like, flattened in C order."""
+    return np.ascontiguousarray(np.asarray(value, dtype=np.float64).reshape(-1))
+
+
+def _flat_or_none(value):
+    return None if value is None else _flat(value)
+
+
+def _count(name, value, minimum):
+    """A whole number of at least ``minimum``, or a ValueError naming it."""
+    count = int(value)
+    if count != value or count < minimum:
+        msg = f"{name} must be a whole number of at least {minimum}, got {value!r}"
+        raise ValueError(msg)
+    return count
+
+
+def _max_evals(value):
+    """``None``, or a positive whole number of objective calls."""
+    if value is None:
+        return None
+    count = int(value)
+    if count != value or count < 1:
+        msg = f"max_evals must be a whole number of calls, at least 1, got {value!r}"
+        raise ValueError(msg)
+    return count
+
+
+def run(
+    obj_fn,
+    low,
+    high,
+    preset,
+    n_epochs: int = 100,
+    steps_per_epoch: int = 200,
+    seed: int = 42,
+    x0=None,
+    max_evals: int | None = None,
+):
+    """Simulated annealing inside the box ``[low, high]``.
+
+    Every proposal is mirror-reflected into the box, so ``obj_fn`` is only
+    called inside it and ``best_pos`` lies inside it.
+
+    Args:
+      obj_fn: callable ``f(numpy.ndarray) -> float`` on the flat vector.
+      low, high: box bounds, any array-like of one shape; flattened in C order.
+      preset: ``Boltzmann()``, ``Fast()`` or ``Gsa()``.
+      n_epochs, steps_per_epoch: the cooling schedule and its length.
+      seed: RNG seed.
+      x0: optional start inside the box, same size as ``low``; a uniform draw
+        otherwise.
+      max_evals: optional cap on calls to ``obj_fn``, the start included. The
+        cooling schedule still spans ``n_epochs``; the cap ends the run inside
+        the epoch where it falls.
+
+    The start costs one call, so a run makes ``1 + n_epochs * steps_per_epoch``
+    calls, or ``max_evals`` when that is smaller. An ordinary exception raised
+    by ``obj_fn`` is scored as ``+inf`` and reported once as a
+    ``RuntimeWarning``; ``KeyboardInterrupt`` ends the run and is re-raised, as
+    is a ``TypeError`` when ``obj_fn`` returns something that is not a number.
+    """
+    return _core_run(
+        obj_fn,
+        _flat(low),
+        _flat(high),
+        preset,
+        _count("n_epochs", n_epochs, 0),
+        _count("steps_per_epoch", steps_per_epoch, 0),
+        int(seed),
+        _flat_or_none(x0),
+        _max_evals(max_evals),
+    )
+
+
+def run_qmc(
+    obj_fn,
+    low,
+    high,
+    preset,
+    n_starts: int = 8,
+    n_epochs: int = 100,
+    steps_per_epoch: int = 200,
+    seed: int = 42,
+    x0=None,
+    max_evals: int | None = None,
+):
+    """``run`` from a low-discrepancy multistart design inside the box.
+
+    ``x0``, when given, replaces the first design point. ``max_evals``, when
+    given, is split as evenly as possible over the starts and caps the total
+    number of calls; otherwise a run makes
+    ``n_starts * (1 + n_epochs * steps_per_epoch)`` calls.
+    """
+    return _core_run_qmc(
+        obj_fn,
+        _flat(low),
+        _flat(high),
+        preset,
+        _count("n_starts", n_starts, 1),
+        _count("n_epochs", n_epochs, 0),
+        _count("steps_per_epoch", steps_per_epoch, 0),
+        int(seed),
+        _flat_or_none(x0),
+        _max_evals(max_evals),
+    )
+
+
+def run_hmc(
+    obj_fn,
+    grad_fn,
+    low,
+    high,
+    t_init: float = 5.0,
+    epsilon: float = 0.05,
+    l_steps: int = 5,
+    q: float = 1.0,
+    n_epochs: int = 100,
+    steps_per_epoch: int = 50,
+    seed: int = 42,
+    x0=None,
+):
+    """HMC-driven simulated annealing inside the box ``[low, high]``.
+
+    ``low``, ``high`` and ``x0`` may be any array-like of one shape; they are
+    flattened in C order and the callables receive the flat vector.
+    """
+    return _core_run_hmc(
+        obj_fn,
+        grad_fn,
+        _flat(low),
+        _flat(high),
+        float(t_init),
+        float(epsilon),
+        int(l_steps),
+        float(q),
+        int(n_epochs),
+        int(steps_per_epoch),
+        int(seed),
+        _flat_or_none(x0),
+    )
+
+
+def cluster_search(
+    obj_fn,
+    grad_fn,
+    n: int,
+    budget: int,
+    seed: int = 0,
+    recommended: bool = True,
+    derived: bool = False,
+    communicating: bool = False,
+    *,
+    ras: bool = False,
+    start=None,
+    length_scale: float | None = None,
+    species=None,
+    sigmas=None,
+    rigid: bool = False,
+    layout: str = "block",
+    target: float | None = None,
+    water_sites=None,
+):
     """Run the measured cluster-search layer.
 
     Args:
       obj_fn: callable ``f(numpy.ndarray) -> float``.
-      grad_fn: callable ``g(x) -> numpy.ndarray``.
-      n: number of points (state length is ``3 * n``).
+      grad_fn: gradient or force callable ``g(x) -> numpy.ndarray``. A charged
+        central-difference probe determines its orientation when the budget is
+        at least four evaluations.
+      n: number of points. The Cartesian state length is ``3 * n``. With
+        ``rigid=True`` or ``water_sites``, ``n`` is the number of bodies and
+        the state length is ``6 * n``.
       budget: charged objective and gradient evaluations.
       seed: RNG seed.
       recommended: ``Config.recommended(n)`` when true, else
         ``Config.for_cluster(n)``.
+      derived: ``Config.derived(n)``; overrides ``recommended``.
+      communicating: ``Config.communicating(n)``; overrides both.
+      ras: residual archive search on the recommended preset.
+      start: optional flat start. Cartesian length is ``3n``. A rigid or
+        water start is ``6n``. When set, hops use ``search_from`` instead of
+        a random compact cluster.
+      length_scale: optional physical length. With the recommended preset
+        this uses ``with_scales`` so an angstrom start is not crushed into
+        the reduced LJ container. Ignored when ``species`` or ``rigid`` is
+        set, because those keep the stock preset. Excluded by ``water_sites``.
+      species: optional label per point. Two or more labels add a swap move.
+        A wide diameter ratio also tries one downhill unlike-pair exchange
+        beside the escape.
+      sigmas: optional diameter per point, same length as ``species``.
+      rigid: hop in centre and Rodrigues rotation coordinates. A chart of
+        more than ten bodies holds the acceptance factor at 4 and scales
+        the orientation amplitude toward an acceptance ratio of one half.
+        Ten bodies or fewer do not. The quench is the same L-BFGS
+        descent, and a rigid record accepts the root-mean-square force.
+        After 1000 hops with no new lowest minimum the walker returns to
+        that minimum when it lies within one hopping temperature of the
+        run target. Farther above the target the walker is drawn again,
+        and the lowest minimum is kept.
+      layout: ``block`` or ``interleaved``. Interleaved is the per-body
+        centre and angle-axis order, with rotations negated at the boundary.
+      target: stop once a recorded energy is at or below this value.
+      water_sites: optional ``(3, 3)`` body-frame O, H, H positions of a
+        rigid water, in angstrom, about its rotation centre. ``n`` then counts
+        molecules and the state is ``n`` centres followed by ``n``
+        exponential-map rotation vectors (active Rodrigues). The presets are
+        ``Config.communicating_tip4p``, ``Config.recommended_tip4p`` and, with
+        both false, ``Config.for_tip4p``. Requires ``start``. Excludes
+        ``ras``, ``derived``, ``length_scale``, ``rigid``, ``species``,
+        ``sigmas``, and a non-block layout.
 
-    Returns a dict with ``best`` (flat ``3n`` coordinates), ``best_energy``,
-    and ``hops``.
+    A callback raising a ``BaseException`` that is not an ``Exception``, such
+    as ``KeyboardInterrupt`` or a harness stop, ends the search at once.
+    The best geometry found is kept, and the exception is re-raised here.
+
+    Returns a dict with ``best`` (flat coordinates in the state layout),
+    ``best_energy``, ``hops``, and ``nve_unavailable``. The last is true
+    when a constant-energy (NVE) escape was requested and that escape is
+    not compiled. The ``python`` feature compiles it.
     """
-    out = _core_cluster_search(
+    start_arr = None if start is None else np.asarray(start, dtype=np.float64).reshape(-1)
+    args = (
         obj_fn,
         grad_fn,
         int(n),
         int(budget),
         int(seed),
         bool(recommended),
+        bool(derived),
+        bool(communicating),
     )
+    kwargs = {"ras": bool(ras), "rigid": bool(rigid), "layout": str(layout)}
+    if start_arr is not None:
+        kwargs["start"] = start_arr
+    if length_scale is not None:
+        kwargs["length_scale"] = float(length_scale)
+    if species is not None:
+        kwargs["species"] = [int(value) for value in species]
+    if sigmas is not None:
+        kwargs["sigmas"] = [float(value) for value in np.asarray(sigmas, dtype=np.float64).reshape(-1)]
+    if target is not None:
+        kwargs["target"] = float(target)
+    if water_sites is not None:
+        kwargs["water_sites"] = np.asarray(water_sites, dtype=np.float64).reshape(-1)
+    out = _core_cluster_search(*args, **kwargs)
     out["best"] = np.asarray(out["best"], dtype=np.float64)
     return out
 
 
 def low_discrepancy_points(low, high, n: int, skip: int = 1):
     """Return bounded low-discrepancy points as a NumPy array."""
-    low_arr = np.asarray(low, dtype=np.float64)
-    high_arr = np.asarray(high, dtype=np.float64)
+    low_arr = _flat(low)
+    high_arr = _flat(high)
     return np.asarray(
         _core_low_discrepancy_points(low_arr, high_arr, int(n), int(skip)),
         dtype=np.float64,
@@ -118,13 +363,13 @@ def polish(
     step0: float = 1.0,
     grad_tol: float = 1e-8,
 ):
-    """Refine ``x0`` with bounded projected-gradient polish."""
+    """Refine ``x0`` with bounded L-BFGS (two-loop, Armijo backtrack)."""
     out = _core_polish(
         obj_fn,
         grad_fn,
-        np.asarray(low, dtype=np.float64),
-        np.asarray(high, dtype=np.float64),
-        np.asarray(x0, dtype=np.float64),
+        _flat(low),
+        _flat(high),
+        _flat(x0),
         int(max_fevals),
         float(step0),
         float(grad_tol),
@@ -145,12 +390,12 @@ def qmc_polish(
     grad_tol: float = 1e-8,
     top_k: int = 0,
 ):
-    """Refine low-discrepancy starts with bounded projected-gradient polish."""
+    """Refine low-discrepancy starts with bounded L-BFGS polish."""
     out = _core_qmc_polish(
         obj_fn,
         grad_fn,
-        np.asarray(low, dtype=np.float64),
-        np.asarray(high, dtype=np.float64),
+        _flat(low),
+        _flat(high),
         int(n_starts),
         int(max_fevals_per_start),
         int(seed),
@@ -199,8 +444,8 @@ def qmc_best1bin_scout(
     """Run a QMC best/1/bin differential-evolution scout."""
     out = _core_qmc_best1bin_scout(
         obj_fn,
-        np.asarray(low, dtype=np.float64),
-        np.asarray(high, dtype=np.float64),
+        _flat(low),
+        _flat(high),
         int(max_evals),
         int(seed),
         int(population_size),
@@ -245,18 +490,23 @@ def qmc_gsa_global_search(
     t_init: float = 1.0,
     q_v: float = 2.62,
     q_a: float = 1.7,
+    x0=None,
 ):
-    """Run bounded QMC-initialized generalized simulated annealing."""
+    """Run bounded QMC-initialized generalized simulated annealing.
+
+    ``x0``, when given, replaces the first chain's low-discrepancy start.
+    """
     out = _core_qmc_gsa_global_search(
         obj_fn,
-        np.asarray(low, dtype=np.float64),
-        np.asarray(high, dtype=np.float64),
+        _flat(low),
+        _flat(high),
         int(max_evals),
         int(seed),
         int(n_chains),
         float(t_init),
         float(q_v),
         float(q_a),
+        _flat_or_none(x0),
     )
     out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
     return out
@@ -270,6 +520,7 @@ def qmc_gsa_global_search_objective(
     t_init: float = 1.0,
     q_v: float = 2.62,
     q_a: float = 1.7,
+    x0=None,
 ):
     """Run bounded QMC-initialized GSA with a native objective handle."""
     out = _core_qmc_gsa_global_search_objective(
@@ -280,6 +531,7 @@ def qmc_gsa_global_search_objective(
         float(t_init),
         float(q_v),
         float(q_a),
+        _flat_or_none(x0),
     )
     out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
     return out
@@ -299,9 +551,9 @@ def qmc_trust_region_poll(
     """Run a local shifted-QMC trust-region poll."""
     out = _core_qmc_trust_region_poll(
         obj_fn,
-        np.asarray(low, dtype=np.float64),
-        np.asarray(high, dtype=np.float64),
-        np.asarray(center, dtype=np.float64),
+        _flat(low),
+        _flat(high),
+        _flat(center),
         int(max_evals),
         int(seed),
         float(radius_fraction),
@@ -324,7 +576,7 @@ def qmc_trust_region_poll_objective(
     """Run a local shifted-QMC trust-region poll with a native objective handle."""
     out = _core_qmc_trust_region_poll_objective(
         objective,
-        np.asarray(center, dtype=np.float64),
+        _flat(center),
         int(max_evals),
         int(seed),
         float(radius_fraction),
@@ -352,8 +604,8 @@ def shifted_qmc_polish(
     out = _core_shifted_qmc_polish(
         obj_fn,
         grad_fn,
-        np.asarray(low, dtype=np.float64),
-        np.asarray(high, dtype=np.float64),
+        _flat(low),
+        _flat(high),
         int(n_starts),
         int(max_fevals_per_start),
         int(seed),
@@ -388,8 +640,8 @@ def additive_independence(
     """
     out = _core_additive_independence(
         obj_fn,
-        np.asarray(low, dtype=np.float64),
-        np.asarray(high, dtype=np.float64),
+        _flat(low),
+        _flat(high),
         int(max_fevals),
         int(seed),
         int(degree),
@@ -408,8 +660,8 @@ def estimate_gle_omega0(obj_fn, grad_fn, low, high):
         _core_estimate_gle_omega0(
             obj_fn,
             grad_fn,
-            np.asarray(low, dtype=np.float64),
-            np.asarray(high, dtype=np.float64),
+            _flat(low),
+            _flat(high),
         )
     )
 
@@ -441,14 +693,14 @@ def gle_langevin(
     out = _core_gle_langevin(
         obj_fn,
         grad_fn,
-        np.asarray(low, dtype=np.float64),
-        np.asarray(high, dtype=np.float64),
+        _flat(low),
+        _flat(high),
         int(max_fevals),
         int(seed),
         omega_arg,
         float(dt),
         int(n_epochs),
-        None if x0 is None else np.asarray(x0, dtype=np.float64),
+        _flat_or_none(x0),
     )
     out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
     out["preconditioner_diag"] = np.asarray(
@@ -476,7 +728,7 @@ def gle_langevin_objective(
         omega_arg,
         float(dt),
         int(n_epochs),
-        None if x0 is None else np.asarray(x0, dtype=np.float64),
+        _flat_or_none(x0),
     )
     out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
     out["preconditioner_diag"] = np.asarray(
@@ -505,14 +757,14 @@ def gle_langevin_preconditioned(
     out = _core_gle_langevin_preconditioned(
         obj_fn,
         grad_fn,
-        np.asarray(low, dtype=np.float64),
-        np.asarray(high, dtype=np.float64),
+        _flat(low),
+        _flat(high),
         int(max_fevals),
         int(seed),
         omega_arg,
         float(dt),
         int(n_epochs),
-        None if x0 is None else np.asarray(x0, dtype=np.float64),
+        _flat_or_none(x0),
         probe_arg,
     )
     out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
@@ -543,7 +795,7 @@ def gle_langevin_preconditioned_objective(
         omega_arg,
         float(dt),
         int(n_epochs),
-        None if x0 is None else np.asarray(x0, dtype=np.float64),
+        _flat_or_none(x0),
         probe_arg,
     )
     out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
@@ -568,9 +820,9 @@ def gpmd_optimize(
     Implementation helper / portfolio arm material — not a global SOTA
     solver. See docs/derivations/gpmd_algorithm.org.
     """
-    low_arr = np.asarray(low, dtype=np.float64)
-    high_arr = np.asarray(high, dtype=np.float64)
-    x0_arr = None if x0 is None else np.asarray(x0, dtype=np.float64)
+    low_arr = _flat(low)
+    high_arr = _flat(high)
+    x0_arr = _flat_or_none(x0)
     out = _core_gpmd_optimize(
         obj_fn,
         low_arr,
@@ -600,9 +852,9 @@ def amsa_optimize(
     IPOP-style reseeds on stagnation, and a stall-recovering projected
     quasi-Newton polish tail when ``grad_fn`` is supplied.
     """
-    low_arr = np.asarray(low, dtype=np.float64)
-    high_arr = np.asarray(high, dtype=np.float64)
-    x0_arr = None if x0 is None else np.asarray(x0, dtype=np.float64)
+    low_arr = _flat(low)
+    high_arr = _flat(high)
+    x0_arr = _flat_or_none(x0)
     return _core_amsa_optimize(
         obj_fn,
         low_arr,
@@ -611,6 +863,365 @@ def amsa_optimize(
         int(seed),
         grad_fn,
         x0_arr,
+    )
+
+
+def box_ensemble_optimize(
+    obj_fn,
+    low,
+    high,
+    budget: int,
+    seed: int = 0,
+    grad_fn=None,
+    x0=None,
+    replicas: int = 4,
+    history: str = "shared",
+    membership: str = "accepted",
+):
+    """Communicating box hops on SharedDesignHistory / MinimumHistory.
+
+    Requires ``grad_fn``. Kick and quench in the box. Without a gradient
+    use ``ensemble_optimize`` (portfolio). Not cluster hopping.
+    """
+    low_arr = np.asarray(low, dtype=np.float64)
+    high_arr = np.asarray(high, dtype=np.float64)
+    x0_arr = None if x0 is None else np.asarray(x0, dtype=np.float64)
+    out = _core_box_ensemble_optimize(
+        obj_fn,
+        low_arr,
+        high_arr,
+        int(budget),
+        int(seed),
+        grad_fn,
+        x0_arr,
+        int(replicas),
+        str(history),
+        str(membership),
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    return out
+
+
+def ensemble_optimize(
+    obj_fn,
+    low,
+    high,
+    budget: int,
+    seed: int = 0,
+    grad_fn=None,
+    x0=None,
+    replicas: int = 4,
+    history: str = "shared",
+    membership: str = "accepted",
+    *,
+    coverage_shared=None,
+    coverage_radius=None,
+    coverage_neighbors=None,
+):
+    """Search on a design box.
+
+    With ``grad_fn`` this hops and quenches (the kernel used by
+    ``box_ensemble_optimize``). Without it, one replica uses the values-only
+    portfolio; multiple replicas use communicating values-only hop chains.
+    Equal bounds fix a coordinate without changing callback dimensions.
+
+    The returned dictionary retains ``best_val``, ``best_pos``, separate
+    ``n_evals`` / ``n_grads``, their sum ``charged``, ``hops``, minimum-history
+    diagnostics, and evaluated-region ``coverage_*`` counters. Coverage is
+    not a count of certified minima.
+
+    ``coverage_shared`` overrides sharing independently of ``history``;
+    ``coverage_radius`` sets the normalized RMS parameter distance.
+    ``coverage_neighbors`` restricts both sample and deposit delivery to direct
+    cyclic neighbours: zero is all-to-all, one selects the two adjacent chains.
+    Explicit coverage controls select native hop chains, including for one
+    replica. With no coverage controls, the one-replica values-only portfolio
+    remains the convenience policy. Coverage requires no gradient and does not
+    restrict the optional minimum ledger or forward received observations.
+
+    Coordinates are design variables regardless of dimension. Atomic
+    symmetry-aware proposals require the explicit ``cluster_search`` adapter.
+    """
+    low_arr = np.asarray(low, dtype=np.float64)
+    high_arr = np.asarray(high, dtype=np.float64)
+    x0_arr = None if x0 is None else np.asarray(x0, dtype=np.float64)
+    out = _core_ensemble_optimize(
+        obj_fn,
+        low_arr,
+        high_arr,
+        int(budget),
+        int(seed),
+        grad_fn,
+        x0_arr,
+        int(replicas),
+        str(history),
+        str(membership),
+        coverage_shared=coverage_shared,
+        coverage_radius=coverage_radius,
+        coverage_neighbors=coverage_neighbors,
+    )
+    out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
+    return out
+
+
+class MinimizeResult:
+    """SciPy-shaped result from :func:`minimize`.
+
+    ``nfev`` counts objective calls, ``njev`` counts gradient calls, and
+    ``charged`` is their combined budget cost. ``diagnostics`` retains the
+    full engine result, including coverage and optional minimum history.
+    ``success`` means a finite feasible candidate was returned; it does not
+    certify local convergence or global optimality.
+    """
+
+    __slots__ = (
+        "x",
+        "fun",
+        "nfev",
+        "njev",
+        "charged",
+        "success",
+        "message",
+        "diagnostics",
+    )
+
+    def __init__(self, x, fun, nfev, success, message, *, njev=0, diagnostics=None):
+        self.x = np.asarray(x, dtype=np.float64)
+        self.fun = float(fun)
+        self.nfev = int(nfev)
+        self.njev = int(njev)
+        self.charged = self.nfev + self.njev
+        self.success = bool(success)
+        self.message = str(message)
+        self.diagnostics = {} if diagnostics is None else dict(diagnostics)
+
+    def __repr__(self):
+        return (
+            f"MinimizeResult(fun={self.fun!r}, nfev={self.nfev}, "
+            f"njev={self.njev}, charged={self.charged}, success={self.success})"
+        )
+
+
+class JsonlParameterStore:
+    """Parameter archive as JSON lines. Works without h5py."""
+
+    def __init__(self, path):
+        from pathlib import Path
+
+        self.path = Path(path)
+
+    def observations(self):
+        if not self.path.is_file():
+            return []
+        out = []
+        for line in self.path.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            out.append((np.asarray(row["x"], dtype=np.float64), float(row["f"])))
+        return out
+
+    def record(self, x, f):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        row = json.dumps({"x": np.asarray(x, dtype=np.float64).tolist(), "f": float(f)})
+        with self.path.open("a") as handle:
+            handle.write(row + "\n")
+
+
+class Hdf5ParameterStore:
+    """Parameter archive as an HDF5 table ``x`` / ``f``."""
+
+    def __init__(self, path):
+        from pathlib import Path
+
+        self.path = Path(path)
+
+    def observations(self):
+        h5py = _require_h5py()
+        if not self.path.is_file():
+            return []
+        with h5py.File(self.path, "r") as h5:
+            if "x" not in h5 or "f" not in h5:
+                return []
+            xs = np.asarray(h5["x"], dtype=np.float64)
+            fs = np.asarray(h5["f"], dtype=np.float64).reshape(-1)
+        if xs.ndim == 1:
+            xs = xs.reshape(1, -1)
+        return [(xs[i], float(fs[i])) for i in range(min(len(xs), len(fs)))]
+
+    def record(self, x, f):
+        h5py = _require_h5py()
+        x = np.asarray(x, dtype=np.float64).reshape(1, -1)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with h5py.File(self.path, "a") as h5:
+            if "x" not in h5:
+                h5.create_dataset("x", data=x, maxshape=(None, x.size), chunks=True)
+                h5.create_dataset(
+                    "f", data=np.array([float(f)]), maxshape=(None,), chunks=True
+                )
+                return
+            xs = h5["x"]
+            fs = h5["f"]
+            n = fs.shape[0]
+            xs.resize((n + 1, x.size))
+            fs.resize((n + 1,))
+            xs[n] = x
+            fs[n] = float(f)
+
+
+def _require_h5py():
+    try:
+        import h5py
+    except ImportError as exc:
+        raise ImportError("HDF5 parameter stores need h5py") from exc
+    return h5py
+
+
+def open_parameter_store(store):
+    """Open a ChemFit/anneal parameter archive.
+
+    * object with ``observations`` / ``record``: used as-is
+    * ``*.h5`` / ``*.hdf5``: :class:`Hdf5ParameterStore`
+    * directory (existing readcon-db campaign root): ``anneal_params.h5``
+      if h5py is importable, else ``anneal_params.jsonl`` beside the corpus.
+      Parameter vectors are never written as CON frames.
+    """
+    from pathlib import Path
+
+    if store is None:
+        return None
+    if hasattr(store, "observations") and hasattr(store, "record"):
+        return store
+    path = Path(store)
+    suffix = path.suffix.lower()
+    if suffix in {".h5", ".hdf5"}:
+        return Hdf5ParameterStore(path)
+    if suffix == ".jsonl":
+        return JsonlParameterStore(path)
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        _require_h5py()
+    except ImportError:
+        return JsonlParameterStore(path / "anneal_params.jsonl")
+    return Hdf5ParameterStore(path / "anneal_params.h5")
+
+
+def _scipy_bounds_to_low_high(bounds, dim):
+    """Accept SciPy ``Bounds``, a (dim, 2) array, or a sequence of pairs."""
+    if hasattr(bounds, "lb") and hasattr(bounds, "ub"):
+        low = np.asarray(bounds.lb, dtype=np.float64).reshape(-1)
+        high = np.asarray(bounds.ub, dtype=np.float64).reshape(-1)
+    else:
+        arr = np.asarray(bounds, dtype=np.float64)
+        if arr.ndim == 2 and arr.shape == (dim, 2):
+            low, high = arr[:, 0].copy(), arr[:, 1].copy()
+        elif arr.ndim == 1 and arr.size == dim:
+            raise ValueError("bounds must be pairs (low, high) per coordinate")
+        else:
+            raise ValueError(f"bounds shape {arr.shape} does not match dimension {dim}")
+    if low.size != dim or high.size != dim:
+        raise ValueError(f"bounds length {low.size} does not match x0 length {dim}")
+    return low, high
+
+
+def minimize(
+    fun,
+    x0,
+    bounds,
+    jac=None,
+    *,
+    budget=None,
+    seed=0,
+    replicas=4,
+    history="shared",
+    membership="accepted",
+    store=None,
+    coverage_shared=None,
+    coverage_radius=None,
+    coverage_neighbors=None,
+):
+    """Box search with a SciPy ``minimize`` shape.
+
+    The search-specific controls are:
+
+    - ``replicas``: communicating hop chains. One replica and no
+      ``jac`` is the values-only portfolio. Two or more replicas
+      without ``jac`` still hop and exchange evaluated-region coverage.
+    - ``history``: shared, private, or no minimum ledger. Its default also
+      selects shared coverage; coverage itself needs no minimum certificate.
+    - ``membership``: which certified observations enter the minimum ledger.
+    - ``coverage_shared``, ``coverage_radius`` and ``coverage_neighbors``:
+      sharing, normalized distance and direct ring-neighbourhood controls.
+      Zero neighbours selects all-to-all; one selects the adjacent chains.
+      Use ``history="none", coverage_shared=True`` to communicate
+      sampled parameter regions without requesting minimum certificates.
+    - ``store``: existing parameter archive. An ``.h5`` / ``.hdf5`` path,
+      a campaign directory that already holds a readcon-db corpus (params
+      are written beside it, never padded into CON frames), or an object
+      with ``observations()`` and ``record(x, f)``.
+
+    If ``store`` already has finite observations, the walk starts from the
+    stored best instead of ``x0``. The result is recorded back.
+
+    Bounds are finite closed intervals; equal endpoints fix that coordinate.
+    Every callback receives the full design vector. The aggregate ``budget``
+    pays for objective and gradient calls, including local improvement and
+    validation. The result separates those counts and retains the engine's
+    coverage diagnostics. ``success`` is not a global-optimality certificate.
+
+    This uses box geometry. Atomic symmetry-aware proposals are selected
+    explicitly through ``cluster_search``, not inferred from vector length.
+    """
+    x0_arr = np.asarray(x0, dtype=np.float64).reshape(-1)
+    dim = int(x0_arr.size)
+    if dim < 1:
+        raise ValueError("x0 must be nonempty")
+    low, high = _scipy_bounds_to_low_high(bounds, dim)
+    if budget is None:
+        budget = max(32, 80 * dim)
+    if replicas < 1:
+        raise ValueError("replicas must be positive")
+    archive = open_parameter_store(store)
+    if archive is not None:
+        observed = [
+            (np.asarray(x, dtype=np.float64).reshape(-1), float(f))
+            for x, f in archive.observations()
+            if np.isfinite(f) and np.asarray(x).size == dim
+        ]
+        if observed:
+            x0_arr = min(observed, key=lambda item: item[1])[0]
+    out = ensemble_optimize(
+        fun,
+        low,
+        high,
+        budget=int(budget),
+        seed=int(seed),
+        grad_fn=jac,
+        x0=x0_arr,
+        replicas=int(replicas),
+        history=str(history),
+        membership=str(membership),
+        coverage_shared=coverage_shared,
+        coverage_radius=coverage_radius,
+        coverage_neighbors=coverage_neighbors,
+    )
+    fun_v = float(out["best_val"])
+    best = np.asarray(out["best_pos"], dtype=np.float64)
+    if archive is not None and np.isfinite(fun_v):
+        archive.record(best, fun_v)
+    return MinimizeResult(
+        x=best,
+        fun=fun_v,
+        nfev=int(out["n_evals"]),
+        njev=int(out["n_grads"]),
+        success=bool(np.isfinite(fun_v)),
+        message=(
+            "Finite evaluated candidate returned; global optimality is not certified."
+            if np.isfinite(fun_v)
+            else "No finite feasible objective value was found."
+        ),
+        diagnostics=out,
     )
 
 
@@ -630,9 +1241,9 @@ def bfwt_optimize(
     driver; competitive wins use ``global_optimize`` (portfolio). See
     docs/derivations/bfwt_d11.md.
     """
-    low_arr = np.asarray(low, dtype=np.float64)
-    high_arr = np.asarray(high, dtype=np.float64)
-    x0_arr = None if x0 is None else np.asarray(x0, dtype=np.float64)
+    low_arr = _flat(low)
+    high_arr = _flat(high)
+    x0_arr = _flat_or_none(x0)
     out = _core_bfwt_optimize(
         obj_fn,
         low_arr,
@@ -666,14 +1277,14 @@ def dmc_population_optimize(
     """
     out = _core_dmc_population_optimize(
         obj_fn,
-        np.asarray(low, dtype=np.float64),
-        np.asarray(high, dtype=np.float64),
+        _flat(low),
+        _flat(high),
         int(budget),
         int(seed),
         grad_fn,
         int(target_n),
         int(steps_per_control),
-        None if x0 is None else np.asarray(x0, dtype=np.float64),
+        _flat_or_none(x0),
     )
     out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
     return out
@@ -688,6 +1299,12 @@ def global_optimize(
     grad_fn=None,
     noise_sigma=None,
     policy: str = "auto",
+    x0=None,
+    *,
+    replicas: int = 1,
+    coverage_shared: bool = True,
+    coverage_radius: float = 0.05,
+    coverage_neighbors: int = 0,
 ):
     """Thompson-allocated portfolio global optimizer.
 
@@ -704,6 +1321,64 @@ def global_optimize(
     native-gradient evaluations share the budget at one unit each;
     every scheduler quantity derives from the budget, the dimension,
     and the arm count.
+
+    With ``policy="auto"``, no ``grad_fn`` and no ``noise_sigma``, the
+    run takes a values-only loop instead, whatever the box: CMA-ES, a
+    finite-difference quasi-Newton descent, generalized simulated
+    annealing quenched to one-coordinate improvements, differential
+    evolution, the additive surrogate, and the QMC restart arm. When the
+    budget lets a descent converge, one from the start opens the run
+    while it pays at the pace of its last few slices; if it stalls short
+    of convergence, or stops at the start's value, before it has lowered
+    its own value from below that one, CMA-ES takes one slice, once per
+    run, and the opening goes on from there. With less, CMA-ES takes one
+    slice from the start, the descent keeps the turn until its gain per
+    evaluation falls or fewer than three slices are left before the
+    closing descent's reserve, and annealing then keeps it while each
+    slice gains as fast as the descent would have gone on to, the
+    descent taking it back when one falls short. From there annealing
+    and then CMA-ES each keep the turn while they lower the incumbent;
+    the first annealing phase only while it gains faster per evaluation
+    than the descent last did, and a CMA-ES phase that follows it on its
+    own likewise from its eighth slice. Once an annealing phase has
+    slowed past its fourth slice it lends CMA-ES a slice, which takes the
+    turn only if it gains faster than both the slow slice and an eighth
+    of the phase's pace so far; a phase CMA-ES took lends annealing a
+    slice the same way, and the two alternate for up to eight phases.
+    Arms not yet played then take a turn, while the budget holds
+    one beyond the closing descent's reserve, before the allocation
+    ranks them, and the same decaying uniform floor follows; a turn is
+    one slice, except that the descent keeps it while it pays, until it
+    converges. A turn pays when it lowers the incumbent by more than
+    ``1e-4`` times the incumbent's last gain from below the start's
+    value, floored at the resolution of the run's values, so the start's
+    value sets no threshold and an added constant moves one only through
+    the rounding of the shifted values. The descent closes the run,
+    going on with its current descent, or restarting at the incumbent if
+    another arm has lowered it since the descent last played. The floor
+    the guarantee needs is asymptotic in the budget: the opening, the
+    phases and the descent's turns go on only while they pay, which
+    cannot last on a bounded objective, and after that every arm keeps a
+    uniform share and is pulled infinitely often as the budget grows.
+
+    Measured over 40 paired seeds, these rules trail the ones they
+    replaced on some rows, each listed with its numbers, and with what
+    the replaced rule costs elsewhere, in the documentation's regime
+    auto-selection notes: the short-budget hand-over on shifted
+    ellipsoids at 30 dimensions and 1000 evaluations, 50 and 100 at 5000
+    and 100 at 20000, on the 100-dimensional rotated ellipsoid,
+    Rosenbrock, Levy and shifted Rastrigin rows at 20000 and on rotated
+    Styblinski-Tang at 30 and 1000; the opening's bar on the shifted
+    ellipsoid and Rosenbrock at 30 dimensions and 5000; the descent's
+    resolution test on the six-parameter fit at 1000 and on rotated
+    ellipsoids at 30 and 50 dimensions and 20000, and together with the
+    bar on the 30-dimensional one at 5000; the threshold on the last
+    gain on rotated Rastrigin at 100 dimensions and 20000 and on Levy
+    at 30 and 5000 with 100 added to it; lending from an annealing
+    phase's fifth slice on Michalewicz at 10 dimensions and 5000; and
+    copies and controls of these rows. Rotated ellipsoids short of the
+    opening budget trail an earlier form of the loop, and rotated
+    Rastrigin and Levy trail 0.10.0.
 
     Args:
       obj_fn: callable ``f(numpy.ndarray) -> float``.
@@ -724,19 +1399,50 @@ def global_optimize(
         (out of regime).
       policy: ``"auto"`` (default; feature-based regime routing) or
         ``"legacy"`` (flat arm order, uninformative priors; A/B only).
+      x0: optional starting point. It is clipped onto the box, then charged
+        as the first evaluation and the first incumbent. It stays the
+        incumbent until a lower value is found (if its value is not finite,
+        until any finite value is). The values-only loop starts its
+        descents, CMA-ES, one annealing chain and the first evolution member
+        there; with ``grad_fn`` or ``noise_sigma``, arms that read the
+        incumbent do, such as the trust-region poll and the population arm,
+        and with ``grad_fn`` also basin hopping and HMC. Without ``x0`` the
+        values-only loop starts from the best of a small seeded design.
+      replicas: persistent portfolio controllers sharing the aggregate budget.
+        One retains the single-controller behavior. Multiple replicas use
+        native worker threads; no caller Jacobian is required.
+      coverage_shared: share paid global proposal positions at arm checkpoints.
+        False gives independent portfolios with the same starts and work split.
+      coverage_radius: interaction radius in normalized RMS box coordinates.
+      coverage_neighbors: direct cyclic neighbourhood radius. Zero is all-to-all;
+        one admits the two adjacent chain identities without forwarding samples.
+        This does not remove the shared arm-checkpoint barrier.
 
-    Returns a dict with ``best_pos``, ``best_val``, ``n_evals``,
-    ``n_grads``, ``arm_pulls``, and ``arm_successes``.
+    ``obj_fn`` and ``grad_fn`` are only called inside ``[low, high]``: a
+    point an arm proposes outside is mirror-reflected into the box, and the
+    gradient there is reflected with it. Peer separation moves global
+    candidates, not derivative stencils or raw objective values. Returns a
+    dict with ``best_pos``, ``best_val``, ``n_evals``, ``n_grads``,
+    ``arm_pulls``, and ``arm_successes``. Multiple replicas also report
+    individual results, ``charged`` work and coverage sample counters.
     """
+    # int() truncates a float, so 1.5 would run as 1. A neighbour count is whole.
+    if not isinstance(coverage_neighbors, (int, np.integer)):
+        raise TypeError("coverage_neighbors must be an integer")
     out = _core_global_optimize(
         obj_fn,
-        np.asarray(low, dtype=np.float64),
-        np.asarray(high, dtype=np.float64),
+        _flat(low),
+        _flat(high),
         int(budget),
         int(seed),
         grad_fn,
         noise_sigma if noise_sigma is None else float(noise_sigma),
         str(policy),
+        _flat_or_none(x0),
+        replicas=int(replicas),
+        coverage_shared=bool(coverage_shared),
+        coverage_radius=float(coverage_radius),
+        coverage_neighbors=int(coverage_neighbors),
     )
     out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
     return out
@@ -747,6 +1453,7 @@ def global_optimize_objective(
     budget: int,
     seed: int = 0,
     use_gradient: bool = True,
+    x0=None,
 ):
     """Portfolio global optimizer over a native ``PyObjective`` handle."""
     out = _core_global_optimize_objective(
@@ -754,6 +1461,8 @@ def global_optimize_objective(
         int(budget),
         int(seed),
         bool(use_gradient),
+        None,
+        _flat_or_none(x0),
     )
     out["best_pos"] = np.asarray(out["best_pos"], dtype=np.float64)
     return out
@@ -772,6 +1481,7 @@ __all__ = [
     "History",
     "Ledger",
     "PyObjective",
+    "Anneal",
     "cluster_search",
     "TvmFfiTensorMetadata",
     "__version__",
@@ -796,9 +1506,24 @@ __all__ = [
     "dmc_population_optimize",
     "gpmd_optimize",
     "amsa_optimize",
+    "box_ensemble_optimize",
+    "ensemble_optimize",
+    "minimize",
+    "MinimizeResult",
+    "open_parameter_store",
+    "Hdf5ParameterStore",
+    "JsonlParameterStore",
     "bfwt_optimize",
     "global_optimize",
     "global_optimize_objective",
+    "ChemFitVector",
+    "chemfit_box",
+    "fit_anneal",
+    "fit_chemfit",
+    "flatten_parameters",
+    "run_benchmark",
+    "run_fitter",
+    "unflatten_parameters",
     "run",
     "run_device",
     "run_ensemble",
@@ -808,3 +1533,22 @@ __all__ = [
     "tvm_ffi_tensor_metadata",
     "tvm_ffi_tensors_from_history",
 ]
+
+from anneal.chemfit import (  # noqa: E402
+    ChemFitVector,
+    chemfit_box,
+    fit_anneal,
+    fit_chemfit,
+    flatten_parameters,
+    run_benchmark,
+    run_fitter,
+    unflatten_parameters,
+)
+
+
+def __getattr__(name):
+    if name == "Anneal":
+        from anneal.ase import Anneal as _Anneal
+
+        return _Anneal
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

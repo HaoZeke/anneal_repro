@@ -5,9 +5,12 @@
 //! stick out of the species mean. On a closed shell that leftover is
 //! a core-versus-surface breath: the quench returns the same packing.
 //! The packing label is the unit species mean `μ` (the bank Dcut).
-//! When leftover is a shell mode the hop is a kick of `μ` along a
-//! random direction orthogonal to the occupied mean, pulled back
-//! through `∂μ/∂x`. No Marks, fcc, or 421 target.
+//! When leftover is a shell mode the hop places one point of the
+//! Plasencia cover of the displacement sphere. A fivefold residual
+//! is the fallback, then a kick of `μ`. Occupancy archive holes and packing kicks then
+//! ring-lens that Cartesian step: pentagon atoms when the occupied
+//! profile has 5-rings, triangle atoms when it does not. Champion
+//! leftover SOAP is not that lens. No Marks, fcc, or 421 target.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -37,6 +40,17 @@ pub const SOAP_DCUT_FALLBACK: f64 = 0.05;
 /// packing gap, so a well-tempered deposit fills the occupied
 /// superbasin and not the other funnel.
 pub const SOAP_PACK_MERGE: f64 = 0.10;
+
+/// Cloud-mean distance a hole step walks before it stops.
+///
+/// Measured on the LJ75 icosahedral fixture, twelve seeds, sweeping
+/// this from one to five merge radii: the walk reaches 0.33 to 0.55 in
+/// the cloud mean and the quench that follows returns to the same
+/// DECAF family every time, at every distance. Distance is not what
+/// separates packings here, so there is nothing to buy by walking
+/// further, and the extra Cartesian displacement is not free.
+/// Occupancy Leave uses this walk as the archive-hole start.
+pub const SOAP_PACK_ESCAPE: f64 = SOAP_PACK_MERGE;
 /// Packing-class gap on unit mean SOAP. Ico isomers sit under
 /// [`SOAP_PACK_MERGE`]. Mackay vs Marks is 0.163. A bank sample
 /// closer than this is the same funnel, not a class another chain
@@ -54,8 +68,39 @@ pub fn set_packing_archive(wells: Vec<Array1<f64>>) {
     PACK_ARCHIVE.with(|a| *a.borrow_mut() = wells);
 }
 
+/// Occupied packing means last stored by [`set_packing_archive`].
+pub fn packing_archive() -> Vec<Array1<f64>> {
+    PACK_ARCHIVE.with(|a| a.borrow().clone())
+}
+
 /// Leftover RMS below which the hop yields.
 const DEFECT: f64 = 1e-4;
+
+/// First proposal that actually moves, in order.
+///
+/// A closed shell has no leftover direction. The order is one covering
+/// displacement, then the fivefold residual, then the ordinary kick.
+pub fn first_that_moves(origin: ArrayView1<f64>, steps: &[Array1<f64>]) -> Array1<f64> {
+    for step in steps {
+        if displacement_rms(step, origin) > 1e-6 {
+            return step.clone();
+        }
+    }
+    origin.to_owned()
+}
+
+fn displacement_rms(y: &Array1<f64>, x: ArrayView1<f64>) -> f64 {
+    let n = (x.len() / 3).max(1) as f64;
+    let sum = y
+        .iter()
+        .zip(x.iter())
+        .map(|(a, b)| {
+            let d = a - b;
+            d * d
+        })
+        .sum::<f64>();
+    (sum / n).sqrt()
+}
 const LAMBDA: f64 = 1e-3;
 
 thread_local! {
@@ -732,6 +777,31 @@ pub fn step_into_hole<R: Rng + ?Sized>(
     mobile: Option<&[usize]>,
     rng: &mut R,
 ) -> Array1<f64> {
+    step_into_hole_escaping(
+        x,
+        wells,
+        soap_step,
+        SOAP_PACK_ESCAPE,
+        rcut,
+        species,
+        mobile,
+        rng,
+    )
+}
+
+/// [`step_into_hole`] with the escape distance supplied, so the
+/// distance a Leave has to cover can be measured rather than assumed.
+#[allow(clippy::too_many_arguments)]
+pub fn step_into_hole_escaping<R: Rng + ?Sized>(
+    x: ArrayView1<f64>,
+    wells: &[Array1<f64>],
+    soap_step: f64,
+    escape: f64,
+    rcut: f64,
+    species: Option<&[u32]>,
+    mobile: Option<&[usize]>,
+    rng: &mut R,
+) -> Array1<f64> {
     let mut cur = x.to_owned();
     let step = soap_step.max(SOAP_PACK_MERGE);
     let cart_guard = 2.0;
@@ -749,10 +819,16 @@ pub fn step_into_hole<R: Rng + ?Sized>(
         if mu.is_empty() || s.mean_jac.nrows() != mu.len() {
             break;
         }
-        let known = wells
+        // Stop on the separation, not on sameness. Breaking as soon as
+        // the point is no longer within the merge radius ends the walk
+        // on the boundary of the well it is leaving, which is exactly
+        // where a quench returns from.
+        let nearest = wells
             .iter()
-            .any(|w| w.len() == mu.len() && soap_l2_pack(mu.view(), w.view()) <= SOAP_PACK_MERGE);
-        if !known && !wells.is_empty() {
+            .filter(|w| w.len() == mu.len())
+            .map(|w| soap_l2_pack(mu.view(), w.view()))
+            .fold(f64::INFINITY, f64::min);
+        if !wells.is_empty() && nearest >= escape {
             break;
         }
         let mut dp = Array1::<f64>::zeros(mu.len());
@@ -765,6 +841,11 @@ pub fn step_into_hole<R: Rng + ?Sized>(
         }
         dp *= step / dn;
         let mut dr = tikhonov(&s.mean_jac, dp.view(), LAMBDA);
+        if let Some(coords) = cur.as_slice()
+            && let Some(delta) = dr.as_slice_mut()
+        {
+            crate::catalog::lens_ring_displacement(coords, delta);
+        }
         let n = (cur.len() / 3).max(1) as f64;
         let cart = (dr.iter().map(|v| v * v).sum::<f64>() / n).sqrt();
         if cart > cart_guard && cart > 1e-15 {
@@ -773,6 +854,92 @@ pub fn step_into_hole<R: Rng + ?Sized>(
         cur = pin_frozen(cur.view(), &cur + &dr, mobile);
     }
     cur
+}
+
+/// Surplus Hyperband start: step the current packing mean into a SOAP
+/// hole of the occupied cloud. Empty wells yield `None` so the caller
+/// Leaves OtherFamily or ArchiveHole. Not a parent clone and not a
+/// named morphology.
+pub fn surplus_reseed<R: Rng + ?Sized>(
+    x: ArrayView1<f64>,
+    wells: &[Array1<f64>],
+    rcut: f64,
+    species: Option<&[u32]>,
+    mobile: Option<&[usize]>,
+    rng: &mut R,
+) -> Option<Array1<f64>> {
+    if wells.is_empty() {
+        return None;
+    }
+    Some(step_into_hole(
+        x,
+        wells,
+        SOAP_PACK_MERGE,
+        rcut,
+        species,
+        mobile,
+        rng,
+    ))
+}
+
+/// Whether the structure's leftover-SOAP packing mean sits in a stored well.
+pub fn in_stored_well(
+    x: ArrayView1<f64>,
+    wells: &[Array1<f64>],
+    rcut: f64,
+    species: Option<&[u32]>,
+    mobile: Option<&[usize]>,
+) -> bool {
+    let mu = unit(&soap_cloud_mean(x, rcut, species, mobile));
+    !mu.is_empty()
+        && wells
+            .iter()
+            .any(|w| w.len() == mu.len() && soap_l2_pack(mu.view(), w.view()) <= SOAP_PACK_MERGE)
+}
+
+/// Leave an occupied packing: hole, quench, keep the quench only when the
+/// trial chains to no packing on file. Off-well is not a packing change and
+/// neither is another isomer. Failed attempts kick mean SOAP off the
+/// occupied packing. A dead kick stays at the origin so
+/// [`crate::catalog::occupancy_leave_adopt`] Refuse does not install a
+/// same-packing hole.
+///
+/// This is the leftover-SOAP hole generator, and the hop loop no longer
+/// reaches for it on a refused Leave: a hole of the occupied packing
+/// quenches into the occupied packing.
+/// [`crate::known_basin::leave_packing_ladder`] is the escalation.
+pub fn leave_occupied_packing<R, Q>(
+    x: ArrayView1<f64>,
+    wells: &[Array1<f64>],
+    rcut: f64,
+    species: Option<&[u32]>,
+    mobile: Option<&[usize]>,
+    mut quench: Q,
+    rng: &mut R,
+) -> Array1<f64>
+where
+    R: Rng + ?Sized,
+    Q: FnMut(ArrayView1<f64>) -> Array1<f64>,
+{
+    if wells.is_empty() {
+        return x.to_owned();
+    }
+    let mut cur = x.to_owned();
+    for attempt in 0..12 {
+        let scale = SOAP_PACK_MERGE * (1.0 + 0.5 * f64::from(attempt));
+        let y = step_into_hole(cur.view(), wells, scale, rcut, species, mobile, rng);
+        let q = quench(y.view());
+        let origin = x.as_slice().unwrap_or(&[]);
+        let trial = q.as_slice().unwrap_or(&[]);
+        if crate::catalog::occupancy_leave_new_packing(origin, trial) {
+            return q;
+        }
+        cur = q;
+    }
+    // Same-family leftover hole is not a Leave. Kick off the occupied
+    // packing; packing_kick returns x when the kick cannot move.
+    let s = spectrum(x, rcut, species, mobile);
+    packing_kick(x, &s, 0.35, mobile, rng)
 }
 
 /// Kick mean SOAP in the null space of the occupied packing *and*
@@ -825,8 +992,68 @@ fn packing_kick<R: Rng + ?Sized>(
         return x.to_owned();
     }
     u /= nrm;
-    let dr = tikhonov(&s.mean_jac, u.view(), LAMBDA);
+    let mut dr = tikhonov(&s.mean_jac, u.view(), LAMBDA);
+    if let Some(coords) = x.as_slice()
+        && let Some(delta) = dr.as_slice_mut()
+    {
+        crate::catalog::lens_ring_displacement(coords, delta);
+    }
     pin_frozen(x, scale_to_cap(x, dr, rmsd), mobile)
+}
+
+/// Extra ArchiveHole: one SoftSaddle covering direction around the
+/// occupied minimum, then the existing RMSD cap.
+///
+/// Plasencia Gutiérrez, M.; Argáez, C.; Jónsson, H. Improved Minimum
+/// Mode Following Method for Finding First Order Saddle Points.
+/// *J. Chem. Theory Comput.* **2017**, *13* (1), 125-134.
+/// <https://doi.org/10.1021/acs.jctc.5b01216>
+/// (ookcite ACS bibliography). Gaussian kicks reconverge on the same
+/// exit; an even covering of \(S^{3N-1}\) does not. Champion leftover
+/// walks isomers of the occupied packing (`step_into_hole` of its
+/// wells). This start is leftover-orthogonal to that walk: a Cartesian
+/// direction from the covering, not a packing-mean \(\nu=3\) increment.
+/// Species unused. No named morphology.
+pub fn leave_archive_hole<R: Rng + ?Sized>(
+    x: ArrayView1<f64>,
+    rcut: f64,
+    species: Option<&[u32]>,
+    mobile: Option<&[usize]>,
+    rmsd: f64,
+    rng: &mut R,
+) -> Array1<f64> {
+    leave_archive_hole_at(x, rcut, species, mobile, rmsd, None, rng)
+}
+
+/// [`leave_archive_hole`] on covering direction `cover_index`.
+///
+/// `None` draws an index from `rng` so a lone call is still a
+/// covering point, not a Gaussian. Occupancy extras pass
+/// `replica + leave_count * wave` so the wave does not share one
+/// direction.
+pub fn leave_archive_hole_at<R: Rng + ?Sized>(
+    x: ArrayView1<f64>,
+    rcut: f64,
+    species: Option<&[u32]>,
+    mobile: Option<&[usize]>,
+    rmsd: f64,
+    cover_index: Option<usize>,
+    rng: &mut R,
+) -> Array1<f64> {
+    let _ = (rcut, species);
+    let dim = x.len();
+    if dim < 3 {
+        return x.to_owned();
+    }
+    let n_cover = crate::hypersphere::default_cover_size();
+    let index = cover_index.unwrap_or_else(|| rng.random_range(0..n_cover.max(1)));
+    let direction = crate::hypersphere::cover_direction(n_cover, dim, index);
+    let placed =
+        crate::hypersphere::place_around(x.as_slice().unwrap_or(&[]), &direction, rmsd, mobile);
+    if placed.len() != dim {
+        return x.to_owned();
+    }
+    Array1::from(placed)
 }
 
 /// SOAP hop through featomic `soap_power_spectrum`.
@@ -850,7 +1077,25 @@ pub fn step_away_featomic<R: Rng + ?Sized>(
         if !archive.is_empty() {
             return step_into_hole(x, &archive, SOAP_PACK_MERGE, rcut, species, mobile, rng);
         }
-        return packing_kick(x, &s, rmsd, mobile, rng);
+        // A uniform leftover on a free cluster means a closed packing
+        // with nothing local to follow, and the kick is the escape from
+        // it. On a masked structure it means something else: an
+        // adsorbate of a few atoms is all surface and all alike, so the
+        // veto fires whatever the geometry does, and kicking on it
+        // spends a quench and a move slot on a proposal the residual
+        // never asked for. Decline instead, and let the arm the
+        // allocator would otherwise have skipped take the hop.
+        if mobile.is_some_and(|set| set.len() < x.len() / 3) {
+            return x.to_owned();
+        }
+        // SOAP has no direction. One point of the Plasencia cover of
+        // the displacement sphere is the generic rearrangement. The
+        // fivefold residual is the fallback when that placement does
+        // not move, and the kick remains only if that residual is flat.
+        let covered = leave_archive_hole(x, rcut, species, mobile, rmsd, rng);
+        let five = crate::soap::step_away_fivefold_measured(x, rmsd);
+        let kick = packing_kick(x, &s, rmsd, mobile, rng);
+        return first_that_moves(x, &[covered, five, kick]);
     }
     focus_patch(&mut s, x, rcut, rng);
     let dr = tikhonov(&s.jacobian, s.leftover.view(), LAMBDA);
@@ -1186,6 +1431,227 @@ mod tests {
         );
     }
 
+    /// Whether the leftover has anything to say on a small mobile set.
+    ///
+    /// step_away_featomic follows the leftover residual, and when its
+    /// rms falls under DEFECT it stops following anything and kicks
+    /// instead. A slab adsorbate is six mobile atoms in a frozen
+    /// environment, which is the smallest mobile set the recommended
+    /// molecular config is used on, so this is where a residual would
+    /// run out first. Printed rather than asserted at a threshold,
+    /// because the number is the finding.
+    #[test]
+    fn the_slab_adsorbate_leftover_against_the_defect_floor() {
+        let proto = [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]];
+        let origins = [
+            [0.0, 0.0, 3.3],
+            [1.7, 1.7, 4.1],
+            [0.0, 0.0, 0.0],
+            [3.4, 0.0, 0.0],
+        ];
+        let mut coordinates = Vec::with_capacity(36);
+        for origin in &origins {
+            for point in &proto {
+                for axis in 0..3 {
+                    coordinates.push(point[axis] + origin[axis]);
+                }
+            }
+        }
+        let x = Array1::from(coordinates);
+        let species = [8u32, 1, 1, 8, 1, 1, 8, 1, 1, 8, 1, 1];
+        let mobile = [0usize, 1, 2, 3, 4, 5];
+        let s = spectrum(x.view(), 3.5, Some(&species), Some(&mobile));
+        let nnu = (s.n_at * s.n_feat).max(1) as f64;
+        let rms = (s.leftover.iter().map(|v| v * v).sum::<f64>() / nnu).sqrt();
+        println!(
+            "slab adsorbate leftover rms {rms:.3e} against DEFECT {DEFECT:.3e}; \
+             shell_leftover {}",
+            shell_leftover(&s)
+        );
+        assert!(rms.is_finite(), "the slab leftover is not a number");
+    }
+
+    /// What it takes to leave a packing, measured.
+    ///
+    /// A single hole step does not do it. Sweeping the escape distance
+    /// from one to five merge radii on the LJ75 icosahedral fixture,
+    /// the walk reaches 0.33 to 0.55 in the cloud mean and the quench
+    /// returns to the same DECAF family in every one of twelve seeds
+    /// at every distance. What leaves is the requench loop: step,
+    /// quench, continue from the quenched structure with a wider
+    /// scale, and kick in the occupied packing's null space if six
+    /// attempts all come home.
+    ///
+    /// This is the contrast a regression would break, so it is what
+    /// the test asserts. Run with --nocapture to read the counts.
+    #[test]
+    fn leaving_a_packing_takes_the_requench_loop_not_one_hole_step() {
+        const SEEDS: u64 = 12;
+        let ico = load_xyz(include_str!("../tests/fixtures/lj75_ico.xyz"));
+        let origin = ico.as_slice().expect("fixture is contiguous");
+        let rcut = 3.5;
+        let well = unit(&spectrum(ico.view(), rcut, None, None).cloud_mean);
+        let mut single = 0usize;
+        let mut looped = 0usize;
+        for seed in 0..SEEDS {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let one = step_into_hole(
+                ico.view(),
+                std::slice::from_ref(&well),
+                SOAP_PACK_MERGE,
+                rcut,
+                None,
+                None,
+                &mut rng,
+            );
+            let (_, quenched) = quench_lj(one.view());
+            if crate::catalog::different_decaf_family(
+                origin,
+                quenched.as_slice().expect("quench is contiguous"),
+            ) {
+                single += 1;
+            }
+
+            let mut rng = StdRng::seed_from_u64(seed);
+            let many = leave_occupied_packing(
+                ico.view(),
+                std::slice::from_ref(&well),
+                rcut,
+                None,
+                None,
+                |v| quench_lj(v).1,
+                &mut rng,
+            );
+            if crate::catalog::different_decaf_family(
+                origin,
+                many.as_slice().expect("leave is contiguous"),
+            ) {
+                looped += 1;
+            }
+        }
+        println!("single hole step {single}/{SEEDS}, requench loop {looped}/{SEEDS}");
+        assert!(
+            looped > single,
+            "the requench loop left the packing {looped}/{SEEDS} against one step's \
+             {single}/{SEEDS}; if one step is enough the loop is dead weight, and if \
+             neither leaves then a Leave cannot leave"
+        );
+    }
+
+    /// A hole step that stops at the merge radius has not left the
+    /// packing: it ends on the boundary of the well, which is where
+    /// the quench that follows it comes straight back from. The walk
+    /// has to clear the separation between packings.
+    #[test]
+    fn a_hole_step_clears_the_escape_distance_not_the_merge_radius() {
+        let ico = load_xyz(include_str!("../tests/fixtures/lj75_ico.xyz"));
+        let rcut = 3.5;
+        let well = unit(&spectrum(ico.view(), rcut, None, None).cloud_mean);
+        let mut rng = StdRng::seed_from_u64(11);
+        let left = step_into_hole(
+            ico.view(),
+            std::slice::from_ref(&well),
+            SOAP_PACK_MERGE,
+            rcut,
+            None,
+            None,
+            &mut rng,
+        );
+        let moved = unit(&spectrum(left.view(), rcut, None, None).cloud_mean);
+        let distance = soap_l2_pack(moved.view(), well.view());
+        assert!(
+            distance >= SOAP_PACK_ESCAPE,
+            "hole step stopped {distance} from the well it left, inside the escape {SOAP_PACK_ESCAPE}"
+        );
+    }
+
+    fn regular_icosahedron() -> Array1<f64> {
+        let p = (1.0 + 5.0_f64.sqrt()) / 2.0;
+        let mut coords = Vec::with_capacity(36);
+        for (a, b, c) in [
+            (0.0, 1.0, p),
+            (0.0, 1.0, -p),
+            (0.0, -1.0, p),
+            (0.0, -1.0, -p),
+            (1.0, p, 0.0),
+            (1.0, -p, 0.0),
+            (-1.0, p, 0.0),
+            (-1.0, -p, 0.0),
+            (p, 0.0, 1.0),
+            (p, 0.0, -1.0),
+            (-p, 0.0, 1.0),
+            (-p, 0.0, -1.0),
+        ] {
+            coords.extend([a, b, c]);
+        }
+        Array1::from(coords)
+    }
+
+    #[test]
+    fn closed_shell_with_no_local_leftover_takes_the_covering_point() {
+        let shell = regular_icosahedron();
+        let spec = spectrum(shell.view(), 3.5, None, None);
+        let nnu = (spec.n_at * spec.n_feat).max(1) as f64;
+        let rms = (spec.leftover.iter().map(|v| v * v).sum::<f64>() / nnu).sqrt();
+        assert!(
+            rms < DEFECT || shell_leftover(&spec),
+            "icosahedral shell still has a local leftover, rms={rms}"
+        );
+        let mut rng_hop = StdRng::seed_from_u64(7);
+        let hopped = step_away_featomic(shell.view(), 0.35, 3.5, None, None, &mut rng_hop);
+        let mut rng_cover = StdRng::seed_from_u64(7);
+        let covered = leave_archive_hole(shell.view(), 3.5, None, None, 0.35, &mut rng_cover);
+        let err: f64 = hopped
+            .iter()
+            .zip(covered.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(
+            err < 1e-6,
+            "closed shell did not propose the covering point, err={err}"
+        );
+    }
+
+    #[test]
+    fn closed_shell_yield_is_cover_then_fivefold_then_kick() {
+        let origin = Array1::zeros(9);
+        let cover = Array1::from(vec![0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let five = Array1::from(vec![0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let kick = Array1::from(vec![0.0, 0.0, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let first = first_that_moves(origin.view(), &[cover.clone(), five.clone(), kick.clone()]);
+        assert_eq!(first, cover);
+        let flat = origin.clone();
+        let second = first_that_moves(origin.view(), &[flat.clone(), five.clone(), kick.clone()]);
+        assert_eq!(second, five);
+        let third = first_that_moves(origin.view(), &[flat.clone(), flat.clone(), kick.clone()]);
+        assert_eq!(third, kick);
+    }
+
+    #[test]
+    fn leave_archive_hole_is_a_covering_start() {
+        let x = Array1::from(vec![
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 0.866, 0.0, 0.5, 0.289, 0.816,
+        ]);
+        let mut rng = StdRng::seed_from_u64(7);
+        let y = leave_archive_hole_at(x.view(), 3.5, None, None, 0.35, Some(0), &mut rng);
+        let z = leave_archive_hole_at(x.view(), 3.5, None, None, 0.35, Some(1), &mut rng);
+        let r = crate::hypersphere::all_atom_rmsd(
+            x.as_slice().expect("coords"),
+            y.as_slice().expect("placed"),
+        );
+        assert!((r - 0.35).abs() < 1e-9, "covering start rmsd {r}");
+        let split: f64 = y
+            .iter()
+            .zip(z.iter())
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+            .sqrt();
+        assert!(
+            split > 0.1,
+            "two covering indices must not share a start, split={split}"
+        );
+    }
+
     #[test]
     fn packing_kick_moves_lj75_ico_mean_soap() {
         let ico75 = load_xyz(include_str!("../tests/fixtures/lj75_ico.xyz"));
@@ -1203,6 +1669,126 @@ mod tests {
             d > SOAP_DCUT_FALLBACK,
             "packing hop left mean SOAP unchanged, d={d}"
         );
+    }
+
+    #[test]
+    fn surplus_reseed_uses_a_soap_hole_when_the_packing_is_occupied() {
+        let ico75 = load_xyz(include_str!("../tests/fixtures/lj75_ico.xyz"));
+        let mu = soap_cloud_mean(ico75.view(), 3.5, None, None);
+        let mut rng = StdRng::seed_from_u64(11);
+        let y = surplus_reseed(
+            ico75.view(),
+            std::slice::from_ref(&mu),
+            3.5,
+            None,
+            None,
+            &mut rng,
+        )
+        .expect("occupied packing must yield a hole start");
+        let d = soap_bank_distance(ico75.view(), y.view(), 3.5, None, None);
+        assert!(
+            d > SOAP_PACK_MERGE * 0.5,
+            "surplus reseed stayed in the ico packing, d={d}"
+        );
+    }
+
+    #[test]
+    fn surplus_reseed_is_none_when_no_occupied_packing_is_known() {
+        let ico75 = load_xyz(include_str!("../tests/fixtures/lj75_ico.xyz"));
+        let mut rng = StdRng::seed_from_u64(3);
+        assert!(surplus_reseed(ico75.view(), &[], 3.5, None, None, &mut rng).is_none());
+    }
+
+    #[test]
+    fn leave_accepts_a_quench_that_opens_a_new_decaf_family() {
+        let ico75 = load_xyz(include_str!("../tests/fixtures/lj75_ico.xyz"));
+        let marks = load_xyz(include_str!("../tests/fixtures/lj75_marks.xyz"));
+        let mu = soap_cloud_mean(ico75.view(), 3.5, None, None);
+        let mut rng = StdRng::seed_from_u64(11);
+        let wells = [mu];
+        let left = leave_occupied_packing(
+            ico75.view(),
+            &wells,
+            3.5,
+            None,
+            None,
+            |_y| marks.clone(),
+            &mut rng,
+        );
+        assert_eq!(left, marks);
+        assert!(crate::catalog::different_decaf_family(
+            ico75.as_slice().unwrap(),
+            left.as_slice().unwrap()
+        ));
+    }
+
+    #[test]
+    fn leave_occupied_packing_kicks_when_every_quench_stays_ico() {
+        let ico75 = load_xyz(include_str!("../tests/fixtures/lj75_ico.xyz"));
+        let mu = soap_cloud_mean(ico75.view(), 3.5, None, None);
+        let mut rng = StdRng::seed_from_u64(11);
+        let wells = [mu];
+        let left = leave_occupied_packing(
+            ico75.view(),
+            &wells,
+            3.5,
+            None,
+            None,
+            |_y| ico75.clone(),
+            &mut rng,
+        );
+        assert_ne!(left, ico75);
+        let mut s = 0.0;
+        for i in 0..ico75.len() {
+            let d = left[i] - ico75[i];
+            s += d * d;
+        }
+        let rms = (s / 75.0).sqrt();
+        assert!(
+            (rms - 0.35).abs() < 1e-9,
+            "leave must packing_kick off ico, not leftover SOAP, rms={rms}"
+        );
+        let hole = step_into_hole(
+            ico75.view(),
+            &wells,
+            SOAP_PACK_MERGE * 4.0,
+            3.5,
+            None,
+            None,
+            &mut StdRng::seed_from_u64(11),
+        );
+        assert_ne!(left, hole);
+    }
+
+    #[test]
+    fn leave_occupied_packing_requenches_until_the_family_changes() {
+        let ico75 = load_xyz(include_str!("../tests/fixtures/lj75_ico.xyz"));
+        let marks = load_xyz(include_str!("../tests/fixtures/lj75_marks.xyz"));
+        let mu = soap_cloud_mean(ico75.view(), 3.5, None, None);
+        let mut rng = StdRng::seed_from_u64(11);
+        let wells = [mu];
+        let mut n = 0u32;
+        let left = leave_occupied_packing(
+            ico75.view(),
+            &wells,
+            3.5,
+            None,
+            None,
+            |_y| {
+                n += 1;
+                if n < 3 { ico75.clone() } else { marks.clone() }
+            },
+            &mut rng,
+        );
+        assert!(
+            n >= 3,
+            "leave must quench more than once when the first snaps stay ico, n={n}"
+        );
+        assert_eq!(left, marks);
+        assert!(crate::catalog::different_decaf_family(
+            ico75.as_slice().unwrap(),
+            left.as_slice().unwrap()
+        ));
     }
 
     #[test]

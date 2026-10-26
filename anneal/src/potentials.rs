@@ -20,7 +20,7 @@
 
 use eindir_core::Objective;
 use eindir_core::bounds::Bounds;
-use eindir_core::gradient::Gradient;
+use eindir_core::gradient::{DifferentiableObjective, Gradient};
 use ndarray::{Array1, ArrayView1};
 
 /// A pairwise cluster potential over `n` free points in three dimensions.
@@ -80,6 +80,47 @@ impl PairKind {
                 // V = a^2 - 2a and dV/dr = 2 rho (a - a^2), which vanishes at
                 // r = 1 where a = 1.
                 (a * (a - 2.0), 2.0 * rho * (a - a * a) / r)
+            }
+        }
+    }
+
+    /// `d2V/dr2` and `(dV/dr) / r` at squared separation `r2`.
+    ///
+    /// The two numbers a second-derivative block needs and nothing else. For a
+    /// pair term the exact Hessian of `V(|x_i - x_j|)` is
+    ///
+    /// ```text
+    /// A = V''(r) u u^T + (V'(r)/r) (I - u u^T),   H = [[A, -A], [-A, A]]
+    /// ```
+    ///
+    /// so the radial curvature acts along the pair and the transverse curvature,
+    /// which is what a rigid rotation of the pair costs, is set by the tension
+    /// `V'(r)/r` alone. That second piece is exactly what the stretch-only model
+    /// operator in [`crate::model_hessian`] leaves out.
+    ///
+    /// Lennard-Jones: `V'' = r^-2 (624 r^-12 - 168 r^-6)`, which is written in
+    /// inverse powers so the routine takes no square root.
+    ///
+    /// Morse: with `a = e^{rho (1 - r)}`, `V'' = 2 rho^2 (2 a^2 - a)`.
+    #[inline]
+    pub fn pair_curvature(&self, r2: f64) -> (f64, f64) {
+        match self {
+            PairKind::LennardJones => {
+                let inv2 = 1.0 / r2;
+                let inv6 = inv2 * inv2 * inv2;
+                let inv12 = inv6 * inv6;
+                (
+                    inv2 * (624.0 * inv12 - 168.0 * inv6),
+                    -24.0 * inv2 * (2.0 * inv12 - inv6),
+                )
+            }
+            PairKind::Morse { rho } => {
+                let r = r2.sqrt();
+                let a = (rho * (1.0 - r)).exp();
+                (
+                    2.0 * rho * rho * (2.0 * a * a - a),
+                    2.0 * rho * (a - a * a) / r,
+                )
             }
         }
     }
@@ -191,6 +232,39 @@ impl Gradient<f64> for PairPotential {
     }
 }
 
+impl DifferentiableObjective<f64> for PairPotential {
+    fn value_and_gradient(&self, x: ArrayView1<f64>) -> (f64, Array1<f64>) {
+        PairPotential::value_and_gradient(self, x)
+    }
+}
+
+mod binary_lj;
+mod gmin_tip4p;
+mod tip4p;
+pub use binary_lj::BinaryLennardJones;
+pub use gmin_tip4p::{
+    C6 as GMIN_TIP4P_C6, C12 as GMIN_TIP4P_C12, COULOMB as GMIN_TIP4P_COULOMB, GminTip4p,
+    block_from_interleaved_gmin, energy_ohh, gmin_water_geometry, interleaved_gmin_from_block,
+    reference_sites as gmin_tip4p_sites, rigid_from_ohh,
+};
+// The rigid orientation move composes through this name. The helper
+// stays on the chart so that move and the potential share one Rodrigues
+// product. A target that does not include the move still has to compile.
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use tip4p::compose_rotation;
+pub use tip4p::{
+    COULOMB, EPSILON, HOH_DEG, Q_H, Q_M, R_OH, R_OM, SIGMA, Tip4pCluster, fold_rotation_vectors,
+    jorgensen_dimer, random_cluster as random_tip4p_cluster, wales_hodges_minimum,
+};
+
+impl crate::pes_exploration::PesSurface for PairPotential {
+    type Error = std::convert::Infallible;
+
+    fn evaluate(&self, coordinates: ArrayView1<f64>) -> Result<(f64, Array1<f64>), Self::Error> {
+        Ok(self.value_and_gradient(coordinates))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,5 +349,51 @@ mod tests {
         assert_eq!(g, p.grad(x.view()));
         assert_eq!(Objective::dim(&p), 12);
         assert_eq!(Gradient::dim(&p), 12);
+    }
+
+    /// A half turn used to come back on the x axis, because the skew part
+    /// of the matrix vanishes and the old recovery ignored the axis.
+    #[test]
+    fn a_half_turn_about_y_keeps_its_axis() {
+        let pi = std::f64::consts::PI;
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let composed = compose_rotation(identity, [0.0, pi, 0.0]);
+        assert!(composed[0].abs() < 1e-8, "{composed:?}");
+        assert!(composed[2].abs() < 1e-8, "{composed:?}");
+        assert!(
+            (composed[1].abs() - pi).abs() < 1e-8,
+            "half turn about y came back as {composed:?}"
+        );
+    }
+
+    /// The composed vector has to rotate a point the same way as applying
+    /// the increment after the original rotation.
+    #[test]
+    fn composed_rotation_matches_the_matrix_product() {
+        let omega = [0.35, -0.2, 0.55];
+        let increment = super::tip4p::rotation_matrix([0.4, 0.15, -0.25]);
+        let composed = compose_rotation(increment, omega);
+        let point = [0.2, -0.7, 1.1];
+        let expected = super::tip4p::mat_vec(
+            increment,
+            super::tip4p::mat_vec(super::tip4p::rotation_matrix(omega), point),
+        );
+        let got = super::tip4p::mat_vec(super::tip4p::rotation_matrix(composed), point);
+        for (left, right) in got.iter().zip(expected.iter()) {
+            assert!(
+                (left - right).abs() < 1e-9,
+                "composed {got:?} against product {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pair_potential_is_the_atomistic_pes_surface() {
+        let p = PairPotential::lennard_jones(3);
+        let x = Array1::from(vec![0.0, 0.0, 0.0, 1.1, 0.0, 0.0, 0.55, 0.95, 0.0]);
+        let expected = p.value_and_gradient(x.view());
+        let observed = crate::pes_exploration::PesSurface::evaluate(&p, x.view()).unwrap();
+
+        assert_eq!(observed, expected);
     }
 }

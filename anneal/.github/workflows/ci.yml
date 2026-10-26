@@ -2,12 +2,21 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
+
+env:
+  # Every feature a runner can satisfy that gates code today.
+  # `lammps` is excluded because its build script requires
+  # LAMMPS_LIB_DIR pointing at a liblammps no runner installs, so
+  # --all-features cannot resolve here. `nng-transport` is excluded
+  # because it gates no source at all yet and its dependency builds
+  # the nng C library through cmake; put it back the day it does.
+  CI_FEATURES: ira,graphkey,featomic,vesin-nl,bank-rpc,capi,python,rgpot-ex
 
 jobs:
   lint:
@@ -23,19 +32,108 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # `vendor/nng` and `vendor/nng-sys` are workspace-excluded path
+      # dependencies. `cargo fmt --all` still walks every path dependency,
+      # and stable rustfmt rewrites that tree: its rustfmt.toml asks for
+      # nightly options, and the `ignore` key is unstable on stable.
+      # Format workspace members only. Do not reformat the vendored sources.
       - name: cargo fmt
-        run: cargo fmt --all -- --check
+        run: cargo fmt -- --check
+
+      - name: cargo clippy (default features)
+        run: cargo clippy --all-targets -- -D warnings
+
+      # `cargo package` writes anneal-core-${version}.crate and verifies
+      # it. The next step extracts that crate, drops the development
+      # cargo config and the lockfile, and checks the default features
+      # plus `rgsaddle,python` against crates.io.
+      - name: Package the crate
+        run: cargo package
+
+      - name: Check packaged default features against crates.io
+        shell: bash
+        run: |
+          set -euo pipefail
+          meta=$(cargo metadata --format-version 1 --no-deps)
+          read -r target version < <(python3 -c 'import json,sys; m=json.loads(sys.argv[1]); pkg=next(p for p in m["packages"] if p["name"]=="anneal-core"); print(m["target_directory"], pkg["version"])' "$meta")
+          crate="${target}/package/anneal-core-${version}.crate"
+          test -f "$crate"
+          work=$(mktemp -d)
+          tar -xzf "$crate" -C "$work"
+          pkg=$(find "$work" -mindepth 1 -maxdepth 1 -type d)
+          test -d "$pkg"
+          rm -rf "$pkg/.cargo"
+          rm -f "$pkg/Cargo.lock"
+          (
+            cd "$pkg"
+            cargo generate-lockfile
+            cargo check --locked
+            cargo check --locked --features rgsaddle,python
+          )
+
+      - name: Checkout Vesin
+        uses: actions/checkout@v6
+        with:
+          repository: Luthaf/vesin
+          ref: 5ac39b6e57a8f00c717f08c83f93ee4746d6e471
+          path: .ci/vesin
+          persist-credentials: false
+
+      - name: Checkout IRA
+        uses: actions/checkout@v6
+        with:
+          repository: mammasmias/IterativeRotationsAssignments
+          ref: 2b2fc312569a5a50183ca82b2f260ebaaf87c508
+          path: .ci/ira
+          persist-credentials: false
+
+      - name: Build all-feature dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gfortran liblapack-dev
+          cmake -S .ci/ira -B .ci/ira/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_Fortran_COMPILER=gfortran
+          cmake --build .ci/ira/build --parallel 2
+          test -f .ci/ira/lib/libira.so
+          echo "VESIN_SRC=$GITHUB_WORKSPACE/.ci/vesin" >> "$GITHUB_ENV"
+          echo "IRA_LIB_DIR=$GITHUB_WORKSPACE/.ci/ira/lib" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/.ci/ira/lib:${LD_LIBRARY_PATH:-}" \
+            >> "$GITHUB_ENV"
 
       - name: cargo clippy
-        run: cargo clippy --all-features --all-targets -- -D warnings
+        run: cargo clippy --features "$CI_FEATURES" --all-targets -- -D warnings
+
+      - name: Install Cocogitto
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cocogitto
 
       - name: Conventional commits check
-        uses: cocogitto/cocogitto-action@v3
+        shell: bash
+        env:
+          COG_FROM: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          COG_TO: ${{ github.sha }}
+        run: |
+          if [[ -z "$COG_FROM" || "$COG_FROM" =~ ^0+$ ]] || \
+             ! git cat-file -e "$COG_FROM^{commit}"; then
+            COG_FROM=$(git rev-parse "$COG_TO^")
+          fi
+          cog check "$COG_FROM..$COG_TO"
 
       - name: Audit for large files
-        uses: HaoZeke/large-file-auditor@v0.1.0
-        with:
-          file-size-threshold: "1M"
+        shell: bash
+        run: |
+          oversized=$(
+            git rev-list --objects --all |
+              git cat-file --batch-check='%(objecttype) %(objectsize) %(objectname) %(rest)' |
+              awk '$1 == "blob" && $2 > 1048576'
+          )
+          if [[ -n "$oversized" ]]; then
+            printf 'Git history contains blobs larger than 1 MiB:\n%s\n' "$oversized" >&2
+            exit 1
+          fi
 
   test:
     name: Test (${{ matrix.os }}, py ${{ matrix.python-version }})
@@ -52,9 +150,99 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
+
+      # ubuntu-latest keeps Android, .NET, Conda, browsers, and the
+      # toolcache on a disk that only guarantees about 14 GiB free.
+      # The test job then links a default-feature target and a second
+      # one for CI_FEATURES. The feature link died with no space left
+      # after the default suite had passed. Those preinstalled trees
+      # are unused here. Python stays; setup-python just installed it.
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /usr/share/miniconda \
+            /usr/local/share/vcpkg \
+            /usr/local/.ghcup \
+            /opt/ghc \
+            /usr/share/swift \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium \
+            /usr/local/share/chromedriver-linux64 \
+            /usr/local/share/edge_driver \
+            /usr/local/share/gecko_driver \
+            /opt/google \
+            /opt/microsoft \
+            /opt/az \
+            /usr/lib/jvm \
+            /home/linuxbrew
+          if [[ -d /opt/hostedtoolcache ]]; then
+            find /opt/hostedtoolcache -mindepth 1 -maxdepth 1 ! -name Python \
+              -exec sudo rm -rf {} +
+          fi
+          if command -v docker >/dev/null 2>&1; then
+            sudo docker image prune --all --force || true
+          fi
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout Vesin
+        uses: actions/checkout@v6
+        with:
+          repository: Luthaf/vesin
+          ref: 5ac39b6e57a8f00c717f08c83f93ee4746d6e471
+          path: .ci/vesin
+          persist-credentials: false
+
+      - name: Checkout IRA
+        uses: actions/checkout@v6
+        with:
+          repository: mammasmias/IterativeRotationsAssignments
+          ref: 2b2fc312569a5a50183ca82b2f260ebaaf87c508
+          path: .ci/ira
+          persist-credentials: false
+
+      - name: Build all-feature dependencies
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gfortran liblapack-dev
+            fortran=gfortran
+            lapack=Generic
+          else
+            for candidate in gfortran gfortran-15 gfortran-14 gfortran-13; do
+              if command -v "$candidate" >/dev/null 2>&1; then
+                fortran=$candidate
+                break
+              fi
+            done
+            test -n "${fortran:-}"
+            lapack=Apple
+          fi
+          cmake -S .ci/ira -B .ci/ira/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_Fortran_COMPILER="$fortran" \
+            -DBLA_VENDOR="$lapack"
+          cmake --build .ci/ira/build --parallel 2
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            test -f .ci/ira/lib/libira.so
+            echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/.ci/ira/lib:${LD_LIBRARY_PATH:-}" \
+              >> "$GITHUB_ENV"
+          else
+            test -f .ci/ira/lib/libira.dylib
+            echo "DYLD_FALLBACK_LIBRARY_PATH=$GITHUB_WORKSPACE/.ci/ira/lib:${DYLD_FALLBACK_LIBRARY_PATH:-}" \
+              >> "$GITHUB_ENV"
+          fi
+          echo "VESIN_SRC=$GITHUB_WORKSPACE/.ci/vesin" >> "$GITHUB_ENV"
+          echo "IRA_LIB_DIR=$GITHUB_WORKSPACE/.ci/ira/lib" >> "$GITHUB_ENV"
 
       - name: cargo test
         if: runner.os != 'macOS'
@@ -68,26 +256,43 @@ jobs:
           --config 'target.aarch64-apple-darwin.rustflags=["-C","link-arg=-undefined","-C","link-arg=dynamic_lookup"]'
           test
 
-      - name: cargo test --all-features
+      # Feature flags stamp new hashes on the same test binaries and
+      # examples. Keeping the default-feature target filled the disk
+      # during the second link.
+      - name: cargo clean (before feature tests)
         if: runner.os != 'macOS'
-        run: cargo test --all-features
+        run: cargo clean
 
-      - name: cargo test --all-features (macOS)
+      - name: cargo test (all satisfiable features)
+        if: runner.os != 'macOS'
+        run: cargo test --features "$CI_FEATURES"
+
+      - name: cargo test (all satisfiable features, macOS)
         if: runner.os == 'macOS'
         run: >-
           cargo
           --config 'target.x86_64-apple-darwin.rustflags=["-C","link-arg=-undefined","-C","link-arg=dynamic_lookup"]'
           --config 'target.aarch64-apple-darwin.rustflags=["-C","link-arg=-undefined","-C","link-arg=dynamic_lookup"]'
-          test --all-features
+          test --features "$CI_FEATURES"
+
+      # maturin develop builds the dev profile and cannot reuse the
+      # opt-level 2 test artifacts. Drop them before the wheel.
+      - name: cargo clean (before the wheel)
+        if: runner.os != 'macOS'
+        run: cargo clean
 
       - name: Create virtualenv
         shell: bash
         run: python -m venv .venv
 
-      - name: Install maturin + pytest
+      # The array-API loss and setting tests skip without array-api-strict,
+      # so the step stops here if it does not import. It asks only for numpy,
+      # unpinned, so the main suite still runs on the newest numpy.
+      - name: Install maturin + pytest + array-api-strict
         run: |
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install "maturin>=1.5,<2" pytest numpy
+          .venv/bin/python -m pip install "maturin>=1.5,<2" pytest numpy array-api-strict
+          .venv/bin/python -c "import array_api_strict"
 
       - name: maturin develop
         run: .venv/bin/python -m maturin develop --features python --pip-path .venv/bin/pip3
@@ -101,6 +306,27 @@ jobs:
           .venv/bin/python -m pip install jupytext nbconvert nbclient ipykernel
           .venv/bin/python -m jupytext --to ipynb --execute --output - \
             examples/notebooks/01_quickstart.md > /dev/null
+
+      # The tests that drive a real ChemFit Fitter skip without ChemFit. It
+      # pins numpy<2.4, so it goes in only after the steps above have run on
+      # the newest numpy. Its next branch has no release, hence the commit.
+      # The ChemFit tests hold array-API rows too, so each step checks again
+      # that array-api-strict imports after ChemFit has moved numpy.
+      - name: pytest (ChemFit 3.1.1, ask/tell)
+        run: |
+          .venv/bin/python -m pip install "chemfit==3.1.1"
+          .venv/bin/python -c "from chemfit.fitter import Fitter; assert hasattr(Fitter, 'tell')"
+          .venv/bin/python -c "import array_api_strict"
+          .venv/bin/python -m pytest pytest/test_chemfit*.py
+
+      - name: pytest (ChemFit next, evaluate/step)
+        run: |
+          .venv/bin/python -m pip uninstall --yes chemfit
+          .venv/bin/python -m pip install \
+            "chemfit @ git+https://github.com/MSallermann/chemfit@37dcfe69c118419d040a0d7f3bf8304d52b569e2"
+          .venv/bin/python -c "from chemfit.fitter import Fitter; assert hasattr(Fitter, 'step')"
+          .venv/bin/python -c "import array_api_strict"
+          .venv/bin/python -m pytest pytest/test_chemfit*.py
 
   ffi-smoke:
     name: FFI smoke (linux + cargo-c + valgrind)

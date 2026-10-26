@@ -49,7 +49,7 @@ fn finite_diff_gradient_matches_analytic_at_zero() {
     for &g_i in grad.iter() {
         let g: f64 = g_i;
         assert!(g.is_finite());
-        assert!((g - 2.5).abs() < 1e-3, "FD gradient {} far from 2.5", g);
+        assert!((g - 2.5).abs() < 1e-3, "FD gradient {g} far from 2.5");
     }
 }
 
@@ -119,8 +119,7 @@ fn hmc_sa_acceptance_in_unit_interval() {
     let rate = accepted as f64 / total as f64;
     assert!(
         rate > 0.0 && rate <= 1.0,
-        "HMC-SA acceptance rate {} out of [0, 1]",
-        rate
+        "HMC-SA acceptance rate {rate} out of [0, 1]",
     );
     // Suppress unused-import warning when Metropolis is not directly named.
     let _ = std::any::type_name::<Metropolis>();
@@ -140,6 +139,21 @@ fn hmc_sampler_can_start_from_supplied_position() {
 
     assert_eq!(state.cur.pos, x0);
     assert!(state.cur.val < -78.0);
+}
+
+#[test]
+fn hmc_sampler_clips_an_out_of_bounds_initial_position() {
+    let obj = StybTang2D::new();
+    let grad = FiniteDiffGradient::new(StybTang2D::new());
+    let cool = LogCool::new(5.0_f64, 2.0);
+    let integrator = OmelyanIntegrator::new(0.05, 5, 5.0);
+    let sampler = HmcSaSampler::new(obj, grad, cool, integrator)
+        .with_initial_pos(Array1::from_vec(vec![9.0, -9.0]));
+    let mut rng = rand::rngs::StdRng::seed_from_u64(4);
+
+    let state = sampler.initial_state(&mut rng);
+
+    assert_eq!(state.cur.pos.to_vec(), vec![5.0, -5.0]);
 }
 
 #[test]

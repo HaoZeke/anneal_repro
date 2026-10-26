@@ -152,8 +152,7 @@ fn dump_xyz(path: &str, x: ArrayView1<f64>, e: f64) {
     }
 }
 
-fn load_xyz(path: &str) -> Array1<f64> {
-    let text = std::fs::read_to_string(path).expect(path);
+fn coords_from_text(text: &str) -> Array1<f64> {
     let mut vals = Vec::new();
     for line in text.lines() {
         let t = line.trim();
@@ -165,10 +164,10 @@ fn load_xyz(path: &str) -> Array1<f64> {
         if parts.len() < start + 3 {
             continue;
         }
-        if let Ok(_n) = parts[0].parse::<usize>() {
-            if parts.len() == 1 {
-                continue;
-            }
+        if let Ok(_n) = parts[0].parse::<usize>()
+            && parts.len() == 1
+        {
+            continue;
         }
         for k in 0..3 {
             if let Ok(v) = parts[start + k].parse::<f64>() {
@@ -176,11 +175,61 @@ fn load_xyz(path: &str) -> Array1<f64> {
             }
         }
     }
-    assert_eq!(vals.len(), 225, "{path} has {} coords, want 225", vals.len());
+    assert_eq!(vals.len(), 225, "xyz has {} coords, want 225", vals.len());
     Array1::from(vals)
 }
 
+fn load_xyz(path: &str) -> Array1<f64> {
+    let text = std::fs::read_to_string(path).expect(path);
+    coords_from_text(&text)
+}
+
+fn run_floor_search(hops: usize, seeds: u64) {
+    let raw = coords_from_text(include_str!("../tests/fixtures/lj75_ico.xyz"));
+    let (e0, x0) = relax(raw.view(), 800);
+    let bond = anneal_core::lattice::nearest_neighbour_scale(x0.view());
+    println!(
+        "{{\"kind\":\"floor_start\",\"energy\":{e0:.9},\"energy_6\":{e0:.6},\"hops\":{hops},\"bond\":{bond:.6}}}"
+    );
+    let mut best_e = e0;
+    for seed in 1u64..=seeds.max(1) {
+        let e = anneal_core::methods::floor_exit::search(
+            x0.view(),
+            bond,
+            hops,
+            seed,
+            |v| lj(v),
+            |v| relax(v, 600).1,
+        );
+        if e < best_e {
+            best_e = e;
+        }
+        println!("{{\"kind\":\"floor_seed\",\"seed\":{seed},\"start\":{e0:.9},\"best\":{e:.9}}}");
+        let floor = (e0 * 1.0e6).round() / 1.0e6;
+        if best_e < floor {
+            break;
+        }
+    }
+    let floor = (e0 * 1.0e6).round() / 1.0e6;
+    println!(
+        "{{\"kind\":\"floor_exit\",\"start\":{e0:.9},\"best\":{best_e:.9},\"below_start\":{}}}",
+        best_e < floor
+    );
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("search") {
+        let hops = std::env::args()
+            .nth(2)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(anneal_core::hypersphere::default_cover_size);
+        let seeds = std::env::args()
+            .nth(3)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        run_floor_search(hops, seeds);
+        return;
+    }
     let path = std::env::args().nth(1);
     let (e0, x0) = if let Some(ref p) = path {
         if std::path::Path::new(p).is_file() {
@@ -204,13 +253,7 @@ fn main() {
     let p = fivefold_probe(x0.view(), RMSD);
     println!(
         "probe d5 {:.6} n_axes {} residual_rms {:.6} gated {} pentagon {} top5 {:.3} top12 {:.3}",
-        p.d5,
-        p.n_axes,
-        p.residual_rms,
-        p.gated,
-        p.used_pentagon,
-        p.top5_share,
-        p.top12_share
+        p.d5, p.n_axes, p.residual_rms, p.gated, p.used_pentagon, p.top5_share, p.top12_share
     );
     #[cfg(feature = "featomic")]
     {
@@ -260,11 +303,11 @@ fn main() {
             );
         }
     }
-    if let Some(ref pth) = path {
-        if !std::path::Path::new(pth).is_file() {
-            dump_xyz(pth, x0.view(), e0);
-            println!("wrote {pth}");
-        }
+    if let Some(ref pth) = path
+        && !std::path::Path::new(pth).is_file()
+    {
+        dump_xyz(pth, x0.view(), e0);
+        println!("wrote {pth}");
     }
     println!("trial 1");
     let mut rng1 = StdRng::seed_from_u64(1);
@@ -381,7 +424,7 @@ fn main() {
             em - e0
         );
         // Always take the shipped hop quench. From melt, downhill is free.
-        let mut e = em;
+        let mut e: f64;
         let mut x = xm.clone();
         let mut best = em;
         let mut n_marks = 0usize;
@@ -413,9 +456,7 @@ fn main() {
             if c == "below_ico" || c == "marks" {
                 n_below += 1;
             }
-            println!(
-                "melt_walk {hop} e {e:.9} class {c} best {best:.9}"
-            );
+            println!("melt_walk {hop} e {e:.9} class {c} best {best:.9}");
         }
         println!(
             "melt_walk_summary marks {n_marks}/40 ico {n_ico}/40 below {n_below}/40 best {best:.9}"
@@ -459,9 +500,7 @@ fn main() {
             if c == "below_ico" || c == "marks" {
                 n_below += 1;
             }
-            println!(
-                "melt_mh {hop} e {e:.9} acc {acc} class {c} best {best:.9}"
-            );
+            println!("melt_mh {hop} e {e:.9} acc {acc} class {c} best {best:.9}");
         }
         println!(
             "melt_mh_summary acc {acc_n}/40 marks {n_marks}/40 ico {n_ico}/40 below {n_below}/40 best {best:.9}"
@@ -501,9 +540,7 @@ fn main() {
                 n_below += 1;
             }
             if hop % 5 == 4 || c == "marks" || c == "below_ico" {
-                println!(
-                    "melt_bh {hop} e {e:.9} acc {acc} class {c} best {best:.9}"
-                );
+                println!("melt_bh {hop} e {e:.9} acc {acc} class {c} best {best:.9}");
             }
         }
         println!(
@@ -542,9 +579,7 @@ fn main() {
                 landed_ico += 1;
             }
             if hop % 5 == 4 || c == "marks" || c == "below_ico" {
-                println!(
-                    "melt_rec {hop} e {e:.9} acc {acc} class {c} best {best:.9}"
-                );
+                println!("melt_rec {hop} e {e:.9} acc {acc} class {c} best {best:.9}");
             }
         }
         println!(

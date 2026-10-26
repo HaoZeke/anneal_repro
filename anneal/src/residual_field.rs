@@ -59,7 +59,9 @@ impl ResidualField {
     /// Observe class `i` at energy `e` and count one unit of effort.
     pub fn observe(&mut self, i: usize, e: f64) {
         self.resize(i + 1);
-        self.y[i] = e;
+        if !self.y[i].is_finite() || e < self.y[i] {
+            self.y[i] = e;
+        }
         self.effort[i] += 1.0;
         self.invalidate();
     }
@@ -71,7 +73,7 @@ impl ResidualField {
         }
         self.resize(a.max(b) + 1);
         let (u, v) = if a < b { (a, b) } else { (b, a) };
-        if !self.edges.iter().any(|&e| e == (u, v)) {
+        if !self.edges.contains(&(u, v)) {
             self.edges.push((u, v));
             self.invalidate();
         }
@@ -267,5 +269,17 @@ mod tests {
             mean[0],
             mean[1]
         );
+    }
+
+    #[test]
+    fn repeated_observations_retain_the_lowest_floor_and_count_effort() {
+        let mut f = ResidualField::new();
+        f.observe(0, -10.0);
+        f.observe(0, -8.0);
+
+        assert_eq!(f.y[0], -10.0);
+        assert_eq!(f.effort[0], 2.0);
+        let (mean, _) = f.posterior().expect("observed node has a posterior");
+        assert!((mean[0] + 8.0).abs() < 1e-12);
     }
 }

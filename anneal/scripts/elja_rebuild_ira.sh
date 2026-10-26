@@ -28,7 +28,7 @@ if [[ ! -e $GCCLIB/libgfortran.so.5 || ! -e $GCCLIB/libquadmath.so.0 ]]; then
   echo "missing gfortran/quadmath under $GCCLIB" >&2
   exit 1
 fi
-echo "gfortran=$(gfortran --version | head -1)"
+echo "gfortran=$(gfortran --version | awk 'NR == 1 { print }')"
 # Do not `make clean` the live lib/: HQ tasks keep the inode open and
 # NFS leaves a .nfs* that makes `rm -rf lib` fail.
 rm -rf "$IRA/src/Obj"
@@ -37,7 +37,7 @@ mkdir -p "$IRA/src/Obj" "$IRA/include" "$IRA/lib"
 # Portable ISA: Intel and AMD compute share this .so.
 FFLAGS="-fPIC -cpp -O3 -ffree-line-length-512 -funroll-loops -B${SYS}"
 cd "$IRA/src"
-LIBLAPACK= make shlib FFLAGS="$FFLAGS"
+LIBLAPACK='' make shlib FFLAGS="$FFLAGS"
 # Relink with rpath; write a new inode so mapped tasks keep the old file.
 gfortran -B"$SYS" -o "$IRA/lib/libira.so.new" -shared \
   -J"$IRA/include" -I"$IRA/include" \
@@ -48,11 +48,11 @@ mv -f "$IRA/lib/libira.so.new" "$IRA/lib/libira.so"
 ln -sfn "$IRA/lib/libira.so" "$IRA/src/libira.so"
 echo "=== ldd libira.so ==="
 ldd "$IRA/lib/libira.so"
-if ldd "$IRA/lib/libira.so" | grep -q "not found"; then
+if ldd "$IRA/lib/libira.so" | grep -F "not found" >/dev/null; then
   echo "libira still has unresolved deps" >&2
   exit 1
 fi
-if ldd "$IRA/lib/libira.so" | grep -q flexiblas; then
+if ldd "$IRA/lib/libira.so" | grep -F flexiblas >/dev/null; then
   echo "libira still needs FlexiBLAS" >&2
   exit 1
 fi

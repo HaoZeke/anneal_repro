@@ -17,20 +17,36 @@ pub mod activation;
 #[cfg(feature = "graphkey")]
 pub mod archive_search;
 pub mod bank;
+/// Box search split on gradient (hop-and-quench vs values-only portfolio).
+pub mod box_hopping;
 /// Basin hopping over quenched minima with a basin-keyed bias.
 pub mod cluster_hopping;
 pub mod cluster_search;
 /// Population resampled by estimated probability of improvement.
 pub mod committor_pop;
 pub mod csa_cluster;
+pub mod ensemble;
 /// Archive-ratcheted exploration of the minima network.
 #[cfg(feature = "graphkey")]
 pub mod ffs;
+/// Cover, minimum-mode climb, and plain quench from one starting structure.
+pub mod floor_exit;
+/// Spectral referee over the explored landscape's transition graph.
+pub mod landscape_graph;
+/// Lattice-searching chains pooling their funnel bottoms in one bank.
+pub mod lattice_ensemble;
+/// Dynamic lattice search with a counted quench, for Lennard-Jones clusters.
+pub mod lattice_search;
 pub mod minima_hopping;
 /// Nested search: population under a descending energy ceiling.
 pub mod nested;
+/// Umbrella bridges between two catalog minima in descriptor space.
+pub mod neus_bridge;
+/// Rigid-body record tolerance and the hop count for a reseed.
+pub mod rigid_quench;
 /// Cut-and-splice mixing of two quenched clusters.
 pub mod splice;
+pub mod two_phase;
 #[cfg(feature = "graphkey")]
 pub use archive_search::{Archive, ArchiveOutcome, archive_search};
 pub mod additive_independence;
@@ -38,7 +54,11 @@ pub mod amsa;
 pub mod bayesian_mixing;
 pub mod bayesian_pilot;
 pub mod bfwt;
+/// Resumable box-constrained CMA-ES with BIPOP restart planning.
+pub mod cma_es;
 pub mod dmc_population;
+/// Resumable projected BFGS on finite-difference gradients.
+pub mod fd_bfgs;
 /// Target-free Feynman--Kac reconfiguration for cooperative search chains.
 pub mod feynman_kac;
 pub mod gle_langevin;
@@ -46,6 +66,8 @@ pub mod gpmd;
 pub mod local_polish;
 pub mod mcmc_sa;
 pub mod parallel_tempering;
+/// Hukushima–Iba population annealing with Machta's ESS temperature step.
+pub mod population_annealing;
 pub mod portfolio;
 pub mod regime;
 pub mod routing_probe;
@@ -53,6 +75,8 @@ pub mod sketchmap;
 pub mod tpe;
 pub mod tps_shoot;
 /// Quasi-Newton relaxation whose curvature persists between calls.
+///
+/// Handle around [`rgmin::Lbfgs`].
 pub mod warm_lbfgs;
 
 pub use additive_independence::{AdditiveIndependenceResult, additive_independence_sa};
@@ -60,11 +84,19 @@ pub use amsa::{AmsaResult, amsa_optimize};
 pub use bayesian_mixing::{BayesianMixingResult, BayesianMixingSampler};
 pub use bayesian_pilot::{
     LaplacePosterior, PilotObservation, PilotPrior, Q_V_MAX, Q_V_MIN, TARGET_ACCEPT_RATE,
-    fit_laplace, pilot_draws, pilot_draws_qmc,
+    empirical_prior_from_observations, fit_laplace, fit_laplace_skew_corrected, pilot_draws,
+    pilot_draws_qmc,
 };
 pub use bfwt::{
     BfwtMode, BfwtResult, EULER_E, THETA_STAR as BFWT_THETA_STAR, bfwt_optimize,
     budget_feasible_temp, t_des, t_hi, t_lo, window_nonempty,
+};
+pub use box_hopping::{
+    BoxCoverageConfig, BoxEnsembleConfig, BoxEnsembleResult, BoxEscape, CoverageDecisionStats,
+    CoverageStats, EnsembleHopResult, GleEscapeConfig, box_ensemble_optimize,
+    box_ensemble_optimize_with_coverage, box_values_ensemble_optimize,
+    box_values_ensemble_optimize_with_coverage, ensemble_hop_optimize,
+    ensemble_hop_optimize_with_config,
 };
 pub use dmc_population::{
     DEFAULT_BETA0, DEFAULT_STEPS_PER_CONTROL, DEFAULT_TARGET_WALKERS, DmcPopulationResult,
@@ -81,13 +113,15 @@ pub use gpmd::{
 };
 pub use local_polish::{
     LocalPolishResult, QmcPolishResult, projected_gradient_polish, qmc_best1bin_scout,
-    qmc_gsa_global_search, qmc_projected_gradient_polish, qmc_trust_region_poll,
-    shifted_qmc_projected_gradient_polish,
+    qmc_gsa_global_search, qmc_gsa_global_search_from, qmc_projected_gradient_polish,
+    qmc_trust_region_poll, shifted_qmc_projected_gradient_polish,
 };
 pub use mcmc_sa::{GelmanRubin, MultiChainResult, MultiChainSampler, MultiChainState};
 pub use parallel_tempering::{ParallelTemperingSampler, PtChainState, PtResult, geometric_ladder};
 pub use portfolio::{
-    ArmStat, PortfolioPolicy, PortfolioResult, portfolio_optimize, portfolio_optimize_with_policy,
+    ArmStat, PortfolioEnsembleConfig, PortfolioEnsembleResult, PortfolioPolicy, PortfolioResult,
+    portfolio_ensemble_optimize, portfolio_optimize, portfolio_optimize_from,
+    portfolio_optimize_seeded, portfolio_optimize_with_policy, portfolio_values_ensemble_optimize,
 };
 pub use regime::{
     OptimizationRegime, ProblemFeatures, RegimeError, arm_prior_boost, arm_slice_multiplier,

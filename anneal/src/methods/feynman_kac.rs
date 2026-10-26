@@ -1,11 +1,14 @@
 //! Target-free Feynman--Kac reconfiguration for cooperative search chains.
 //!
 //! A search epoch supplies one validated representative per chain. The
-//! selection potential combines within-epoch energy rank, descriptor novelty,
-//! and census scarcity. Systematic resampling keeps the chain population
-//! fixed, while a family cap prevents a single observed funnel from occupying
-//! every slot. This is a population-management operator, not a Green-function
-//! approximation and not an electronic-structure convergence claim.
+//! selection potential combines within-epoch energy rank, packing-histogram
+//! novelty, census scarcity, and graph-field uncertainty. Systematic
+//! resampling keeps the chain population fixed,
+//! while a family cap prevents a single observed funnel from occupying every
+//! slot. Transition-network inference is diagnostic output rather than
+//! population evidence. This is a population-management operator, not a
+//! Green-function approximation and not an electronic-structure convergence
+//! claim.
 
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
@@ -74,33 +77,26 @@ pub struct BasinEvidence {
 impl BasinEvidence {
     /// Construct evidence from ranks in `[0, 1]`.
     ///
-    /// Lower energy rank is better. Higher novelty and scarcity ranks are
-    /// better. Ranks keep selection pressure independent of energy units and
-    /// cluster-size-dependent energy scale.
+    /// Lower energy rank is better. Higher novelty, scarcity, and
+    /// graph-field uncertainty ranks are better. Ranks keep selection
+    /// pressure independent of energy units and cluster-size-dependent
+    /// energy scale.
     pub fn new(
         energy_rank: f64,
         novelty_rank: f64,
         scarcity_rank: f64,
+        uncertainty_rank: f64,
     ) -> Result<Self, ReconfigurationError> {
         validate_rank("energy", energy_rank)?;
         validate_rank("novelty", novelty_rank)?;
         validate_rank("scarcity", scarcity_rank)?;
+        validate_rank("uncertainty", uncertainty_rank)?;
         Ok(Self {
             energy_rank,
             novelty_rank,
             scarcity_rank,
-            uncertainty_rank: 0.0,
+            uncertainty_rank,
         })
-    }
-
-    /// Attach a latent-Gaussian transition-field uncertainty rank.
-    pub fn with_uncertainty_rank(
-        mut self,
-        uncertainty_rank: f64,
-    ) -> Result<Self, ReconfigurationError> {
-        validate_rank("uncertainty", uncertainty_rank)?;
-        self.uncertainty_rank = uncertainty_rank;
-        Ok(self)
     }
 
     /// Within-epoch energy rank, where zero is best.
@@ -118,7 +114,10 @@ impl BasinEvidence {
         self.scarcity_rank
     }
 
-    /// GMRF posterior-uncertainty rank, where one is least certain.
+    /// Graph-field uncertainty rank, where one is least certain.
+    ///
+    /// The raw score is the catalogue residual `variance / (1 + effort)`.
+    /// This rank is that score ordered across the epoch.
     pub fn uncertainty_rank(self) -> f64 {
         self.uncertainty_rank
     }
@@ -131,17 +130,19 @@ pub struct PopulationMember {
     energy: f64,
     novelty: f64,
     basin_visits: f64,
-    residual_uncertainty: f64,
+    /// Graph-field score `variance / (1 + effort)`, before ranking.
+    uncertainty: f64,
 }
 
 impl PopulationMember {
-    /// Construct one member from fresh energy, descriptor novelty, and the
-    /// exact visit count of its immutable census basin.
+    /// Construct one member from fresh energy, packing-histogram novelty,
+    /// the visit count of its census basin, and the graph-field score.
     pub fn new(
         replica: u32,
         energy: f64,
         novelty: f64,
         basin_visits: f64,
+        uncertainty: f64,
     ) -> Result<Self, ReconfigurationError> {
         if !energy.is_finite() {
             return Err(ReconfigurationError::InvalidParameter {
@@ -161,32 +162,19 @@ impl PopulationMember {
                 value: basin_visits,
             });
         }
+        if !uncertainty.is_finite() || uncertainty < 0.0 {
+            return Err(ReconfigurationError::InvalidParameter {
+                field: "member_uncertainty",
+                value: uncertainty,
+            });
+        }
         Ok(Self {
             replica,
             energy,
             novelty,
             basin_visits,
-            residual_uncertainty: 0.0,
+            uncertainty,
         })
-    }
-
-    /// Construct one member with a latent-Gaussian transition-field score.
-    pub fn new_with_uncertainty(
-        replica: u32,
-        energy: f64,
-        novelty: f64,
-        basin_visits: f64,
-        residual_uncertainty: f64,
-    ) -> Result<Self, ReconfigurationError> {
-        if !residual_uncertainty.is_finite() || residual_uncertainty < 0.0 {
-            return Err(ReconfigurationError::InvalidParameter {
-                field: "member_residual_uncertainty",
-                value: residual_uncertainty,
-            });
-        }
-        let mut member = Self::new(replica, energy, novelty, basin_visits)?;
-        member.residual_uncertainty = residual_uncertainty;
-        Ok(member)
     }
 
     /// Replica identity within the isolated ensemble.
@@ -218,6 +206,11 @@ impl RankedPopulationMember {
 ///
 /// Novelty is ranked directly. Scarcity is ranked through inverse exact basin
 /// visits, so a less-visited census basin receives a higher scarcity rank.
+/// Graph-field uncertainty is ranked directly, so a less certain node receives
+/// a higher uncertainty rank. Scores that agree to
+/// [`UNCERTAINTY_RANK_RELATIVE_TOLERANCE`] share a rank: the residual
+/// variance is a solved diagonal, and a symmetric star does not come back
+/// bitwise equal.
 pub fn rank_population(
     members: &[PopulationMember],
 ) -> Result<Vec<RankedPopulationMember>, ReconfigurationError> {
@@ -246,12 +239,13 @@ pub fn rank_population(
         .collect::<Vec<_>>();
     let uncertainty = members
         .iter()
-        .map(|member| member.residual_uncertainty)
+        .map(|member| member.uncertainty)
         .collect::<Vec<_>>();
     let energy_ranks = ascending_fractional_ranks(&energy)?;
     let novelty_ranks = ascending_fractional_ranks(&novelty)?;
     let scarcity_ranks = ascending_fractional_ranks(&scarcity)?;
-    let uncertainty_ranks = ascending_fractional_ranks(&uncertainty)?;
+    let uncertainty_ranks =
+        ascending_fractional_ranks_within(&uncertainty, UNCERTAINTY_RANK_RELATIVE_TOLERANCE)?;
 
     members
         .iter()
@@ -263,11 +257,61 @@ pub fn rank_population(
                     energy_ranks[index],
                     novelty_ranks[index],
                     scarcity_ranks[index],
-                )?
-                .with_uncertainty_rank(uncertainty_ranks[index])?,
+                    uncertainty_ranks[index],
+                )?,
             })
         })
         .collect()
+}
+
+/// Relative tolerance for grouping graph-field scores before ranking.
+///
+/// One part in 1e8. A gap this small is the Cholesky factor, not a
+/// different posterior variance.
+pub const UNCERTAINTY_RANK_RELATIVE_TOLERANCE: f64 = 1e-8;
+
+fn ascending_fractional_ranks_within(
+    values: &[f64],
+    relative: f64,
+) -> Result<Vec<f64>, ReconfigurationError> {
+    if values.is_empty() {
+        return Err(ReconfigurationError::EmptyPopulation);
+    }
+    for &value in values {
+        if !value.is_finite() {
+            return Err(ReconfigurationError::InvalidParameter {
+                field: "rank_input",
+                value,
+            });
+        }
+    }
+    if values.len() == 1 {
+        return Ok(vec![0.0]);
+    }
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    order.sort_by(|&left, &right| values[left].total_cmp(&values[right]));
+    let scale = (values.len() - 1) as f64;
+    let mut ranks = vec![0.0; values.len()];
+    let mut begin = 0;
+    while begin < order.len() {
+        let anchor = values[order[begin]];
+        let mut end = begin + 1;
+        while end < order.len() && uncertainty_scores_match(anchor, values[order[end]], relative) {
+            end += 1;
+        }
+        let average_position = 0.5 * (begin + end - 1) as f64;
+        let rank = average_position / scale;
+        for &index in &order[begin..end] {
+            ranks[index] = rank;
+        }
+        begin = end;
+    }
+    Ok(ranks)
+}
+
+fn uncertainty_scores_match(left: f64, right: f64, relative: f64) -> bool {
+    let scale = left.abs().max(right.abs()).max(relative);
+    (left - right).abs() <= relative * scale
 }
 
 fn validate_rank(field: &'static str, value: f64) -> Result<(), ReconfigurationError> {
@@ -287,7 +331,7 @@ pub struct SelectionCoefficients {
     pub novelty: f64,
     /// Pressure toward census scarcity.
     pub scarcity: f64,
-    /// Pressure toward latent-Gaussian transition-field uncertainty.
+    /// Pressure toward graph-field uncertainty.
     pub uncertainty: f64,
     /// Maximum log-weight difference retained before exponentiation.
     pub log_weight_clip: f64,
@@ -467,13 +511,14 @@ impl PopulationEpochPlan {
 /// Result of submitting one replica's evidence to a synchronous epoch.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EpochSubmissionOutcome {
-    /// The epoch remains open until every configured replica has submitted.
+    /// The epoch remains open until every replica the barrier still requires
+    /// has submitted.
     Pending {
         /// Open synchronization epoch.
         epoch: u64,
         /// Unique replica submissions received.
         submitted: usize,
-        /// Complete population size required.
+        /// Replicas the barrier still waits on.
         required: usize,
     },
     /// All replicas submitted and the immutable parent plan is available.
@@ -496,10 +541,29 @@ pub struct SynchronousPopulation {
     open_epoch: u64,
     submissions: BTreeMap<u32, PopulationMember>,
     completed: BTreeMap<u64, CompletedEpoch>,
+    abstained: BTreeSet<u32>,
+    live: BTreeSet<u32>,
+    /// When set, [`Self::required`] counts [`Self::live`] even if retirement
+    /// has emptied that set, instead of falling back to the configured roster.
+    live_roster: bool,
+    /// Fraction of the required roster whose submissions close an epoch
+    /// once the deadline has passed; one waits for everyone.
+    quorum: f64,
+    /// Coordinator ticks after the first submission of an epoch before the
+    /// quorum may close it; `u64::MAX` never closes short of everyone.
+    deadline_ticks: u64,
+    /// Ticks the coordinator has delivered so far.
+    ticks: u64,
+    /// The epoch and tick at which the open epoch received its first
+    /// submission.
+    first_submission: Option<(u64, u64)>,
 }
 
 impl SynchronousPopulation {
     /// Construct a collector for one isolated ensemble.
+    ///
+    /// The live roster starts empty, so the barrier waits on every configured
+    /// replica until a submit sees a nonempty live set or a replica retires.
     pub fn new(
         replicas: impl IntoIterator<Item = u32>,
         coefficients: SelectionCoefficients,
@@ -530,7 +594,81 @@ impl SynchronousPopulation {
             open_epoch: 0,
             submissions: BTreeMap::new(),
             completed: BTreeMap::new(),
+            abstained: BTreeSet::new(),
+            live: BTreeSet::new(),
+            live_roster: false,
+            quorum: 1.0,
+            deadline_ticks: u64::MAX,
+            ticks: 0,
+            first_submission: None,
         })
+    }
+
+    /// Close epochs on `quorum` of the required roster once `deadline_ticks`
+    /// coordinator ticks have passed since the epoch's first submission.
+    pub fn with_quorum(
+        mut self,
+        quorum: f64,
+        deadline_ticks: u64,
+    ) -> Result<Self, ReconfigurationError> {
+        if !(quorum.is_finite() && quorum > 0.0 && quorum <= 1.0) {
+            return Err(ReconfigurationError::InvalidParameter {
+                field: "quorum",
+                value: quorum,
+            });
+        }
+        self.quorum = quorum;
+        self.deadline_ticks = deadline_ticks;
+        Ok(self)
+    }
+
+    /// Add a replica to the roster at runtime, live from now on.
+    pub fn attach(&mut self, replica: u32) -> Result<(), ReconfigurationError> {
+        if self.replicas.contains(&replica) {
+            return Err(ReconfigurationError::DuplicateReplica { replica });
+        }
+        self.replicas.push(replica);
+        self.live.insert(replica);
+        Ok(())
+    }
+
+    /// Replicas currently counted live, in configured order.
+    pub fn live_replicas(&self) -> Vec<u32> {
+        self.replicas
+            .iter()
+            .copied()
+            .filter(|replica| self.live.contains(replica))
+            .collect()
+    }
+
+    /// Advance the coordinator clock by one tick, closing the open epoch
+    /// when its quorum stands past the deadline.
+    pub fn tick(&mut self) -> Result<Option<EpochSubmissionOutcome>, ReconfigurationError> {
+        self.ticks = self.ticks.saturating_add(1);
+        if !self.quorum_deadline_passed() || !self.quorum_met() {
+            return Ok(None);
+        }
+        let epoch = self.open_epoch;
+        Ok(Some(self.complete_open_epoch(epoch)?))
+    }
+
+    /// Submissions that satisfy the quorum for the open epoch.
+    fn quorum_required(&self) -> usize {
+        let required = self.required();
+        ((self.quorum * required as f64).ceil() as usize).clamp(1, required.max(1))
+    }
+
+    fn quorum_met(&self) -> bool {
+        !self.submissions.is_empty() && self.submissions.len() >= self.quorum_required()
+    }
+
+    fn quorum_deadline_passed(&self) -> bool {
+        match self.first_submission {
+            Some((epoch, tick)) if epoch == self.open_epoch => {
+                self.ticks.saturating_sub(tick) >= self.deadline_ticks
+            }
+            _ => false,
+        }
     }
 
     /// Epoch currently accepting one submission from every replica.
@@ -538,7 +676,165 @@ impl SynchronousPopulation {
         self.open_epoch
     }
 
-    /// Submit one immutable replica representative to an epoch barrier.
+    /// Replicas the open epoch still waits on.
+    ///
+    /// Without a declared live roster the count is the configured population
+    /// minus abstentions. A declared live roster counts live replicas that
+    /// have not abstained, including zero when every live replica has
+    /// retired.
+    fn required(&self) -> usize {
+        if self.live_roster {
+            self.live
+                .iter()
+                .filter(|replica| !self.abstained.contains(replica))
+                .count()
+        } else {
+            self.replicas.len().saturating_sub(self.abstained.len())
+        }
+    }
+
+    /// Declare that `replica` is an active walker the barrier waits on.
+    ///
+    /// Unknown identities, including replicas outside the configured roster,
+    /// return [`ReconfigurationError::UnknownReplica`]. A replica already in
+    /// the live set is accepted again.
+    pub fn mark_live(&mut self, replica: u32) -> Result<(), ReconfigurationError> {
+        if !self.replicas.contains(&replica) {
+            return Err(ReconfigurationError::UnknownReplica { replica });
+        }
+        self.live.insert(replica);
+        Ok(())
+    }
+
+    /// Remove `replica` from the live roster so the barrier no longer waits
+    /// for it.
+    ///
+    /// Retirement is an abstention from the open epoch: the replica is not a
+    /// required destination and any submission it already made is dropped. A
+    /// replica that is already retired is accepted again. Unknown identities
+    /// return [`ReconfigurationError::UnknownReplica`].
+    ///
+    /// If every live replica has retired and nobody remains to submit, the
+    /// open epoch closes vacantly so the barrier does not stay open.
+    pub fn retire(&mut self, replica: u32) -> Result<(), ReconfigurationError> {
+        if !self.replicas.contains(&replica) {
+            return Err(ReconfigurationError::UnknownReplica { replica });
+        }
+        self.live.remove(&replica);
+        self.live_roster = true;
+        self.abstained.insert(replica);
+        self.submissions.remove(&replica);
+        let epoch = self.open_epoch;
+        self.close_if_ready(epoch)?;
+        Ok(())
+    }
+
+    /// Immutable plan for a completed epoch, if that epoch closed.
+    pub fn completed_plan(&self, epoch: u64) -> Option<&PopulationEpochPlan> {
+        self.completed.get(&epoch).map(|completed| &completed.plan)
+    }
+
+    /// Replicas whose submission forms the open epoch, in configured order.
+    fn participants(&self) -> Vec<u32> {
+        self.replicas
+            .iter()
+            .copied()
+            .filter(|replica| self.submissions.contains_key(replica))
+            .collect()
+    }
+
+    /// Replicas the open epoch still requires, after abstentions and
+    /// retirement from the live roster.
+    pub fn open_requirement(&self) -> usize {
+        self.required()
+    }
+
+    /// Whether every replica that can still submit has done so.
+    fn epoch_is_complete(&self) -> bool {
+        !self.submissions.is_empty()
+            && (self.submissions.len() >= self.required()
+                || (self.quorum_deadline_passed() && self.quorum_met()))
+    }
+
+    /// Close the open epoch when the barrier is met or nobody remains.
+    fn close_if_ready(
+        &mut self,
+        epoch: u64,
+    ) -> Result<EpochSubmissionOutcome, ReconfigurationError> {
+        if self.submissions.is_empty() && self.required() == 0 {
+            // Every replica the barrier still counted declined, so there is
+            // no population to select from, yet the epoch must still close:
+            // leaving it open wedges every replica's epoch counter on a
+            // barrier nobody can meet. A vacant close is reported as zero
+            // submitted of zero required, which no genuinely pending epoch
+            // can produce, since a pending epoch always has at least one
+            // replica still expected.
+            self.abstained.clear();
+            self.open_epoch =
+                self.open_epoch
+                    .checked_add(1)
+                    .ok_or(ReconfigurationError::InvalidParameter {
+                        field: "epoch_overflow",
+                        value: self.open_epoch as f64,
+                    })?;
+            return Ok(EpochSubmissionOutcome::Pending {
+                epoch,
+                submitted: 0,
+                required: 0,
+            });
+        }
+        if !self.epoch_is_complete() {
+            return Ok(EpochSubmissionOutcome::Pending {
+                epoch,
+                submitted: self.submissions.len(),
+                required: self.required(),
+            });
+        }
+        self.complete_open_epoch(epoch)
+    }
+
+    /// Record that a replica will not submit to the open epoch.
+    ///
+    /// A replica reaches this when the barrier arrives and its own state
+    /// yields no validated representative. Announcing it releases the
+    /// replicas already waiting, which otherwise poll until their budgets
+    /// drain, because the barrier requires everyone and a replica that
+    /// cannot submit never arrives.
+    pub fn abstain(
+        &mut self,
+        epoch: u64,
+        replica: u32,
+    ) -> Result<EpochSubmissionOutcome, ReconfigurationError> {
+        if !self.replicas.contains(&replica) {
+            return Err(ReconfigurationError::UnknownReplica { replica });
+        }
+        if epoch < self.open_epoch {
+            return match self.completed.get(&epoch) {
+                Some(completed) => Ok(EpochSubmissionOutcome::Ready(completed.plan.clone())),
+                // Closed with no plan: every replica abstained from it.
+                None => Ok(EpochSubmissionOutcome::Pending {
+                    epoch,
+                    submitted: 0,
+                    required: 0,
+                }),
+            };
+        }
+        if epoch > self.open_epoch {
+            return Err(ReconfigurationError::EpochMismatch {
+                expected: self.open_epoch,
+                received: epoch,
+            });
+        }
+        self.abstained.insert(replica);
+        self.submissions.remove(&replica);
+        self.close_if_ready(epoch)
+    }
+
+    /// Submit one replica's member to the open epoch.
+    ///
+    /// Completes the epoch when every replica the barrier still requires has
+    /// submitted; a repeat of an identical submission is answered from the
+    /// completed record.
     pub fn submit(
         &mut self,
         epoch: u64,
@@ -551,18 +847,21 @@ impl SynchronousPopulation {
         }
         if epoch < self.open_epoch {
             let Some(completed) = self.completed.get(&epoch) else {
-                return Err(ReconfigurationError::EpochMismatch {
-                    expected: self.open_epoch,
-                    received: epoch,
+                return Ok(EpochSubmissionOutcome::Pending {
+                    epoch,
+                    submitted: 0,
+                    required: 0,
                 });
             };
-            return if completed.submissions.get(&member.replica) == Some(&member) {
-                Ok(EpochSubmissionOutcome::Ready(completed.plan.clone()))
-            } else {
-                Err(ReconfigurationError::ConflictingSubmission {
+            return match completed.submissions.get(&member.replica) {
+                Some(stored) if stored == &member => {
+                    Ok(EpochSubmissionOutcome::Ready(completed.plan.clone()))
+                }
+                Some(_) => Err(ReconfigurationError::ConflictingSubmission {
                     epoch,
                     replica: member.replica,
-                })
+                }),
+                None => Ok(EpochSubmissionOutcome::Ready(completed.plan.clone())),
             };
         }
         if epoch > self.open_epoch {
@@ -576,7 +875,7 @@ impl SynchronousPopulation {
                 Ok(EpochSubmissionOutcome::Pending {
                     epoch,
                     submitted: self.submissions.len(),
-                    required: self.replicas.len(),
+                    required: self.required(),
                 })
             } else {
                 Err(ReconfigurationError::ConflictingSubmission {
@@ -585,23 +884,28 @@ impl SynchronousPopulation {
                 })
             };
         }
-        self.submissions.insert(member.replica, member);
-        if self.submissions.len() < self.replicas.len() {
-            return Ok(EpochSubmissionOutcome::Pending {
-                epoch,
-                submitted: self.submissions.len(),
-                required: self.replicas.len(),
-            });
+        if self.live.len() >= 2 {
+            self.live_roster = true;
         }
+        if self.submissions.is_empty() {
+            self.first_submission = Some((self.open_epoch, self.ticks));
+        }
+        self.submissions.insert(member.replica, member);
+        self.close_if_ready(epoch)
+    }
 
-        let members = self
-            .replicas
+    fn complete_open_epoch(
+        &mut self,
+        epoch: u64,
+    ) -> Result<EpochSubmissionOutcome, ReconfigurationError> {
+        let participants = self.participants();
+        let members = participants
             .iter()
             .map(|replica| {
                 *self
                     .submissions
                     .get(replica)
-                    .expect("complete epoch contains every configured replica")
+                    .expect("a participant has submitted by construction")
             })
             .collect::<Vec<_>>();
         let ranked = rank_population(&members)?;
@@ -617,16 +921,17 @@ impl SynchronousPopulation {
         )?;
         let epoch_plan = PopulationEpochPlan {
             epoch,
-            destinations: self.replicas.clone(),
+            destinations: participants.clone(),
             parents: plan
                 .parents()
                 .iter()
-                .map(|index| self.replicas[*index])
+                .map(|index| participants[*index])
                 .collect(),
             weights: plan.weights().to_vec(),
             diagnostics: plan.diagnostics(),
         };
         let submissions = std::mem::take(&mut self.submissions);
+        self.abstained.clear();
         self.completed.insert(
             epoch,
             CompletedEpoch {
@@ -843,4 +1148,74 @@ fn genealogy_diagnostics(weights: &[f64], parents: &[usize]) -> GenealogyDiagnos
         max_family_size,
         offspring_variance,
     }
+}
+
+/// Destination replica with packing-family identity and energy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PackingOccupant {
+    /// Replica identity.
+    pub replica: u32,
+    /// Packing-family index, or none before DECAF assigns one.
+    pub family: Option<usize>,
+    /// Occupant energy; lower is deeper.
+    pub energy: f64,
+}
+
+/// Assign parents from the shared Keep/Reseed occupancy rule.
+///
+/// [`crate::catalog::keep_ids`] decides who may stay on a packing.
+/// The family champion is its own parent. Kept extras adopt the
+/// champion (better isomer). Everyone else is an extra beyond the
+/// cap: they stay self-parented so the client reseeds instead of
+/// cloning the well. A destination never receives a parent from a
+/// different packing.
+pub fn assign_parents_by_packing(occupants: &[PackingOccupant], max_offspring: usize) -> Vec<u32> {
+    let _ = max_offspring;
+    if occupants.is_empty() {
+        return Vec::new();
+    }
+    let walks: Vec<crate::catalog::WalkRecord> = occupants
+        .iter()
+        .map(|occupant| crate::catalog::WalkRecord {
+            id: occupant.replica,
+            resource: crate::catalog::DEFAULT_MAX_RESOURCE,
+            energy: occupant.energy,
+            family: occupant.family,
+        })
+        .collect();
+    let keep = crate::catalog::keep_ids(&walks, crate::catalog::DEFAULT_MAX_RESOURCE);
+    let mut champion = BTreeMap::<usize, u32>::new();
+    for occupant in occupants {
+        let Some(family) = occupant.family else {
+            continue;
+        };
+        match champion.get(&family) {
+            None => {
+                champion.insert(family, occupant.replica);
+            }
+            Some(&current) => {
+                let current_energy = occupants
+                    .iter()
+                    .find(|other| other.replica == current)
+                    .map(|other| other.energy)
+                    .unwrap_or(f64::INFINITY);
+                if occupant.energy < current_energy - 1e-12 {
+                    champion.insert(family, occupant.replica);
+                }
+            }
+        }
+    }
+    occupants
+        .iter()
+        .map(|occupant| {
+            if !keep.contains(&occupant.replica) {
+                return occupant.replica;
+            }
+            occupant
+                .family
+                .and_then(|family| champion.get(&family).copied())
+                .filter(|donor| keep.contains(donor))
+                .unwrap_or(occupant.replica)
+        })
+        .collect()
 }

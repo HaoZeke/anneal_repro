@@ -9,6 +9,9 @@
 #
 # Default is start (safe). Does not cancel running HQ jobs.
 set -euo pipefail
+echo "refusing HyperQueue submit: the work directory would be the home filer." >&2
+echo "scripts/elja_hq_pilot.sh is one Slurm allocation; each task uses /scratch/users." >&2
+exit 2
 ROOT=${LJ_ROOT:-$HOME/anneal-build}
 BASE=${LJ_OUT:-$HOME/ljwork/hq-sci-n}
 ONE=$ROOT/scripts/elja_hq_one.sh
@@ -21,12 +24,12 @@ if [[ ! -x $SRV ]]; then
   echo "missing $SRV; build with --features featomic,ira,bank-rpc" >&2
   exit 1
 fi
-if ldd "$SRV" | grep -q "not found"; then
+if ldd "$SRV" | grep -F "not found" >/dev/null; then
   echo "bank_server unresolved libs" >&2
   ldd "$SRV"
   exit 1
 fi
-if ! ldd "$SRV" | grep -q libira; then
+if ! ldd "$SRV" | grep -F libira >/dev/null; then
   echo "bank_server is not linked to libira; rebuild with --features ira" >&2
   exit 1
 fi
@@ -38,7 +41,7 @@ export LD_LIBRARY_PATH="${IRA_LIB_DIR}:${GCCLIB}:${LD_LIBRARY_PATH:-}"
 start_bank() {
   local port=$1 out=$2
   mkdir -p "$out"
-  if ! ss -ltn | grep -q ":${port} "; then
+  if ! ss -ltn | grep -F ":${port} " >/dev/null; then
     nohup "$SRV" "0.0.0.0:${port}" "$CAP" >"$out/bank_server.log" 2>&1 &
     echo $! >"$out/bank_server.pid"
     sleep 1
@@ -61,7 +64,7 @@ submit_arm() {
     --name "n${n}-lj${n}-rec" \
     --array="0-${last}" \
     --cpus 1 \
-    --time-limit=${HQ_TIME:-24h} \
+    --time-limit="${HQ_TIME:-24h}" \
     --cwd "$out" \
     --stdout "$out/lj${n}_rec_%{TASK_ID}.out" \
     --stderr "$out/lj${n}_rec_%{TASK_ID}.err" \

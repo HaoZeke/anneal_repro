@@ -15,13 +15,16 @@
 //! there arrives at the cluster driver by the same route as one written here
 //! and neither the driver nor this function can tell them apart.
 
-use crate::methods::cluster_hopping::{
-    Config, Ledger, OVERLAP_SEPARATION, Outcome, optimize_with_gradient,
-};
+#[cfg(any(feature = "bank-rpc", test))]
+use crate::methods::cluster_hopping::OVERLAP_SEPARATION;
 #[cfg(test)]
 use crate::methods::cluster_hopping::min_pair_distance;
 #[cfg(any(feature = "bank-rpc", test))]
 use crate::methods::cluster_hopping::structure_is_sane;
+use crate::methods::cluster_hopping::{
+    ChainCheckpoint, CheckpointAction, Config, Ledger, Outcome, SearchError,
+    optimize_with_energy_gradient, run_with_energy_gradient_at_checkpoints,
+};
 use crate::methods::warm_lbfgs::WarmLbfgs;
 use crate::quench::{QuenchPredictor, Verdict};
 use eindir_core::gradient::DifferentiableObjective;
@@ -101,6 +104,20 @@ impl RelaxStats {
 /// comes back at about 1e-6.
 pub const CONVERGED_GRADIENT: f64 = 1e-3;
 
+fn two_phase_penalty(
+    x: ArrayView1<f64>,
+    groups: Option<&[Vec<usize>]>,
+    cutoff: f64,
+    beta: f64,
+    mu: f64,
+    shape: Option<&crate::methods::two_phase::Shape>,
+) -> (f64, Array1<f64>) {
+    match groups.filter(|declared| !declared.is_empty()) {
+        Some(groups) => crate::methods::two_phase::penalty_groups(x, groups, cutoff, beta, mu),
+        None => crate::methods::two_phase::penalty_shaped(x, cutoff, beta, mu, shape),
+    }
+}
+
 fn gradient_is_converged(gradient: ArrayView1<f64>, threshold: f64) -> bool {
     gradient
         .iter()
@@ -108,35 +125,36 @@ fn gradient_is_converged(gradient: ArrayView1<f64>, threshold: f64) -> bool {
         < threshold
 }
 
-/// Runs a cluster search on `objective` under `ledger`.
-///
-/// The relaxation is this crate's warm-started quasi-Newton one, and its
-/// curvature is deliberately not carried between calls: measured on a cluster,
-/// retaining it across a structural change costs more than it saves.
-pub fn search<O>(
-    objective: &O,
-    cfg: &Config,
-    ledger: &mut Ledger,
+fn warm_relax<'a, O>(
+    objective: &'a O,
+    cfg: &'a Config,
+    stats: &'a mut RelaxStats,
     seed: u64,
-) -> (Outcome, RelaxStats)
+) -> impl FnMut(&mut Ledger, ArrayView1<f64>, usize) -> (f64, Array1<f64>) + 'a
 where
     O: DifferentiableObjective<f64> + ?Sized,
 {
-    let mut stats = RelaxStats::default();
     let mut opt = WarmLbfgs::default();
-
-    // Split deliberately: the relaxation needs the optimizer mutably, the
-    // gradient needs only the objective. Sharing the objective by reference is
-    // what lets both closures exist at once.
+    // A minimum is recordable at `record_gradient`; descending past it buys
+    // digits no acceptance test or record reads. Stopping at 1e-6 instead cost
+    // the communicating preset a PAR-2 of 5792 force calls on 32 LJ38 starts
+    // against 4269 here, and a median of 5726 against 3253. Rigid bodies and
+    // species diameters record at that same tolerance.
+    opt.gtol = cfg.record_gradient;
     // The driver calls the screening pass with `screen_steps` and the full one
     // with `relax_steps`, so the iteration count identifies which is which.
     let screen_iters = cfg.screen_steps;
     let adaptive = cfg.adaptive_screen;
     let probe = cfg.probe_screen;
-    let mut relax = |led: &mut Ledger, x: ArrayView1<f64>, iters: usize| {
+    let mut surfaces = (!cfg.surfaces.is_empty())
+        .then(|| crate::methods::two_phase::SurfacePortfolio::new(&cfg.surfaces, seed));
+    move |led, x, iters| {
         opt.forget();
         let before = led.spent();
         let screening = iters <= screen_iters;
+        // A rigid chart uses this same descent. A line-search-free capped
+        // step reached a different basin, and the small-cluster walk then
+        // took more hops at the same cost per quench.
         // The screening pass stops when its own trajectory says the question is
         // settled; the full relaxation runs to its tolerance, because there the
         // answer is the structure and not a verdict about it.
@@ -146,6 +164,39 @@ where
         let mut early = false;
         let mut probe_at: Option<(usize, f64)> = None;
         let target = led.best;
+        // Phase one, when configured: relax on the compacted surface and hand
+        // that minimum to the plain relaxation below. Both phases charge.
+        let compacted;
+        let surface = match surfaces.as_mut() {
+            Some(portfolio) => portfolio.begin(screening),
+            None => cfg.two_phase.filter(|two| two.is_active()),
+        };
+        let x = match surface {
+            Some(two) => {
+                let cutoff = two.cutoff_for(x);
+                let shape = two.shape_for(x);
+                let (_, phase_one, _) = opt.minimize(x, iters, |v| {
+                    if !led.charge() {
+                        return None;
+                    }
+                    let (e, g) = objective.value_and_gradient(v);
+                    let (pe, pg) = two_phase_penalty(
+                        v,
+                        cfg.move_library.declared_groups(),
+                        cutoff,
+                        two.beta,
+                        two.mu,
+                        shape.as_ref(),
+                    );
+                    Some((e + pe, g + pg))
+                });
+                opt.forget();
+                compacted = phase_one;
+                compacted.view()
+            }
+            None => x,
+        };
+        let stop_at = led.target();
         let (f, xr, _) = opt.minimize_watched(
             x,
             iters,
@@ -156,6 +207,9 @@ where
                 Some(objective.value_and_gradient(v))
             },
             |_, fv| {
+                if stop_at.is_some_and(|limit| fv <= limit) {
+                    return false;
+                }
                 if screening && probe {
                     // Never stops. Records where a stop would have happened and
                     // what it would have claimed, so the claim can be scored
@@ -216,6 +270,9 @@ where
         } else {
             f
         };
+        if let Some(portfolio) = surfaces.as_mut() {
+            portfolio.observe(screening, f, target);
+        }
         // A descent stopped on a verdict is known not to be converged, so
         // asking is spending an evaluation on an answer already in hand. The
         // check stays on every other path, where the answer is not known.
@@ -226,29 +283,99 @@ where
         // Charged like any other evaluation: asking whether a relaxation
         // converged is asking the potential a question, and a protocol that
         // counts evaluations has to count this one.
-        let converged = if led.charge() {
+        let mut f = f;
+        let mut xr = xr;
+        let mut converged = if led.charge() {
             stats.check_charged += 1;
             let g = objective.grad(xr.view());
             gradient_is_converged(g.view(), cfg.record_gradient)
         } else {
             false
         };
+        // A binary quench often hits the iteration cap with the infinity
+        // norm still above the record tolerance, so the ledger would drop
+        // a finite minimum. One more pass from that point finishes the
+        // descent. Screening passes stay short, and the preset cap is
+        // unchanged.
+        if !converged && !screening && cfg.species_sigma.is_some() && led.remaining() > 0 {
+            let (f2, xr2, _) = opt.minimize(xr.view(), iters, |v| {
+                if !led.charge() {
+                    return None;
+                }
+                Some(objective.value_and_gradient(v))
+            });
+            f = f2;
+            xr = xr2;
+            converged = if led.charge() {
+                stats.check_charged += 1;
+                let g = objective.grad(xr.view());
+                gradient_is_converged(g.view(), cfg.record_gradient)
+            } else {
+                false
+            };
+            let extra = led.spent() - before - cost;
+            if extra > 0 {
+                stats.full_charged += extra;
+            }
+        }
         if converged {
             stats.converged += 1;
         } else {
             stats.capped += 1;
         }
         (f, xr)
-    };
-    let mut grad = |led: &mut Ledger, x: ArrayView1<f64>| -> Option<Array1<f64>> {
-        if !led.charge() {
-            return None;
-        }
-        Some(objective.grad(x))
-    };
+    }
+}
 
-    let out = optimize_with_gradient(cfg, ledger, &mut relax, Some(&mut grad), seed);
-    (out, stats)
+/// Runs a cluster search on `objective` under `ledger`.
+///
+/// The relaxation is this crate's warm-started quasi-Newton one, and its
+/// curvature is deliberately not carried between calls: measured on a cluster,
+/// retaining it across a structural change costs more than it saves.
+pub fn search<O>(
+    objective: &O,
+    cfg: &Config,
+    ledger: &mut Ledger,
+    seed: u64,
+) -> Result<(Outcome, RelaxStats), SearchError>
+where
+    O: DifferentiableObjective<f64> + ?Sized,
+{
+    let mut stats = RelaxStats::default();
+
+    // Split deliberately: the relaxation needs the optimizer mutably, the
+    // gradient needs only the objective. Sharing the objective by reference is
+    // what lets both closures exist at once.
+    let out = {
+        let mut relax = warm_relax(objective, cfg, &mut stats, seed);
+        let mut grad = |led: &mut Ledger, x: ArrayView1<f64>| -> Option<Array1<f64>> {
+            if !led.charge() {
+                return None;
+            }
+            Some(objective.grad(x))
+        };
+
+        // Value and gradient in one charge, which is what a Hamiltonian leapfrog
+        // leaf needs. On a pairwise potential both come out of one pass over the
+        // pairs, so charging twice would understate the arm by a factor of two.
+        let mut energy_grad =
+            |led: &mut Ledger, x: ArrayView1<f64>| -> Option<(f64, Array1<f64>)> {
+                if !led.charge() {
+                    return None;
+                }
+                Some(objective.value_and_gradient(x))
+            };
+
+        optimize_with_energy_gradient(
+            cfg,
+            ledger,
+            &mut relax,
+            Some(&mut grad),
+            Some(&mut energy_grad),
+            seed,
+        )?
+    };
+    Ok((out, stats))
 }
 
 /// As [`search`], from a geometry the caller already has.
@@ -261,105 +388,88 @@ pub fn search_from<O>(
     ledger: &mut Ledger,
     start: ArrayView1<f64>,
     seed: u64,
-) -> (Outcome, RelaxStats)
+) -> Result<(Outcome, RelaxStats), SearchError>
 where
     O: DifferentiableObjective<f64> + ?Sized,
 {
     let mut stats = RelaxStats::default();
-    let mut opt = WarmLbfgs::default();
-    let screen_iters = cfg.screen_steps;
-    let adaptive = cfg.adaptive_screen;
-    let probe = cfg.probe_screen;
-    let mut relax = |led: &mut Ledger, x: ArrayView1<f64>, iters: usize| {
-        opt.forget();
-        let before = led.spent();
-        let screening = iters <= screen_iters;
-        let mut pred = QuenchPredictor::new();
-        pred.warmup = cfg.quench_warmup;
-        pred.confidence = cfg.quench_confidence;
-        let mut early = false;
-        let mut probe_at: Option<(usize, f64)> = None;
-        let target = led.best;
-        let (f, xr, _) = opt.minimize_watched(
-            x,
-            iters,
-            |v| {
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let out = {
+        let mut relax = warm_relax(objective, cfg, &mut stats, seed);
+        let mut grad = |led: &mut Ledger, x: ArrayView1<f64>| -> Option<Array1<f64>> {
+            if !led.charge() {
+                return None;
+            }
+            Some(objective.grad(x))
+        };
+        let mut energy_grad =
+            |led: &mut Ledger, x: ArrayView1<f64>| -> Option<(f64, Array1<f64>)> {
                 if !led.charge() {
                     return None;
                 }
-                Some(objective.value_and_gradient(v))
-            },
-            |_, fv| {
-                if screening && probe {
-                    pred.observe(fv);
-                    if probe_at.is_none() && pred.verdict(target) == Verdict::Hopeless {
-                        probe_at = pred.predict().map(|p| (pred.len(), p.limit));
-                    }
-                    return true;
-                }
-                if !(screening && adaptive) {
-                    return true;
-                }
-                pred.observe(fv);
-                if pred.verdict(target) != Verdict::Hopeless {
-                    return true;
-                }
-                early = true;
-                false
-            },
-        );
-        if let Some((at, claim)) = probe_at {
-            stats.probe_stops += 1;
-            stats.probe_steps += at;
-            stats.probe_error += (claim - f).abs();
-        }
-        let cost = led.spent() - before;
-        if screening {
-            stats.screen_charged += cost;
-            stats.screen_steps_taken += pred.len();
-            stats.screens += 1;
-        } else {
-            stats.full_charged += cost;
-        }
-        let f = if early {
-            pred.stopped_energy(target, f)
-        } else {
-            f
-        };
-        if early {
-            stats.capped += 1;
-            return (f, xr);
-        }
-        let converged = if led.charge() {
-            stats.check_charged += 1;
-            let g = objective.grad(xr.view());
-            gradient_is_converged(g.view(), cfg.record_gradient)
-        } else {
-            false
-        };
-        if converged {
-            stats.converged += 1;
-        } else {
-            stats.capped += 1;
-        }
-        (f, xr)
+                Some(objective.value_and_gradient(x))
+            };
+        crate::methods::cluster_hopping::run_with_energy_gradient(
+            cfg,
+            start,
+            ledger,
+            &mut relax,
+            Some(&mut grad),
+            Some(&mut energy_grad),
+            &mut rng,
+        )?
     };
-    let mut grad = |led: &mut Ledger, x: ArrayView1<f64>| -> Option<Array1<f64>> {
-        if !led.charge() {
-            return None;
-        }
-        Some(objective.grad(x))
-    };
+    Ok((out, stats))
+}
+
+/// [`search_from`] with a checkpoint after each block of charged work.
+///
+/// The water Good-Turing arm retires from this hook once the census of
+/// validated quenches is saturated. Other arms pass a checkpoint that
+/// continues.
+pub fn search_from_with_checkpoint<O, H>(
+    objective: &O,
+    cfg: &Config,
+    ledger: &mut Ledger,
+    start: ArrayView1<f64>,
+    seed: u64,
+    checkpoint_interval: usize,
+    checkpoint: &mut H,
+) -> Result<(Outcome, RelaxStats), SearchError>
+where
+    O: DifferentiableObjective<f64> + ?Sized,
+    H: for<'a> FnMut(ChainCheckpoint<'a>) -> CheckpointAction,
+{
+    let mut stats = RelaxStats::default();
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-    let out = crate::methods::cluster_hopping::run_with_gradient(
-        cfg,
-        start,
-        ledger,
-        &mut relax,
-        Some(&mut grad),
-        &mut rng,
-    );
-    (out, stats)
+    let out = {
+        let mut relax = warm_relax(objective, cfg, &mut stats, seed);
+        let mut grad = |led: &mut Ledger, x: ArrayView1<f64>| -> Option<Array1<f64>> {
+            if !led.charge() {
+                return None;
+            }
+            Some(objective.grad(x))
+        };
+        let mut energy_grad =
+            |led: &mut Ledger, x: ArrayView1<f64>| -> Option<(f64, Array1<f64>)> {
+                if !led.charge() {
+                    return None;
+                }
+                Some(objective.value_and_gradient(x))
+            };
+        run_with_energy_gradient_at_checkpoints(
+            cfg,
+            start,
+            ledger,
+            &mut relax,
+            Some(&mut grad),
+            Some(&mut energy_grad),
+            &mut rng,
+            checkpoint_interval,
+            checkpoint,
+        )?
+    };
+    Ok((out, stats))
 }
 
 /// [`search_from`] when `BANK_RPC` is unset; [`search_from_bank`] when it is.
@@ -373,7 +483,7 @@ pub fn search_from_maybe_bank<O>(
     ledger: &mut Ledger,
     start: ArrayView1<f64>,
     seed: u64,
-) -> (Outcome, RelaxStats)
+) -> Result<(Outcome, RelaxStats), SearchError>
 where
     O: DifferentiableObjective<f64> + ?Sized,
 {
@@ -394,7 +504,7 @@ where
 }
 
 /// Keep adsorbate atoms above the frozen slab after a SOAP hole step.
-#[cfg(feature = "bank-rpc")]
+#[cfg(all(feature = "bank-rpc", feature = "featomic"))]
 fn pin_adsorbate_above_slab(x: &mut Array1<f64>, cfg: &Config) {
     let Some((seeds, _)) = cfg.active_region.as_ref() else {
         return;
@@ -423,12 +533,13 @@ fn pin_adsorbate_above_slab(x: &mut Array1<f64>, cfg: &Config) {
 /// H–H is 0.74 Å. EAM overlap sits under 0.3 Å. The configured
 /// `min_separation` is scaled by the largest covalent diameter, which
 /// on a Cu slab is copper, and that floor rejects every physical H2.
+#[cfg(feature = "bank-rpc")]
 fn sane_sep(_cfg: &Config) -> f64 {
     OVERLAP_SEPARATION
 }
 
 /// Mobile atom indices: the active region, or the complement of `frozen`.
-#[cfg(feature = "bank-rpc")]
+#[cfg(all(feature = "bank-rpc", feature = "featomic"))]
 fn mobile_of(cfg: &Config) -> Option<Vec<usize>> {
     if let Some((seeds, _)) = cfg.active_region.as_ref() {
         return Some(seeds.clone());
@@ -618,10 +729,11 @@ pub fn search_from_bank<O>(
     start: ArrayView1<f64>,
     seed: u64,
     sock: &str,
-) -> (Outcome, RelaxStats)
+) -> Result<(Outcome, RelaxStats), crate::methods::cluster_hopping::SearchError>
 where
     O: DifferentiableObjective<f64> + ?Sized,
 {
+    let _caller_stop = ledger.bind_stop();
     use crate::bank_rpc::BankClient;
     use crate::bias::BasinBias;
     use crate::diversity::DiversityAnnealer;
@@ -630,84 +742,7 @@ where
 
     let mut stats = RelaxStats::default();
     let mut bank_validation_charged = 0usize;
-    let mut opt = WarmLbfgs::default();
-    let screen_iters = cfg.screen_steps;
-    let adaptive = cfg.adaptive_screen;
-    let probe = cfg.probe_screen;
-    let mut relax = |led: &mut Ledger, x: ArrayView1<f64>, iters: usize| {
-        opt.forget();
-        let before = led.spent();
-        let screening = iters <= screen_iters;
-        let mut pred = QuenchPredictor::new();
-        pred.warmup = cfg.quench_warmup;
-        pred.confidence = cfg.quench_confidence;
-        let mut early = false;
-        let mut probe_at: Option<(usize, f64)> = None;
-        let target = led.best;
-        let (f, xr, _) = opt.minimize_watched(
-            x,
-            iters,
-            |v| {
-                if !led.charge() {
-                    return None;
-                }
-                Some(objective.value_and_gradient(v))
-            },
-            |_, fv| {
-                if screening && probe {
-                    pred.observe(fv);
-                    if probe_at.is_none() && pred.verdict(target) == Verdict::Hopeless {
-                        probe_at = pred.predict().map(|p| (pred.len(), p.limit));
-                    }
-                    return true;
-                }
-                if !(screening && adaptive) {
-                    return true;
-                }
-                pred.observe(fv);
-                if pred.verdict(target) != Verdict::Hopeless {
-                    return true;
-                }
-                early = true;
-                false
-            },
-        );
-        if let Some((at, claim)) = probe_at {
-            stats.probe_stops += 1;
-            stats.probe_steps += at;
-            stats.probe_error += (claim - f).abs();
-        }
-        let cost = led.spent() - before;
-        if screening {
-            stats.screen_charged += cost;
-            stats.screen_steps_taken += pred.len();
-            stats.screens += 1;
-        } else {
-            stats.full_charged += cost;
-        }
-        let f = if early {
-            pred.stopped_energy(target, f)
-        } else {
-            f
-        };
-        if early {
-            stats.capped += 1;
-            return (f, xr);
-        }
-        let converged = if led.charge() {
-            stats.check_charged += 1;
-            let g = objective.grad(xr.view());
-            gradient_is_converged(g.view(), cfg.record_gradient)
-        } else {
-            false
-        };
-        if converged {
-            stats.converged += 1;
-        } else {
-            stats.capped += 1;
-        }
-        (f, xr)
-    };
+    let mut relax = warm_relax(objective, cfg, &mut stats, seed);
     let mut grad = |led: &mut Ledger, x: ArrayView1<f64>| -> Option<Array1<f64>> {
         if !led.charge() {
             return None;
@@ -733,6 +768,10 @@ where
         .and_then(|v| v.parse().ok())
         .unwrap_or(8usize)
         .max(1);
+    // Adopt the bank's deepest minimum when it beats this chain. The
+    // default pull is an informer and stays quiet while the chain is
+    // still descending in its own basin.
+    let adopt_bank = std::env::var("BANK_ADOPT").ok().as_deref() == Some("1");
     let mut bias = BasinBias::new(
         ClusterFingerprint::of_config(cfg, &start.to_owned()),
         cfg.merge_radius,
@@ -761,39 +800,37 @@ where
     let mut stall = 0u32;
     while ledger.remaining() > 0 {
         let progress = 1.0 - ledger.remaining() as f64 / total.max(1) as f64;
-        let pull = slices == 0 || slices.is_multiple_of(sync_every);
+        let pull = adopt_bank || slices == 0 || slices.is_multiple_of(sync_every);
         if pull && client.is_none() {
             client = BankClient::connect(sock).ok();
         }
-        if pull {
-            if let Some(c) = client.as_mut() {
-                match c.snapshot() {
-                    Ok(s) => {
-                        for (soap, h) in &s.wells {
-                            bias.import_well(soap.clone(), *h);
-                        }
-                        #[cfg(feature = "featomic")]
-                        crate::featomic_hop::set_packing_archive(
-                            s.wells.iter().map(|(soap, _)| soap.clone()).collect(),
-                        );
-                        well_pairs = s.wells.clone();
-                        catalog_size = s.size as usize;
-                        if !s.energies.is_empty() {
-                            catalog_best = s.energies.iter().copied().fold(f64::INFINITY, f64::min);
-                        }
-                        if s.size >= 2 {
-                            let sched = schedule.get_or_insert_with(|| {
-                                DiversityAnnealer::from_initial(s.dcut.max(pack_merge()))
-                                    .with_final_fraction(0.4)
-                            });
-                            let progress = 1.0 - ledger.remaining() as f64 / total.max(1) as f64;
-                            if c.set_dcut(sched.threshold(progress)).is_err() {
-                                client = None;
-                            }
+        if pull && let Some(c) = client.as_mut() {
+            match c.snapshot() {
+                Ok(s) => {
+                    for (soap, h) in &s.wells {
+                        bias.import_well(soap.clone(), *h);
+                    }
+                    #[cfg(feature = "featomic")]
+                    crate::featomic_hop::set_packing_archive(
+                        s.wells.iter().map(|(soap, _)| soap.clone()).collect(),
+                    );
+                    well_pairs = s.wells.clone();
+                    catalog_size = s.size as usize;
+                    if !s.energies.is_empty() {
+                        catalog_best = s.energies.iter().copied().fold(f64::INFINITY, f64::min);
+                    }
+                    if s.size >= 2 {
+                        let sched = schedule.get_or_insert_with(|| {
+                            DiversityAnnealer::from_initial(s.dcut.max(pack_merge()))
+                                .with_final_fraction(0.4)
+                        });
+                        let progress = 1.0 - ledger.remaining() as f64 / total.max(1) as f64;
+                        if c.set_dcut(sched.threshold(progress)).is_err() {
+                            client = None;
                         }
                     }
-                    Err(_) => client = None,
                 }
+                Err(_) => client = None,
             }
         }
         let wells: Vec<Array1<f64>> = well_pairs.iter().map(|(w, _)| w.clone()).collect();
@@ -821,67 +858,95 @@ where
             on_known && sat,
             stall,
         );
-        if pull && swarm.pull {
-            if let Some(c) = client.as_mut() {
-                match c.sample(rng.random()) {
-                    Ok(Some((reported_energy, x)))
-                        if x.len() == expected && structure_is_sane(x.view(), sane_sep(cfg)) =>
-                    {
-                        let theirs = packing_of(x.view(), cfg);
-                        let dist = if mine.is_empty() || mine.len() != theirs.len() {
-                            f64::INFINITY
-                        } else {
-                            mine.iter()
-                                .zip(theirs.iter())
-                                .map(|(a, b)| (a - b) * (a - b))
-                                .sum::<f64>()
-                                .sqrt()
-                        };
-                        let worth_validating = if swarm.win_only {
-                            reported_energy < best - 0.05
-                        } else {
-                            reported_energy < best - 0.05
-                                || (dist > gap && reported_energy < best + 1.0)
-                        };
-                        let fresh_energy = worth_validating
-                            .then(|| {
-                                validate_bank_sample(
-                                    objective,
-                                    cfg,
-                                    ledger,
-                                    &mut bank_validation_charged,
-                                    reported_energy,
-                                    x.view(),
-                                )
-                            })
-                            .flatten();
-                        let take = fresh_energy.is_some_and(|energy| {
-                            if swarm.win_only {
-                                energy < best - 0.05
-                            } else {
-                                energy < best - 0.05 || (dist > gap && energy < best + 1.0)
-                            }
-                        });
-                        if take {
-                            let energy = fresh_energy.expect("take requires fresh bank evidence");
-                            if energy < best {
-                                best = energy;
-                                best_state = Some(x.clone());
-                                if improvements.len() < 512 {
-                                    improvements.push((
-                                        hops,
-                                        ledger.spent(),
-                                        bias.n_basins(),
-                                        energy,
-                                    ));
-                                }
-                            }
-                            start = x;
+        if adopt_bank
+            && catalog_best < best - 1e-6
+            && let Some(c) = client.as_mut()
+        {
+            match c.sample(u64::MAX) {
+                Ok(Some((reported_energy, x)))
+                    if x.len() == expected
+                        && reported_energy < best - 1e-6
+                        && structure_is_sane(x.view(), sane_sep(cfg)) =>
+                {
+                    let fresh_energy = validate_bank_sample(
+                        objective,
+                        cfg,
+                        ledger,
+                        &mut bank_validation_charged,
+                        reported_energy,
+                        x.view(),
+                    );
+                    if let Some(energy) = fresh_energy.filter(|energy| *energy < best - 1e-6) {
+                        println!("      bank adopt {energy:.6} over {best:.6} at slice {slices}");
+                        best = energy;
+                        best_state = Some(x.clone());
+                        if improvements.len() < 512 {
+                            improvements.push((hops, ledger.spent(), bias.n_basins(), energy));
                         }
+                        start = x;
                     }
-                    Ok(_) => {}
-                    Err(_) => client = None,
                 }
+                Ok(_) => {}
+                Err(_) => client = None,
+            }
+        }
+        if pull
+            && swarm.pull
+            && let Some(c) = client.as_mut()
+        {
+            match c.sample(rng.random()) {
+                Ok(Some((reported_energy, x)))
+                    if x.len() == expected && structure_is_sane(x.view(), sane_sep(cfg)) =>
+                {
+                    let theirs = packing_of(x.view(), cfg);
+                    let dist = if mine.is_empty() || mine.len() != theirs.len() {
+                        f64::INFINITY
+                    } else {
+                        mine.iter()
+                            .zip(theirs.iter())
+                            .map(|(a, b)| (a - b) * (a - b))
+                            .sum::<f64>()
+                            .sqrt()
+                    };
+                    let worth_validating = if swarm.win_only {
+                        reported_energy < best - 0.05
+                    } else {
+                        reported_energy < best - 0.05
+                            || (dist > gap && reported_energy < best + 1.0)
+                    };
+                    let fresh_energy = worth_validating
+                        .then(|| {
+                            validate_bank_sample(
+                                objective,
+                                cfg,
+                                ledger,
+                                &mut bank_validation_charged,
+                                reported_energy,
+                                x.view(),
+                            )
+                        })
+                        .flatten();
+                    let take = fresh_energy.is_some_and(|energy| {
+                        if swarm.win_only {
+                            energy < best - 0.05
+                        } else {
+                            energy < best - 0.05 || (dist > gap && energy < best + 1.0)
+                        }
+                    });
+                    if take {
+                        let energy = fresh_energy.expect("take requires fresh bank evidence");
+                        if energy < best {
+                            best = energy;
+                            best_state = Some(x.clone());
+                            if improvements.len() < 512 {
+                                improvements.push((hops, ledger.spent(), bias.n_basins(), energy));
+                            }
+                        }
+                        start = x;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => client = None,
             }
         }
         if ledger.remaining() == 0 {
@@ -893,7 +958,7 @@ where
         }
         let charged_before = ledger.spent();
         let hops_before = hops;
-        let mut slice_led = Ledger::new(slice.min(ledger.remaining()));
+        let mut slice_led = ledger.slice(slice.min(ledger.remaining()));
         let out = run_with_bias(
             cfg,
             start.view(),
@@ -902,7 +967,7 @@ where
             Some(&mut grad),
             &mut bias,
             &mut rng,
-        );
+        )?;
         ledger.charge_many(slice_led.spent());
         if let Some(st) = slice_led.best_state.as_ref() {
             ledger.record(slice_led.best, st.view());
@@ -927,14 +992,14 @@ where
         if improved {
             best = out.best;
             best_state = out.best_state.clone();
-            if let Some(st) = out.best_state.as_ref() {
-                if let Some(c) = client.as_mut() {
-                    let soap = packing_of(st.view(), cfg);
-                    if c.offer(out.best, st.view(), soap.view()).is_err()
-                        || c.deposit(soap.view(), cfg.bias_height).is_err()
-                    {
-                        client = None;
-                    }
+            if let Some(st) = out.best_state.as_ref()
+                && let Some(c) = client.as_mut()
+            {
+                let soap = packing_of(st.view(), cfg);
+                if c.offer(out.best, st.view(), soap.view()).is_err()
+                    || c.deposit(soap.view(), cfg.bias_height).is_err()
+                {
+                    client = None;
                 }
             }
         }
@@ -942,6 +1007,7 @@ where
     println!(
         "      capnp bank: {slices} slices, {null_starts} archive-null starts, best {best:.6}"
     );
+    drop(relax);
     stats.check_charged += bank_validation_charged;
     let out = Outcome {
         best,
@@ -954,7 +1020,7 @@ where
         improvements,
         ..Outcome::default()
     };
-    (out, stats)
+    Ok((out, stats))
 }
 
 #[cfg(any(feature = "bank-rpc", test))]
@@ -1035,28 +1101,71 @@ pub fn first_encounter(out: &Outcome, target: f64, tolerance: f64, spent: usize)
 /// `None` when more than half the runs are censored, which is the honest answer:
 /// the median has not been observed, and quoting the mean of the successes
 /// instead reports a number that improves as the method gets worse.
+///
+/// The survival is kept as an exact ratio of products of at-risk counts. It is
+/// exactly a half whenever half the runs are found before any is censored, and
+/// a floating-point product of the same factors can round to either side of a
+/// half, which moves the median by a whole encounter. A run censored at the
+/// time of an encounter is still at risk at it, as Kaplan and Meier count it,
+/// so the median does not depend on the order of `runs`.
 pub fn median_encounter(runs: &[Encounter]) -> Option<usize> {
-    if runs.is_empty() {
-        return None;
-    }
     let mut events: Vec<(usize, bool)> = runs.iter().map(|e| (e.charged(), e.found())).collect();
-    events.sort_by_key(|(c, _)| *c);
+    events.sort_by_key(|&(c, found)| (c, !found));
 
-    let mut at_risk = events.len() as f64;
-    let mut survival = 1.0_f64;
+    // survival = left / entered, the products of the at-risk counts after and
+    // before each encounter, so it is at most a half when 2 left <= entered.
+    let mut twice_left = Natural(vec![2]);
+    let mut entered = Natural(vec![1]);
+    let mut at_risk = events.len();
     for (c, found) in events {
         if found {
-            survival *= 1.0 - 1.0 / at_risk;
-            if survival <= 0.5 {
+            twice_left.scale(at_risk - 1);
+            entered.scale(at_risk);
+            if twice_left <= entered {
                 return Some(c);
             }
         }
-        at_risk -= 1.0;
-        if at_risk <= 0.0 {
-            break;
-        }
+        at_risk -= 1;
     }
     None
+}
+
+/// A natural number in base-2^32 limbs, least significant first, with no high
+/// zero limb above the first.
+#[derive(PartialEq, Eq)]
+struct Natural(Vec<u32>);
+
+impl Natural {
+    fn scale(&mut self, k: usize) {
+        let mut carry = 0_u128;
+        for limb in &mut self.0 {
+            let v = u128::from(*limb) * k as u128 + carry;
+            *limb = v as u32;
+            carry = v >> 32;
+        }
+        while carry > 0 {
+            self.0.push(carry as u32);
+            carry >>= 32;
+        }
+        while self.0.len() > 1 && self.0.last() == Some(&0) {
+            self.0.pop();
+        }
+    }
+}
+
+impl Ord for Natural {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0
+            .len()
+            .cmp(&other.0.len())
+            .then_with(|| self.0.iter().rev().cmp(other.0.iter().rev()))
+    }
+}
+
+impl PartialOrd for Natural {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// Checks that a reported result is what it claims to be.
@@ -1164,6 +1273,156 @@ mod tests {
         assert!(improvements.is_empty());
     }
 
+    /// A caller that raises the ledger stop after N potential calls must get
+    /// the search back at once, with the best state found and with no further
+    /// calls. Basin hopping, the communicating preset, the recommended preset,
+    /// a replica ladder, and the species chart all share this. The rigid
+    /// TIP4P driver is covered with the stock searches.
+    #[test]
+    fn caller_stop_returns_at_once() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        use eindir_core::{Gradient, Objective};
+
+        const AFTER: usize = 80;
+        const BUDGET: usize = 80_000;
+
+        struct Halt {
+            inner: PairPotential,
+            stop: Arc<AtomicBool>,
+            calls: AtomicUsize,
+            best: Mutex<f64>,
+        }
+
+        impl Objective<f64> for Halt {
+            fn dim(&self) -> usize {
+                Objective::dim(&self.inner)
+            }
+            fn bounds(&self) -> &eindir_core::Bounds<f64> {
+                self.inner.bounds()
+            }
+            fn eval(&self, x: ArrayView1<f64>) -> f64 {
+                self.value_and_gradient(x).0
+            }
+        }
+
+        impl Gradient<f64> for Halt {
+            fn dim(&self) -> usize {
+                Objective::dim(self)
+            }
+            fn grad(&self, x: ArrayView1<f64>) -> Array1<f64> {
+                self.value_and_gradient(x).1
+            }
+        }
+
+        impl DifferentiableObjective<f64> for Halt {
+            fn value_and_gradient(&self, x: ArrayView1<f64>) -> (f64, Array1<f64>) {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                let (energy, gradient) = self.inner.value_and_gradient(x);
+                let mut best = self.best.lock().expect("best");
+                if energy < *best {
+                    *best = energy;
+                }
+                if n + 1 >= AFTER {
+                    self.stop.store(true, Ordering::SeqCst);
+                }
+                assert!(
+                    n < AFTER + 8,
+                    "the search kept calling the potential after the stop ({n} calls)"
+                );
+                (energy, gradient)
+            }
+        }
+
+        let presets = [
+            ("basin hopping", Config::for_cluster(8)),
+            ("communicating", Config::communicating(8)),
+            ("recommended", Config::recommended(8)),
+            ("replica ladder", {
+                let mut cfg = Config::for_cluster(8);
+                cfg.replicas = 3;
+                cfg.swap_period = 2;
+                cfg
+            }),
+            (
+                "species chart",
+                Config::for_cluster(8).with_species(
+                    vec![1, 1, 1, 1, 2, 2, 2, 2],
+                    Some(vec![1.0, 1.0, 1.0, 1.0, 1.3, 1.3, 1.3, 1.3]),
+                ),
+            ),
+        ];
+        for (name, cfg) in presets {
+            let stop = Arc::new(AtomicBool::new(false));
+            let objective = Halt {
+                inner: PairPotential::lennard_jones(cfg.n_points),
+                stop: Arc::clone(&stop),
+                calls: AtomicUsize::new(0),
+                best: Mutex::new(f64::INFINITY),
+            };
+            let mut ledger = Ledger::with_stop(BUDGET, Arc::clone(&stop));
+            let started = Instant::now();
+            let (out, _) = search(&objective, &cfg, &mut ledger, 1).expect("finite start");
+            let elapsed = started.elapsed();
+            let calls = objective.calls.load(Ordering::SeqCst);
+            let best_seen = *objective.best.lock().expect("best");
+            assert!(
+                calls <= AFTER + 8,
+                "{name} made {calls} calls after a stop at {AFTER}"
+            );
+            assert!(
+                elapsed < Duration::from_secs(2),
+                "{name} returned in {elapsed:?} with {calls} calls, {} hops, {} spent",
+                out.hops,
+                ledger.spent()
+            );
+            assert!(
+                out.hops < 8,
+                "{name} kept hopping ({}) after the stop",
+                out.hops
+            );
+            if out.best.is_finite() {
+                assert!(out.best_state.is_some(), "{name} dropped the best state");
+                assert!(
+                    out.best <= best_seen + 1e-8,
+                    "{name} returned {} above the best energy seen {best_seen}",
+                    out.best
+                );
+            }
+        }
+    }
+
+    /// A stop flag that stays down must not change how many evaluations a
+    /// search charges. The branch that reads the flag is taken on every
+    /// charge, so a difference here is a change in the force-call count.
+    #[test]
+    fn an_idle_stop_flag_does_not_change_force_calls() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        let pot = PairPotential::lennard_jones(6);
+        let mut plain = Config::for_cluster(6);
+        plain.relax_steps = 40;
+        plain.screen_steps = 8;
+        let mut ledger_plain = Ledger::new(800);
+        let (out_plain, _) = search(&pot, &plain, &mut ledger_plain, 3).expect("finite start");
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut ledger_flag = Ledger::with_stop(800, stop);
+        let (out_flag, _) = search(&pot, &plain, &mut ledger_flag, 3).expect("finite start");
+        assert_eq!(
+            ledger_plain.spent(),
+            ledger_flag.spent(),
+            "spent {} with the flag down and {} without it",
+            ledger_flag.spent(),
+            ledger_plain.spent()
+        );
+        assert_eq!(out_plain.charged, out_flag.charged);
+        assert_eq!(out_plain.hops, out_flag.hops);
+        assert_eq!(out_plain.best, out_flag.best);
+    }
+
     /// The search runs against a potential passed as a trait object, which is
     /// the whole point: an rgpot potential arrives the same way.
     #[test]
@@ -1174,7 +1433,7 @@ mod tests {
         cfg.allocate_moves = true;
         cfg.return_screen = true;
         let mut ledger = Ledger::new(120_000);
-        let (out, stats) = search(dyn_pot, &cfg, &mut ledger, 0);
+        let (out, stats) = search(dyn_pot, &cfg, &mut ledger, 0).expect("finite start");
 
         assert!(out.hops > 0, "no hops were taken");
         assert!(stats.total() > 0, "no relaxations were counted");
@@ -1193,7 +1452,7 @@ mod tests {
         let mut cfg = Config::for_cluster(13);
         cfg.return_screen = true;
         let mut ledger = Ledger::new(120_000);
-        let (out, _) = search(&pot, &cfg, &mut ledger, 3);
+        let (out, _) = search(&pot, &cfg, &mut ledger, 3).expect("finite start");
         let (e, gmax) = verify(&pot, &out).expect("no structure came back");
         assert!(
             (e - out.best).abs() < 1e-6,
@@ -1212,7 +1471,7 @@ mod tests {
         cfg.allocate_moves = true;
         cfg.return_screen = true;
         let mut ledger = Ledger::new(150_000);
-        let (out, _) = search(&pot, &cfg, &mut ledger, 0);
+        let (out, _) = search(&pot, &cfg, &mut ledger, 0).expect("finite start");
         let e = first_encounter(&out, -44.326801, 1e-4, ledger.spent());
         match e {
             Encounter::Found { charged, hops } => {
@@ -1273,6 +1532,69 @@ mod tests {
         assert!(b >= a, "censoring moved the median from {a} down to {b}");
     }
 
+    /// The survival as a floating-point product over the at-risk counts of
+    /// successive encounters.
+    fn float_survival(at_risk: impl Iterator<Item = usize>) -> f64 {
+        at_risk.fold(1.0, |s, r| s * (1.0 - 1.0 / r as f64))
+    }
+
+    /// Half the runs found before any is censored puts the survival on a half
+    /// exactly, so the median is the last of them. At these counts the
+    /// floating-point product rounds above a half, and at 196 the exact
+    /// products run past one limb.
+    #[test]
+    fn the_median_is_the_middle_encounter_at_even_counts() {
+        for n in [24_usize, 28, 30, 38, 196] {
+            let float = float_survival((n / 2 + 1..=n).rev());
+            assert!(float > 0.5, "float survival {float} at {n} runs");
+            let runs: Vec<Encounter> = (1..=n)
+                .map(|c| Encounter::Found {
+                    charged: c,
+                    hops: c,
+                })
+                .collect();
+            assert_eq!(median_encounter(&runs), Some(n / 2), "{n} runs");
+        }
+    }
+
+    /// Censoring before the total can put the survival on a half too: two of
+    /// thirty censored first leave 28 at risk, and five of fifteen found, two
+    /// censored and two more found leave 2/3 * 7/8 * 6/7. The floating-point
+    /// product rounds above a half in both.
+    #[test]
+    fn censoring_before_the_total_keeps_the_median_exact() {
+        let found = |c: usize| Encounter::Found {
+            charged: c,
+            hops: 1,
+        };
+        let cens = |c: usize| Encounter::Censored { charged: c };
+
+        assert!(float_survival((15..=28).rev()) > 0.5);
+        let mut early = vec![cens(1), cens(2)];
+        early.extend((10..38).map(found));
+        assert_eq!(median_encounter(&early), Some(23));
+
+        assert!(float_survival([15, 14, 13, 12, 11, 8, 7].into_iter()) > 0.5);
+        let mut between: Vec<Encounter> = (1..=5).map(found).collect();
+        between.extend([cens(6), cens(7)]);
+        between.extend((8..=15).map(found));
+        assert_eq!(median_encounter(&between), Some(9));
+    }
+
+    /// A run censored at the time of an encounter is still at risk at it, in
+    /// whatever order the runs come: of three, one found and one censored at
+    /// 5 leave the survival at 2/3, so the median is the encounter at 9.
+    #[test]
+    fn a_run_censored_at_an_encounter_is_still_at_risk() {
+        let found = |c: usize| Encounter::Found {
+            charged: c,
+            hops: 1,
+        };
+        let cens = |c: usize| Encounter::Censored { charged: c };
+        assert_eq!(median_encounter(&[cens(5), found(5), found(9)]), Some(9));
+        assert_eq!(median_encounter(&[found(5), cens(5), found(9)]), Some(9));
+    }
+
     /// LJ13 is the case with one answer everyone agrees on, so it is the one
     /// that says the plumbing did not quietly change the problem.
     #[test]
@@ -1284,7 +1606,7 @@ mod tests {
         let mut best = f64::INFINITY;
         for seed in 0..3 {
             let mut ledger = Ledger::new(150_000);
-            let (out, _) = search(&pot, &cfg, &mut ledger, seed);
+            let (out, _) = search(&pot, &cfg, &mut ledger, seed).expect("finite start");
             best = best.min(out.best);
         }
         assert!(
@@ -1299,7 +1621,7 @@ mod tests {
         let pot = PairPotential::morse(13, 6.0);
         let cfg = Config::for_cluster(13);
         let mut ledger = Ledger::new(5_000);
-        let (_, _) = search(&pot, &cfg, &mut ledger, 1);
+        let (_, _) = search(&pot, &cfg, &mut ledger, 1).expect("finite start");
         assert!(ledger.spent() <= 5_000, "spent {}", ledger.spent());
     }
 
@@ -1325,10 +1647,9 @@ mod tests {
         x[3] = 0.74;
         assert!(
             structure_is_sane(x.view(), OVERLAP_SEPARATION),
-            "H-H 0.74 Å must clear the overlap floor {}",
-            OVERLAP_SEPARATION
+            "H-H 0.74 Å must clear the overlap floor {OVERLAP_SEPARATION}",
         );
-        assert!(OVERLAP_SEPARATION < 0.74);
+        const { assert!(OVERLAP_SEPARATION < 0.74) };
     }
 
     #[cfg(feature = "bank-rpc")]

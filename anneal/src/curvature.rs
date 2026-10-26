@@ -166,6 +166,7 @@ pub fn project_rigid_with(v: &mut Array1<f64>, basis: &[Array1<f64>]) {
 }
 
 /// Removes translations and rotations of `x` from `v`, in place.
+#[cfg(test)]
 fn project_rigid(v: &mut Array1<f64>, x: ArrayView1<f64>) {
     let basis = rigid_basis(x);
     project_rigid_with(v, &basis);
@@ -256,6 +257,33 @@ where
         project(&mut w);
         let beta: f64 = w.iter().map(|z| z * z).sum::<f64>().sqrt();
         if beta <= 1e-10 {
+            // An invariant Krylov block is resolved, not invalid. Continue
+            // in its orthogonal complement so an exact starting eigenvector
+            // cannot hide softer modes or discard a degenerate spectrum.
+            let restart = (basis.len() < steps)
+                .then(|| {
+                    (0..dim).find_map(|axis| {
+                        let mut candidate = Array1::zeros(dim);
+                        candidate[axis] = 1.0;
+                        project(&mut candidate);
+                        for _ in 0..2 {
+                            for vector in &basis {
+                                let component = candidate.dot(vector);
+                                candidate.scaled_add(-component, vector);
+                            }
+                            project(&mut candidate);
+                        }
+                        let norm = candidate.dot(&candidate).sqrt();
+                        (norm > 1e-10).then(|| candidate / norm)
+                    })
+                })
+                .flatten();
+            if let Some(restart) = restart {
+                betas.push(0.0);
+                q_prev = None;
+                q = restart;
+                continue;
+            }
             break;
         }
         betas.push(beta);
@@ -268,6 +296,10 @@ where
     Some((alphas, betas, basis))
 }
 
+/// Estimates the lowest non-rigid curvature modes and their spectral gap.
+///
+/// The gradient callback is charged by its caller. `steps` controls the Krylov
+/// dimension and `epsilon` is the central-difference displacement.
 pub fn curvature_features<G>(
     x: ArrayView1<f64>,
     mut grad: G,
@@ -511,9 +543,119 @@ where
     Some((lambdas, modes, evaluations))
 }
 
+/// Non-rigid eigenpair nearest to `seed`.
+///
+/// Unshifted Lanczos is started on `seed`. The Ritz vector with the largest
+/// overlap on that seed is kept, so a climb can follow one mode after a
+/// softer direction has appeared beside it. A seed that is already an
+/// eigenvector comes back with its Rayleigh quotient.
+pub fn tracked_mode<G>(
+    x: ArrayView1<f64>,
+    seed: ArrayView1<f64>,
+    steps: usize,
+    epsilon: f64,
+    mut grad: G,
+) -> Option<(f64, Array1<f64>)>
+where
+    G: FnMut(ArrayView1<f64>) -> Option<Array1<f64>>,
+{
+    let dim = x.len();
+    if dim < 6 || seed.len() != dim || !(epsilon > 0.0) {
+        return None;
+    }
+    let rigid = rigid_basis(x);
+    let mut hv = |v: &Array1<f64>| -> Option<Array1<f64>> {
+        let mut d = v.clone();
+        project_rigid_with(&mut d, &rigid);
+        let mut xp = x.to_owned();
+        let mut xm = x.to_owned();
+        for i in 0..dim {
+            xp[i] += epsilon * d[i];
+            xm[i] -= epsilon * d[i];
+        }
+        let gp = grad(xp.view())?;
+        let gm = grad(xm.view())?;
+        let mut out = Array1::<f64>::zeros(dim);
+        for i in 0..dim {
+            out[i] = (gp[i] - gm[i]) / (2.0 * epsilon);
+        }
+        project_rigid_with(&mut out, &rigid);
+        Some(out)
+    };
+    let mut q0 = seed.to_owned();
+    project_rigid_with(&mut q0, &rigid);
+    let n0 = q0.iter().map(|z| z * z).sum::<f64>().sqrt();
+    if n0 <= 1.0e-12 {
+        return None;
+    }
+    q0 /= n0;
+    let Some((alphas, betas, basis)) = lanczos_tridiag(&q0, steps.max(2), &mut hv, &|v| {
+        project_rigid_with(v, &rigid)
+    }) else {
+        let w = hv(&q0)?;
+        let lambda: f64 = w.iter().zip(q0.iter()).map(|(a, b)| a * b).sum();
+        return lambda.is_finite().then_some((lambda, q0));
+    };
+    let (vals, vecs) = ritz(&alphas, &betas)?;
+    let mut best_j = 0usize;
+    let mut best_overlap = -1.0_f64;
+    for j in 0..vals.len() {
+        let overlap = vecs[[0, j]].abs();
+        if overlap > best_overlap {
+            best_overlap = overlap;
+            best_j = j;
+        }
+    }
+    let mut mode = Array1::<f64>::zeros(dim);
+    for (row, basis_vec) in basis.iter().enumerate().take(vals.len()) {
+        let coeff = vecs[[row, best_j]];
+        for i in 0..dim {
+            mode[i] += coeff * basis_vec[i];
+        }
+    }
+    project_rigid_with(&mut mode, &rigid);
+    let norm = mode.iter().map(|z| z * z).sum::<f64>().sqrt();
+    if norm <= 1.0e-12 || !vals[best_j].is_finite() {
+        return None;
+    }
+    mode /= norm;
+    let align: f64 = mode.iter().zip(q0.iter()).map(|(a, b)| a * b).sum();
+    if align < 0.0 {
+        mode *= -1.0;
+    }
+    Some((vals[best_j], mode))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lanczos_restarts_orthogonally_after_an_exact_eigenvector() {
+        let start = Array1::from(vec![1.0, 0.0, 0.0]);
+        let diagonal = Array1::from(vec![9.0, 1.0, 4.0]);
+        let mut evaluations = 0;
+        let (alpha, beta, basis) = lanczos_tridiag(
+            &start,
+            3,
+            &mut |point| {
+                evaluations += 1;
+                Some(point * &diagonal)
+            },
+            &|_| {},
+        )
+        .expect("an invariant Krylov block is a valid eigenspace");
+        let (values, _) = ritz(&alpha, &beta).unwrap();
+        assert_eq!(values, vec![1.0, 4.0, 9.0]);
+        assert_eq!(evaluations, 3);
+        assert_eq!(basis.len(), 3);
+        for (i, left) in basis.iter().enumerate() {
+            for (j, right) in basis.iter().enumerate() {
+                let expected = f64::from(i == j);
+                assert!((left.dot(right) - expected).abs() < 1e-12);
+            }
+        }
+    }
 
     /// A three-dimensional arrangement of `n` points, not collinear.
     ///

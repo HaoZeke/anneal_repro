@@ -193,12 +193,12 @@ impl BasinCatalog {
             })
             .collect::<Vec<_>>();
 
-        if let Some(index) = same_index {
-            if validated.fresh.energy >= self.entries[index].energy() {
-                return AdmissionOutcome::Rejected {
-                    reason: AdmissionRejection::SameBasinNotLower,
-                };
-            }
+        if let Some(index) = same_index
+            && validated.fresh.energy >= self.entries[index].energy()
+        {
+            return AdmissionOutcome::Rejected {
+                reason: AdmissionRejection::SameBasinNotLower,
+            };
         }
         if !conflicts.is_empty() {
             if conflicts
@@ -336,6 +336,23 @@ impl BasinCatalog {
             self.note_mutation();
         }
         self.packing_threshold
+    }
+
+    /// Removes one entry by census id. Returns whether an entry was removed.
+    ///
+    /// The diversity-preserving admission on the coordinator uses this to
+    /// make room in a full catalog by evicting the highest-energy member of
+    /// the most crowded packing family, so a candidate from a family the
+    /// catalog does not hold is admitted even when it is not lower than the
+    /// catalog's worst entry.
+    pub fn evict(&mut self, basin_id: BasinId) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.census_id != basin_id);
+        let removed = self.entries.len() != before;
+        if removed {
+            self.note_mutation();
+        }
+        removed
     }
 
     fn replace_indices(&mut self, indices: &[usize], replacement: ActiveBasinEntry) {

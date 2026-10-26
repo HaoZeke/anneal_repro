@@ -38,7 +38,8 @@ OUT_ROOT=${LJ_OUT:-$HOME/ljwork/jcc}
 OUT="$OUT_ROOT/$CAMPAIGN/lj${N}/$ARM/$ENSEMBLE"
 CAPACITY=${CATALOG_CAPACITY:-30}
 SLICE=${CATALOG_SLICE:-500}
-HOLE_SAMPLES=${CATALOG_HOLE_SAMPLES:-256}
+TRANSPORT_NOISE=${CATALOG_TRANSPORT_NOISE:-0.05}
+TRANSPORT_RADIUS=${CATALOG_TRANSPORT_RADIUS:-$(awk -v n="$N" 'BEGIN { printf "%.17g", sqrt(n) }')}
 POPULATION_INTERVAL=${CATALOG_POPULATION_INTERVAL:-50000}
 MINIMUM_POPULATION_INTERVAL=$((2 * SLICE + 2))
 if (( POPULATION_INTERVAL < MINIMUM_POPULATION_INTERVAL )); then
@@ -63,7 +64,7 @@ for executable in "$BIN" "$SERVER"; do
     echo "missing executable: $executable" >&2
     exit 1
   fi
-  if ldd "$executable" | grep -q "not found"; then
+  if ldd "$executable" | grep -F "not found" >/dev/null; then
     echo "unresolved libraries in $executable" >&2
     ldd "$executable" >&2
     exit 1
@@ -115,7 +116,8 @@ if [[ $ARM == shared ]]; then
     >"$OUT/coordinator.jsonl" 2>"$OUT/coordinator.err" &
   server_pid=$!
   for _ in $(seq 1 100); do
-    endpoint=$(grep -o '"addr":"[^"]*"' "$OUT/coordinator.jsonl" 2>/dev/null | head -1 | cut -d '"' -f4 || true)
+    endpoint=$(grep -o '"addr":"[^"]*"' "$OUT/coordinator.jsonl" 2>/dev/null \
+      | awk -F '"' 'NR == 1 { print $4 }' || true)
     if [[ -n $endpoint ]]; then
       break
     fi
@@ -135,6 +137,8 @@ fi
 pids=()
 for replica in 0 1 2 3; do
   seed=$((SEED_BASE + replica))
+  worker=$OUT/workers/replica-${replica}
+  mkdir -p "$worker"
   args=rec
   if [[ $ARM == control ]]; then
     args=rec,catalog
@@ -144,9 +148,11 @@ for replica in 0 1 2 3; do
     export CATALOG_ENSEMBLE="$ENSEMBLE"
     export CATALOG_REPLICA="$replica"
     export CATALOG_SLICE="$SLICE"
-    export CATALOG_HOLE_SAMPLES="$HOLE_SAMPLES"
+    export CATALOG_TRANSPORT_NOISE="$TRANSPORT_NOISE"
+    export CATALOG_TRANSPORT_RADIUS="$TRANSPORT_RADIUS"
     export CATALOG_POPULATION_INTERVAL="$POPULATION_INTERVAL"
     export CATALOG_TRACE="$OUT/traces/replica-${replica}.jsonl"
+    export ANNEAL_RESOLVED_CONFIG=$worker/resolved-config.json
     export SEED_OFFSET="$seed"
     if [[ $ARM == shared ]]; then
       export CATALOG_RPC="$endpoint"
@@ -168,6 +174,13 @@ if (( status != 0 )); then
   echo "at least one LJ replica failed" >&2
   exit "$status"
 fi
+for replica in 0 1 2 3; do
+  test -s "$OUT/workers/replica-${replica}/resolved-config.json"
+done
+for replica in 1 2 3; do
+  cmp -s "$OUT/workers/replica-0/resolved-config.json" \
+    "$OUT/workers/replica-${replica}/resolved-config.json"
+done
 
 if [[ $ARM == shared ]] && ! kill -0 "$server_pid" 2>/dev/null; then
   wait "$server_pid" || true
@@ -214,6 +227,13 @@ fi
   "$OUT/traces/replica-2.jsonl" \
   "$OUT/traces/replica-3.jsonl"
 
+cp "$OUT/workers/replica-0/resolved-config.json" "$OUT/resolved-config.json"
+resolved_config_sha256=$(sha256sum "$OUT/resolved-config.json" | awk '{print $1}')
+binary_sha256=$(sha256sum "$BIN" | awk '{print $1}')
+runner_sha256=$(sha256sum "$0" | awk '{print $1}')
+qualifier_sha256=$(sha256sum "$QUALIFIER" | awk '{print $1}')
+calibration_sha256=$(sha256sum "$CALIBRATION" | awk '{print $1}')
+
 {
   printf 'campaign=%s\n' "$CAMPAIGN"
   printf 'system=lj%s\n' "$N"
@@ -226,22 +246,24 @@ fi
   printf 'catalog_capacity=%s\n' "$CAPACITY"
   printf 'census_radius=%s\n' "$CENSUS_RADIUS"
   printf 'slice=%s\n' "$SLICE"
-  printf 'hole_samples=%s\n' "$HOLE_SAMPLES"
+  printf 'transport_noise=%s\n' "$TRANSPORT_NOISE"
+  printf 'transport_radius=%s\n' "$TRANSPORT_RADIUS"
   printf 'population_interval=%s\n' "$POPULATION_INTERVAL"
   printf 'source_commit=%s\n' "$SOURCE_COMMIT"
+  printf 'requested_options=%s\n' "$args"
+  printf 'resolved_config_sha256=%s\n' "$resolved_config_sha256"
+  printf 'binary_sha256=%s\n' "$binary_sha256"
+  printf 'runner_sha256=%s\n' "$runner_sha256"
+  printf 'qualifier_sha256=%s\n' "$qualifier_sha256"
+  printf 'calibration_sha256=%s\n' "$calibration_sha256"
   printf 'slurm_job_id=%s\n' "$SLURM_JOB_ID"
   printf 'host=%s\n' "$(hostname)"
-  sha256sum "$BIN"
-  sha256sum "$0"
-  sha256sum "$QUALIFIER"
-  sha256sum "$CALIBRATION"
   if [[ $ARM == shared ]]; then
-    sha256sum "$SERVER"
+    printf 'server_sha256=%s\n' "$(sha256sum "$SERVER" | awk '{print $1}')"
   fi
 } >"$OUT/run.manifest"
 
 touch "$OUT/TERMINAL_OK"
-(cd "$OUT" && find . -type f ! -name SHA256SUMS -print0 \
-  | sort -z \
-  | xargs -0 sha256sum >SHA256SUMS)
+mapfile -d '' artifacts < <(cd "$OUT" && find . -type f ! -name SHA256SUMS -print0 | sort -z)
+(cd "$OUT" && sha256sum "${artifacts[@]}" >SHA256SUMS)
 printf '%s\n' "$OUT"

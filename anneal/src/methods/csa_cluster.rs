@@ -87,13 +87,13 @@ pub struct BankConfig {
     /// offer several children without starting a chain slice for each.
     pub mix_images: usize,
     /// Independent random kicks of a seed in a mixing round, quenched
-    /// like the splice images. Lee, Lee and Scheraga draw twenty
+    /// like the splice images. Lee, Lee and Lee draw twenty
     /// splices and ten random perturbations a seed.
     pub random_images: usize,
     /// Complete passes over the bank before a deadlock enlargement.
     ///
     /// One pass is every member used once as a seed. After this many
-    /// passes Lee, Lee and Scheraga add random minima to both banks
+    /// passes Lee, Lee and Lee add random minima to both banks
     /// and reset `Dcut` to `Dave/2`.
     pub deadlock_iters: usize,
     /// Random minima injected on deadlock. Zero turns the enlargement off.
@@ -202,6 +202,11 @@ pub struct BankOutcome {
     pub deadlocks: usize,
     /// Random minima those enlargements admitted.
     pub injected: usize,
+    /// A requested constant-energy (NVE) escape stopped a slice.
+    ///
+    /// Set when [`crate::methods::cluster_hopping::Outcome::nve_unavailable`]
+    /// is set on any slice in the run.
+    pub nve_unavailable: bool,
 }
 
 /// One chain against its own sub-ledger, settled up against the caller's.
@@ -210,7 +215,6 @@ pub struct BankOutcome {
 /// the inner run makes every budget-aware mechanism inside it, the
 /// budget-window temperature above all, see the whole campaign's budget rather
 /// than the slice it was given.
-#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn slice_run_inner<'g>(
     cfg: &Config,
@@ -223,7 +227,7 @@ fn slice_run_inner<'g>(
     rng: &mut StdRng,
 ) -> (Outcome, usize) {
     let before = ledger.spent();
-    let mut slice_ledger = Ledger::new(budget.min(ledger.remaining()));
+    let mut slice_ledger = ledger.slice(budget.min(ledger.remaining()));
     let out = crate::methods::cluster_hopping::run_with_bias(
         cfg,
         start,
@@ -232,7 +236,8 @@ fn slice_run_inner<'g>(
         grad.as_deref_mut(),
         bias,
         rng,
-    );
+    )
+    .expect("finite start");
     ledger.charge_many(slice_ledger.spent());
     if let Some(st) = slice_ledger.best_state.as_ref() {
         ledger.record(slice_ledger.best, st.view());
@@ -272,6 +277,7 @@ pub fn run<'g, D>(
 where
     D: FnMut(ArrayView1<f64>, ArrayView1<f64>) -> f64,
 {
+    let _caller_stop = ledger.bind_stop();
     let mut rng = StdRng::seed_from_u64(seed);
     let total = ledger.remaining();
     let mut slices = 0usize;
@@ -281,6 +287,7 @@ where
     let mut basins = 0usize;
     let mut screened_out = 0usize;
     let mut returned = 0usize;
+    let mut nve_unavailable = false;
     // A model of how low each morphology goes, over the share of points in
     // each local environment. Five numbers, so a Gaussian process over it is
     // exact and cheap; the coordinates would not be.
@@ -339,6 +346,7 @@ where
         basins += out.basins;
         screened_out += out.screened_out;
         returned += out.returned;
+        nve_unavailable |= out.nve_unavailable;
         if let Some(s) = out.best_state.as_ref() {
             if bank_cfg.acquisition {
                 funnel.observe(morphology(s.view(), cfg, bond_cutoff).view(), out.best);
@@ -409,7 +417,7 @@ where
             passes = min_hits;
             if bank_cfg.deadlock_inject > 0
                 && bank_cfg.deadlock_iters > 0
-                && passes % bank_cfg.deadlock_iters == 0
+                && passes.is_multiple_of(bank_cfg.deadlock_iters)
             {
                 deadlocks += 1;
                 bank.grow(bank_cfg.deadlock_inject);
@@ -437,7 +445,7 @@ where
         // the shared ledger, so a bank of k does not spend k times the budget.
         if bank.len() >= 2 && rng.random::<f64>() < bank_cfg.mix_fraction {
             // The partner comes from the working bank or from the first bank,
-            // as in Lee, Lee and Scheraga. Drawing only from the working bank
+            // as in Lee, Lee and Lee. Drawing only from the working bank
             // is what let every partner end up in the same funnel as every
             // member; the first bank is the half of the population that cannot
             // collapse.
@@ -477,7 +485,7 @@ where
                     mix_below_both += 1;
                 }
             }
-            // Lee, Lee and Scheraga also draw random perturbations of
+            // Lee, Lee and Lee also draw random perturbations of
             // the seed, not only splices. Small kicks, then the same
             // quench and the same replacement rule.
             for _ in 0..bank_cfg.random_images {
@@ -535,6 +543,7 @@ where
         basins += out.basins;
         screened_out += out.screened_out;
         returned += out.returned;
+        nve_unavailable |= out.nve_unavailable;
         if let Some(s) = out.best_state.as_ref() {
             if bank_cfg.acquisition {
                 funnel.observe(morphology(s.view(), cfg, bond_cutoff).view(), out.best);
@@ -571,6 +580,7 @@ where
         bank: energies,
         deadlocks,
         injected,
+        nve_unavailable,
     }
 }
 
@@ -595,7 +605,7 @@ pub fn spectrum_distance(n_points: usize) -> impl FnMut(ArrayView1<f64>, ArrayVi
     }
 }
 
-/// Lee, Lee and Scheraga coordination-histogram distance.
+/// Lee, Lee and Lee coordination-histogram distance.
 ///
 /// First- and second-neighbour shells at `r1` and `r2` (1.35 and 1.70
 /// in reduced LJ units). \(H(s,n)\) is how many atoms have \(n\)
@@ -625,22 +635,31 @@ pub fn coordination_histogram_distance(
 }
 
 fn shell_histograms(x: ArrayView1<f64>, r1: f64, r2: f64) -> (Vec<usize>, Vec<usize>) {
+    coordination_shell_counts(x, r1, r2)
+}
+
+/// First- and second-shell occupancy of a free cluster.
+///
+/// The neighbours are the open-axis cutoff at `r2`: Cartesian pairs, not a
+/// periodic wrap. `H(s, n)` counts atoms with `n` neighbours in shell `s`.
+pub fn coordination_shell_counts(x: ArrayView1<f64>, r1: f64, r2: f64) -> (Vec<usize>, Vec<usize>) {
     let n = x.len() / 3;
+    let positions = (0..n)
+        .map(|atom| [x[3 * atom], x[3 * atom + 1], x[3 * atom + 2]])
+        .collect::<Vec<_>>();
+    let rows = crate::neighbors::open_cutoff_pairs(&positions, r2, true);
     let r1sq = r1 * r1;
     let r2sq = r2 * r2;
     let mut h1 = vec![0usize; n];
     let mut h2 = vec![0usize; n];
-    for i in 0..n {
+    for row in rows.iter().take(n) {
         let mut n1 = 0usize;
         let mut n2 = 0usize;
-        for j in 0..n {
-            if i == j {
-                continue;
-            }
-            let dx = x[3 * i] - x[3 * j];
-            let dy = x[3 * i + 1] - x[3 * j + 1];
-            let dz = x[3 * i + 2] - x[3 * j + 2];
-            let r2ij = dx * dx + dy * dy + dz * dz;
+        for neighbour in row {
+            let r2ij = {
+                let d = neighbour.displacement;
+                d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+            };
             if r2ij <= r1sq {
                 n1 += 1;
             } else if r2ij <= r2sq {
@@ -696,6 +715,70 @@ mod tests {
         let mut cfg = Config::for_cluster(n);
         cfg.max_hops = Some(40);
         cfg
+    }
+
+    /// A stop raised on the campaign ledger has to end the bank at once.
+    /// Each chain runs on a slice, and that slice used to ignore the flag.
+    #[test]
+    fn caller_stop_ends_the_bank_at_once() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        const AFTER: usize = 40;
+        let stop = Arc::new(AtomicBool::new(false));
+        let calls = AtomicUsize::new(0);
+        let cfg = small_config(8);
+        let bank_cfg = BankConfig {
+            capacity: 4,
+            slice: 400,
+            seeding: 4,
+            ..BankConfig::default()
+        };
+        let mut ledger = Ledger::with_stop(20_000, Arc::clone(&stop));
+        let mut relax = |led: &mut Ledger, x: ArrayView1<f64>, steps: usize| {
+            let mut cur = x.to_owned();
+            for _ in 0..steps {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                if n + 1 >= AFTER {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                assert!(
+                    n < AFTER + 24,
+                    "the bank kept relaxing after the stop ({n} calls)"
+                );
+                if !led.charge() {
+                    break;
+                }
+                for v in cur.iter_mut() {
+                    *v -= 0.01;
+                }
+            }
+            (washboard(cur.view()), cur)
+        };
+        let started = Instant::now();
+        let out = run(
+            &cfg,
+            &bank_cfg,
+            &mut ledger,
+            &mut relax,
+            None,
+            spectrum_distance(8),
+            1,
+        );
+        let calls = calls.load(Ordering::SeqCst);
+        assert!(
+            calls <= AFTER + 24,
+            "the bank made {calls} calls after a stop at {AFTER}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the bank returned in {:?} with {calls} calls",
+            started.elapsed()
+        );
+        if out.best.is_finite() {
+            assert!(out.best_state.is_some(), "the bank dropped the best state");
+        }
     }
 
     /// The accounting claim the comparison rests on: a bank of chains costs
@@ -918,7 +1001,7 @@ mod tests {
         y
     }
 
-    /// Lee, Lee and Scheraga eq. (2): a structure is zero from itself,
+    /// Lee, Lee and Lee eq. (2): a structure is zero from itself,
     /// and two closed packings are not.
     #[test]
     fn published_d_vanishes_on_a_copy_and_separates_packings() {

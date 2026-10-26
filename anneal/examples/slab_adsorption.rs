@@ -1,94 +1,19 @@
 //! Adsorbate search on a substrate. The potential is an rgpot handle
 //! viewed as an eindir objective. Anneal only runs [`cluster_search`].
 //!
-//! Usage: slab_adsorption <con_file> <budget> <seeds>
+//! Usage: slab_adsorption <con_file> <budget> <seeds> [plain|recommended]
 
 mod common;
 
-use anneal_core::methods::cluster_hopping::{Config, Ledger, covalent_radius};
+use anneal_core::methods::cluster_hopping::{Config, Ledger, SoapProposalMode, covalent_radius};
 use anneal_core::methods::cluster_search::{search_from_maybe_bank, verify};
-use common::efficiency::{bank_label, report_trace};
-use common::rgpot_eindir::RgpotObjective;
-use eindir_core::Objective;
-use eindir_core::bounds::Bounds;
-use eindir_core::gradient::Gradient;
-use ndarray::{Array1, ArrayView1};
-use rand::Rng;
-use rand::SeedableRng;
-use rand::rngs::StdRng;
+use common::efficiency::{apply_two_phase, bank_label, report_eval_wall, report_trace};
+use common::rgpot_eindir::{RgpotObjective, emit_engine_manifest};
+use common::slab::{Mobile, adsorbate_groups, place_adsorbates, read_system};
 use std::io::Write;
-use std::path::Path;
 
-fn read_system(path: &str) -> (Array1<f64>, Vec<u32>, Vec<usize>, [f64; 9]) {
-    let frame = readcon_core::iterators::read_first_frame(Path::new(path))
-        .expect("failed to read the con file");
-    let mut pos = Vec::new();
-    let mut species = Vec::new();
-    let mut seeds = Vec::new();
-    for (i, a) in frame.atom_data.iter().enumerate() {
-        pos.extend_from_slice(&[a.x, a.y, a.z]);
-        species.push(readcon_core::helpers::symbol_to_atomic_number(&a.symbol) as u32);
-        if !a.is_fixed() {
-            seeds.push(i);
-        }
-    }
-    let boxl = frame.header.boxl;
-    let box_ = [boxl[0], 0.0, 0.0, 0.0, boxl[1], 0.0, 0.0, 0.0, boxl[2]];
-    (Array1::from(pos), species, seeds, box_)
-}
-
-/// Place the free adsorbate at a seed-dependent site above the slab.
-///
-/// The con file is already a minimum. Eight seeds from that geometry
-/// all report the start energy and never search. A random in-plane
-/// site and height is a start the quench has to walk back from, so
-/// first-encounter charged evaluations are a real comparison.
-fn displace_adsorbate(
-    base: &Array1<f64>,
-    species: &[u32],
-    free: &[usize],
-    box_: [f64; 9],
-    seed: u64,
-) -> Array1<f64> {
-    if free.is_empty() {
-        return base.clone();
-    }
-    let mut rng = StdRng::seed_from_u64(seed.wrapping_mul(0x9E37).wrapping_add(3));
-    let mut x = base.clone();
-    let nfree = free.len() as f64;
-    let mut c = [0.0; 3];
-    for &i in free {
-        for k in 0..3 {
-            c[k] += x[3 * i + k];
-        }
-    }
-    for v in c.iter_mut() {
-        *v /= nfree;
-    }
-    let z_top = (0..species.len())
-        .filter(|&i| species[i] != 1 && !free.contains(&i))
-        .map(|i| base[3 * i + 2])
-        .fold(f64::NEG_INFINITY, f64::max);
-    let lx = box_[0].abs().max(1.0);
-    let ly = box_[4].abs().max(1.0);
-    let target = [
-        rng.random::<f64>() * lx,
-        rng.random::<f64>() * ly,
-        z_top + 2.0 + rng.random::<f64>() * 5.0,
-    ];
-    let ang = rng.random::<f64>() * 2.0 * std::f64::consts::PI;
-    let (sa, ca) = ang.sin_cos();
-    for &i in free {
-        let rel = [
-            x[3 * i] - c[0],
-            x[3 * i + 1] - c[1],
-            x[3 * i + 2] - c[2],
-        ];
-        x[3 * i] = target[0] + ca * rel[0] - sa * rel[1];
-        x[3 * i + 1] = target[1] + sa * rel[0] + ca * rel[1];
-        x[3 * i + 2] = target[2] + rel[2];
-    }
-    x
+fn hop_atoms(free: &[usize]) -> Vec<usize> {
+    free.to_vec()
 }
 
 fn symbol(z: u32) -> &'static str {
@@ -103,38 +28,42 @@ fn symbol(z: u32) -> &'static str {
     }
 }
 
-/// Zero the gradient on frozen substrate atoms. The potential is unchanged.
-struct Mobile<'a, O> {
-    inner: &'a O,
-    active: Vec<bool>,
-}
-
-impl<O: Objective<f64>> Objective<f64> for Mobile<'_, O> {
-    fn dim(&self) -> usize {
-        self.inner.dim()
-    }
-    fn bounds(&self) -> &Bounds<f64> {
-        self.inner.bounds()
-    }
-    fn eval(&self, x: ArrayView1<f64>) -> f64 {
-        self.inner.eval(x)
+fn search_arm() -> &'static str {
+    let from_env = std::env::var("ANNEAL_SLAB_ARM").ok();
+    match from_env.as_deref() {
+        Some("plain") => "plain",
+        Some("recommended") | None => "recommended",
+        Some(value) => panic!("ANNEAL_SLAB_ARM must be plain or recommended; got {value}"),
     }
 }
 
-impl<O: Gradient<f64>> Gradient<f64> for Mobile<'_, O> {
-    fn dim(&self) -> usize {
-        self.inner.dim()
+fn soap_mode_from_env() -> SoapProposalMode {
+    match std::env::var("ANNEAL_SOAP_MODE").as_deref() {
+        Ok("flexible") | Err(_) => SoapProposalMode::Flexible,
+        Ok("rigid") => SoapProposalMode::Rigid,
+        Ok("off") => SoapProposalMode::Off,
+        Ok(value) => panic!("ANNEAL_SOAP_MODE must be flexible, rigid, or off; got {value}"),
     }
-    fn grad(&self, x: ArrayView1<f64>) -> Array1<f64> {
-        let mut g = self.inner.grad(x);
-        for (i, on) in self.active.iter().enumerate() {
-            if !on {
-                for k in 0..3 {
-                    g[3 * i + k] = 0.0;
-                }
-            }
-        }
-        g
+}
+
+fn write_resolved_config(cfg: &Config) {
+    let Ok(path) = std::env::var("ANNEAL_RESOLVED_CONFIG") else {
+        return;
+    };
+    std::fs::write(
+        &path,
+        cfg.resolved_json()
+            .expect("serialize resolved configuration"),
+    )
+    .unwrap_or_else(|error| panic!("write resolved configuration {path}: {error}"));
+}
+
+fn arm_from_args(args: &[String]) -> &'static str {
+    match args.get(4).map(String::as_str) {
+        Some("plain") => "plain",
+        Some("recommended") => "recommended",
+        Some(value) => panic!("search arm must be plain or recommended; got {value}"),
+        None => search_arm(),
     }
 }
 
@@ -143,25 +72,27 @@ fn main() {
     let con = args
         .get(1)
         .cloned()
-        .expect("usage: slab_adsorption <con_file> <budget> <seeds>");
+        .expect("usage: slab_adsorption <con_file> <budget> <seeds> [plain|recommended]");
     let budget: usize = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(25);
     let seeds: u64 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(1);
-    let seed0: u64 = std::env::var("SEED_OFFSET")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let seed0: u64 = anneal_core::env::parsed("SEED_OFFSET").unwrap_or(0);
+    let search = arm_from_args(&args);
     let (base_x, species, free_seeds, box_) = read_system(&con);
     let n = species.len();
     let atmnrs: Vec<i32> = species.iter().map(|&z| z as i32).collect();
-    let groups = if free_seeds.is_empty() || free_seeds.len() == n {
-        vec![(0..n).collect()]
+    let hop = hop_atoms(&free_seeds);
+    let groups = adsorbate_groups(&base_x, &species, &hop);
+    let mut cfg = if search == "plain" {
+        Config::for_molecular(species.clone(), groups, 1.0)
     } else {
-        vec![free_seeds.clone()]
+        Config::recommended_molecular(species.clone(), groups, 1.0)
     };
-    let mut cfg = Config::recommended_molecular(species.clone(), groups, 1.0);
-    cfg.active_region = Some((free_seeds.clone(), 1));
-    if !free_seeds.is_empty() && free_seeds.len() < n {
-        let adsorbate = free_seeds
+    // Hop the adsorbate only. shells=0 so the first Cu shell is not
+    // added to the move mask; the quench still relaxes free substrate
+    // through Mobile.
+    cfg.active_region = Some((hop.clone(), 0));
+    if !hop.is_empty() && hop.len() < n {
+        let adsorbate = hop
             .iter()
             .map(|&i| covalent_radius(species[i]))
             .fold(0.0_f64, f64::max);
@@ -176,7 +107,11 @@ fn main() {
         }
         cfg.frozen = Some(frozen);
     }
+    cfg.soap_mode = soap_mode_from_env();
+    apply_two_phase(&mut cfg);
+    write_resolved_config(&cfg);
     let pot = RgpotObjective::cuh2(&atmnrs, box_);
+    emit_engine_manifest("cuh2");
     let inner = pot.wrapper();
     let mut active = vec![false; n];
     for &i in &free_seeds {
@@ -187,21 +122,43 @@ fn main() {
         active,
     };
     println!(
-        "{con}: {n} atoms through eindir/rgpot cuh2, {} free, arm {}, budget {budget}, seeds {seed0}..{}",
+        "{con}: {n} atoms through eindir/rgpot cuh2, {} free, search {search}, arm {}, budget {budget}, seeds {seed0}..{}",
         free_seeds.len(),
         bank_label(),
         seed0 + seeds
     );
+    if let Some(replicas) = anneal_core::env::parsed::<usize>("HISTORY_REPLICAS") {
+        drop(obj);
+        drop(inner);
+        run_slab_ensembles(
+            &cfg,
+            budget,
+            seed0,
+            seeds,
+            replicas,
+            &atmnrs,
+            &species,
+            &free_seeds,
+            &base_x,
+            box_,
+        );
+        return;
+    }
     for seed in seed0..seed0 + seeds {
-        let x0 = displace_adsorbate(&base_x, &species, &free_seeds, box_, seed);
+        let x0 = place_adsorbates(&base_x, &species, &free_seeds, box_, seed);
+        if seed == seed0 {
+            report_eval_wall(&obj, x0.view(), "cuh2");
+        }
         let mut ledger = Ledger::new(budget);
-        let (out, stats) = search_from_maybe_bank(&obj, &cfg, &mut ledger, x0.view(), seed);
+        let (out, stats) =
+            search_from_maybe_bank(&obj, &cfg, &mut ledger, x0.view(), seed).expect("finite start");
         let checked = verify(&obj, &out);
         println!(
-            "  seed {seed}: best {:.6} eV  hops {}  charged {}  converged {}/{}  arm {}",
+            "  seed {seed}: best {:.6} eV  hops {}  charged {}  basins {}  converged {}/{}  arm {}  search {search}",
             out.best,
             out.hops,
             ledger.spent(),
+            out.basins,
             stats.converged,
             stats.total(),
             bank_label()
@@ -236,4 +193,111 @@ fn main() {
             println!("  wrote {path}");
         }
     }
+}
+
+/// Thread replicas of the surface search under the ensemble contract, one
+/// rgpot engine per replica; only the mobile atoms carry a gradient.
+#[allow(clippy::too_many_arguments)]
+fn run_slab_ensembles(
+    cfg: &Config,
+    budget: usize,
+    seed0: u64,
+    seeds: u64,
+    replicas: usize,
+    atmnrs: &[i32],
+    species: &[u32],
+    free_seeds: &[usize],
+    base_x: &ndarray::Array1<f64>,
+    box_: [f64; 9],
+) {
+    use anneal_core::methods::ensemble::{EnsembleProblem, ObjectiveFactory, StartFactory};
+    #[cfg(feature = "ira")]
+    use anneal_core::methods::minima_hopping::SerializedWitness;
+    use anneal_core::pes_exploration::StructureContext;
+    #[cfg(not(feature = "ira"))]
+    use common::ensemble_report::sorted_pairs_witness;
+    use common::ensemble_report::{config_from_env, print_header, run_seeds};
+    use eindir_core::gradient::DifferentiableObjective;
+    use ndarray::{Array1, ArrayView1};
+    use rand::Rng;
+    #[cfg(feature = "ira")]
+    use std::sync::Mutex;
+
+    let n = species.len();
+    let ens = config_from_env(replicas, budget, None);
+    ens.validate(cfg).unwrap_or_else(|error| panic!("{error}"));
+    let descriptor = anneal_core::catalog::molecular::descriptor_space(species)
+        .unwrap_or_else(|error| panic!("slab descriptor space: {error:?}"));
+    let context = StructureContext::new(Some(species.to_vec()), None, Some("slab-cuh2".into()));
+    let radius = 1e-4;
+    #[cfg(feature = "ira")]
+    let witness = SerializedWitness(Mutex::new(
+        anneal_core::shape::IraStructureWitness {
+            kmax_factor: 1.8,
+            radius,
+        }
+        .with_pair_cache(128 * 1024 * 1024),
+    ));
+    #[cfg(not(feature = "ira"))]
+    let witness = sorted_pairs_witness(n, radius);
+    let mut active = vec![false; n];
+    for &i in free_seeds {
+        active[i] = true;
+    }
+    let objective: ObjectiveFactory<'_> = &|_| {
+        let pot = RgpotObjective::cuh2(atmnrs, box_);
+        let active = active.clone();
+        Box::new(move |x: ArrayView1<f64>| {
+            let inner = pot.wrapper();
+            Mobile {
+                inner: &inner,
+                active: active.clone(),
+            }
+            .value_and_gradient(x)
+        })
+    };
+    let start: StartFactory<'_> =
+        &|_, rng| place_adsorbates(base_x, species, free_seeds, box_, rng.random::<u64>());
+    let same_family = |_: &[f64], _: &[f64]| false;
+    let problem = EnsembleProblem {
+        objective,
+        start,
+        descriptor: &descriptor,
+        context: &context,
+        witness: &witness,
+        same_family: &same_family,
+        // The engine's gradient noise (GFN2 at accuracy 0.01) sits far
+        // above the LJ share bound, so the record criterion itself is the
+        // certificate here and the polish window runs one decade above it.
+        certificate: cfg.record_gradient,
+        polish_below: 10.0 * cfg.record_gradient,
+        callbacks_per_objective: 1,
+    };
+    print_header(
+        &ens,
+        if cfg!(feature = "ira") {
+            "ira-cached"
+        } else {
+            "sorted-pairs-fallback"
+        },
+        "slab-cuh2",
+        &format!("record gradient {:.2e},", cfg.record_gradient),
+    );
+    let audit = RgpotObjective::cuh2(atmnrs, box_);
+    let audit_active = active.clone();
+    let verify = |replica: usize, x: &Array1<f64>, reported: f64| {
+        let inner = audit.wrapper();
+        let (e, g) = Mobile {
+            inner: &inner,
+            active: audit_active.clone(),
+        }
+        .value_and_gradient(x.view());
+        let gmax = g.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+        assert!(
+            e.is_finite() && (e - reported).abs() < 1e-5,
+            "replica {replica} reports {reported} but its coordinates have energy {e}"
+        );
+        (e, gmax)
+    };
+    run_seeds(cfg, &ens, seed0, seeds, &problem, " eV", &verify, None);
 }

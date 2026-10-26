@@ -51,15 +51,28 @@ fn sample_cauchy_01<R: Rng>(loc: f64, scale: f64, rng: &mut R) -> f64 {
 }
 
 /// Weighted Lehmer mean for SHADE memory update.
+///
+/// A success by a walker that sat at `+inf` improves by `+inf`. Weighed as
+/// such it turns the mean into `inf / inf`, and a NaN scale factor makes every
+/// later trial coordinate NaN, so it is weighed like the largest finite
+/// improvement instead.
 fn lehmer_mean(vals: &[f64], weights: &[f64]) -> f64 {
+    let largest = weights
+        .iter()
+        .copied()
+        .filter(|w| w.is_finite())
+        .fold(0.0_f64, f64::max);
+    let cap = if largest > 0.0 { largest } else { 1.0 };
     let mut num = 0.0;
     let mut den = 0.0;
     for (v, w) in vals.iter().zip(weights.iter()) {
+        let w = if w.is_finite() { *w } else { cap };
         num += w * v * v;
         den += w * v;
     }
-    if den > 1e-18 {
-        (num / den).clamp(0.05, 1.0)
+    let mean = num / den;
+    if den > 1e-18 && mean.is_finite() {
+        mean.clamp(0.05, 1.0)
     } else {
         0.5
     }
@@ -212,7 +225,7 @@ pub fn softmax_probs(energies: &[f64], beta: f64) -> Vec<f64> {
     let mut z = 0.0;
     for &e in energies {
         let w = if e.is_finite() {
-            (-beta * (e - e_min)).exp().max(1e-300)
+            (-beta * (e - e_min)).exp()
         } else {
             0.0
         };
@@ -621,6 +634,40 @@ where
     G: Gradient<f64>,
     R: Rng,
 {
+    run_dmc_population_seeded_with_proposals(
+        obj,
+        grad,
+        budget,
+        seed,
+        target_n,
+        steps_per_control,
+        beta0,
+        seed_x,
+        rng,
+        None,
+    )
+}
+
+/// Global proposal correction precedes evaluation and walker-state updates.
+/// Local refinement evaluates the raw objective without this correction.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn run_dmc_population_seeded_with_proposals<O, G, R>(
+    obj: &O,
+    grad: Option<&G>,
+    budget: usize,
+    seed: u64,
+    target_n: usize,
+    steps_per_control: usize,
+    beta0: f64,
+    seed_x: Option<ArrayView1<f64>>,
+    rng: &mut R,
+    prepare: Option<&dyn Fn(ArrayView1<f64>, &mut Array1<f64>, Option<usize>) -> bool>,
+) -> DmcPopulationResult
+where
+    O: Objective<f64>,
+    G: Gradient<f64>,
+    R: Rng,
+{
     let bounds = obj.bounds().clone();
     let dim = bounds.dims.max(1);
     // Honour the caller's target; only clamp to a feasible range.
@@ -671,7 +718,7 @@ where
                 reflect_into_box(x.view(), &bounds)
             };
             // A few walkers near the seed/incumbent for local exploitation.
-            let x = if k > 0 && k <= 3 {
+            let mut x = if k > 0 && k <= 3 {
                 if let Some(sx) = seed_x {
                     let mut y = sx.to_owned();
                     let jitter = default_sigma(&bounds) * 0.25;
@@ -688,6 +735,13 @@ where
             } else {
                 x
             };
+            // The supplied incumbent is an occupied state, not a new launch.
+            if let Some(prepare) = prepare
+                && (k > 0 || seed_x.is_none())
+            {
+                let anchor = seed_x.unwrap_or_else(|| x.view()).to_owned();
+                prepare(anchor.view(), &mut x, None);
+            }
             let e = match charge_obj(x.view(), &mut n_evals, n_grads) {
                 Some(v) => v,
                 None => break,
@@ -750,11 +804,14 @@ where
     let archive_cap = (target_n0 * ARCHIVE_MULT).max(8);
     let mut accept_ema = 0.35_f64;
 
-    while work(n_evals, n_grads) < budget && !pop.walkers.is_empty() {
+    while work(n_evals, n_grads) < budget
+        && !pop.walkers.is_empty()
+        && !crate::caller_stop::raised()
+    {
         let polishing = work(n_evals, n_grads) >= polish_start;
         if polishing {
             // Multi-start elite polish: L-BFGS when grad is available (dual
-            // annealing style), else coordinate/lattice/pattern DF search.
+            // annealing style), else continuous coordinate/pattern DF search.
             let mut elites: Vec<(Array1<f64>, f64)> = pop
                 .walkers
                 .iter()
@@ -766,7 +823,7 @@ where
             let k_elite = elites.len().clamp(1, 5);
             let mut ei = 0usize;
             // Dual annealing endgame: visit (Tsallis) → local (L-BFGS) cycles.
-            while work(n_evals, n_grads) < budget {
+            while work(n_evals, n_grads) < budget && !crate::caller_stop::raised() {
                 let (mut x, mut fx) = elites[ei % k_elite].clone();
                 ei += 1;
                 let remain = budget.saturating_sub(work(n_evals, n_grads));
@@ -792,7 +849,7 @@ where
                         best_pos = x.clone();
                     }
                     // 2) Dual-style basin hop: Tsallis visit then re-polish.
-                    // Escapes Rastrigin-type integer local minima like dual_annealing.
+                    // Continuous visits explore basins independently of coordinate origin.
                     let hops = if remain > 4 * dim { 3 } else { 2 };
                     for hop in 0..hops {
                         if work(n_evals, n_grads) + 8 >= budget {
@@ -800,7 +857,10 @@ where
                         }
                         let t_hop = (e_span * (0.8 / (1.0 + hop as f64))).max(0.5);
                         let raw = visit.propose(x.view(), t_hop, rng);
-                        let y = reflect_into_box(raw.view(), &bounds);
+                        let mut y = reflect_into_box(raw.view(), &bounds);
+                        if let Some(prepare) = prepare {
+                            prepare(x.view(), &mut y, None);
+                        }
                         let ey = match charge_obj(y.view(), &mut n_evals, n_grads) {
                             Some(v) => v,
                             None => break,
@@ -836,145 +896,35 @@ where
                             best_pos = x.clone();
                         }
                     }
-                    // 3) Soft lattice: snap near-integer coords; full Z^d
-                    // neighborhood only when the incumbent already looks
-                    // lattice-like (Rastrigin), else spend budget on L-BFGS hops.
-                    let near_int = (0..dim)
-                        .filter(|&c| (x[c] - x[c].round()).abs() < 0.25)
-                        .count();
-                    let lattice_mode = near_int * 2 >= dim;
-                    for c in 0..dim {
-                        if work(n_evals, n_grads) >= budget {
+                    // Additional continuous visits use the same local refinement
+                    // regardless of proximity to any absolute coordinate lattice.
+                    for hop in 0..3 {
+                        if work(n_evals, n_grads) + 10 >= budget {
                             break;
                         }
-                        let snapped = x[c].round().clamp(bounds.low[c], bounds.high[c]);
-                        let dist = (snapped - x[c]).abs();
-                        if dist <= 1e-14 || (!lattice_mode && dist > 0.25) {
-                            continue;
+                        let t_hop = (e_span * (0.5 / (1.0 + hop as f64))).max(0.3);
+                        let raw = visit.propose(x.view(), t_hop, rng);
+                        let mut y = reflect_into_box(raw.view(), &bounds);
+                        if let Some(prepare) = prepare {
+                            prepare(x.view(), &mut y, None);
                         }
-                        let mut trial = x.clone();
-                        trial[c] = snapped;
-                        if let Some(e) = charge_obj(trial.view(), &mut n_evals, n_grads) {
-                            if e < fx {
-                                x = trial;
-                                fx = e;
-                            }
-                        } else {
+                        if charge_obj(y.view(), &mut n_evals, n_grads).is_none() {
                             break;
                         }
-                    }
-                    if lattice_mode {
-                        let mut base = x.clone();
-                        for c in 0..dim {
-                            base[c] = base[c].round().clamp(bounds.low[c], bounds.high[c]);
+                        let room2 = budget.saturating_sub(work(n_evals, n_grads));
+                        if room2 < 8 {
+                            break;
                         }
-                        if work(n_evals, n_grads) < budget
-                            && let Some(e) = charge_obj(base.view(), &mut n_evals, n_grads)
-                            && e < fx
-                        {
-                            x = base.clone();
-                            fx = e;
-                        }
-                        for c in 0..dim {
-                            if work(n_evals, n_grads) >= budget {
-                                break;
-                            }
-                            for dir in [-1.0_f64, 1.0] {
-                                if work(n_evals, n_grads) >= budget {
-                                    break;
-                                }
-                                let mut trial = x.clone();
-                                let rc = x[c].round();
-                                trial[c] = (rc + dir).clamp(bounds.low[c], bounds.high[c]);
-                                if (trial[c] - x[c]).abs() <= 1e-14 {
-                                    continue;
-                                }
-                                if let Some(e) = charge_obj(trial.view(), &mut n_evals, n_grads) {
-                                    if e < fx {
-                                        x = trial;
-                                        fx = e;
-                                    }
-                                } else {
-                                    break;
-                                }
-                            }
-                        }
-                        // Random Hamming-1/2 integer jumps + L-BFGS re-polish.
-                        let n_int_hops = (dim.min(6) + 2).min(8);
-                        for _ in 0..n_int_hops {
-                            if work(n_evals, n_grads) >= budget {
-                                break;
-                            }
-                            let mut trial = x.clone();
-                            let n_flip = if dim <= 2 || rng.random::<f64>() < 0.6 {
-                                1
-                            } else {
-                                2
-                            };
-                            for _ in 0..n_flip {
-                                let c = rng.random_range(0..dim);
-                                let step_i = if rng.random::<f64>() < 0.85 {
-                                    if rng.random::<f64>() < 0.5 { -1.0 } else { 1.0 }
-                                } else if rng.random::<f64>() < 0.5 {
-                                    -2.0
-                                } else {
-                                    2.0
-                                };
-                                trial[c] = (trial[c].round() + step_i)
-                                    .clamp(bounds.low[c], bounds.high[c]);
-                            }
-                            if let Some(e) = charge_obj(trial.view(), &mut n_evals, n_grads) {
-                                if e < fx {
-                                    x = trial.clone();
-                                    fx = e;
-                                    let room4 = budget.saturating_sub(work(n_evals, n_grads));
-                                    if room4 >= 8 {
-                                        let max_fe4 = (room4 / 2).min(2 * dim + 12).max(6);
-                                        let pol4 = projected_gradient_polish(
-                                            obj, gr, trial, max_fe4, step0, 1e-10,
-                                        );
-                                        let room5 = budget.saturating_sub(work(n_evals, n_grads));
-                                        let charge4 = (pol4.n_evals + pol4.n_grads).min(room5);
-                                        let ce4 = pol4.n_evals.min(charge4);
-                                        n_evals += ce4;
-                                        n_grads += (charge4 - ce4).min(pol4.n_grads);
-                                        if pol4.best_val.is_finite() && pol4.best_val < fx {
-                                            x = pol4.best_pos;
-                                            fx = pol4.best_val;
-                                        }
-                                    }
-                                }
-                            } else {
-                                break;
-                            }
-                        }
-                    } else {
-                        // Non-lattice landscape: extra Tsallis→L-BFGS hops.
-                        for hop in 0..3 {
-                            if work(n_evals, n_grads) + 10 >= budget {
-                                break;
-                            }
-                            let t_hop = (e_span * (0.5 / (1.0 + hop as f64))).max(0.3);
-                            let raw = visit.propose(x.view(), t_hop, rng);
-                            let y = reflect_into_box(raw.view(), &bounds);
-                            if charge_obj(y.view(), &mut n_evals, n_grads).is_none() {
-                                break;
-                            }
-                            let room2 = budget.saturating_sub(work(n_evals, n_grads));
-                            if room2 < 8 {
-                                break;
-                            }
-                            let max_fe2 = (room2 / 2).max(6).min((3 * dim + 24).max(16));
-                            let pol2 = projected_gradient_polish(obj, gr, y, max_fe2, step0, 1e-10);
-                            let room3 = budget.saturating_sub(work(n_evals, n_grads));
-                            let charge2 = (pol2.n_evals + pol2.n_grads).min(room3);
-                            let ce2 = pol2.n_evals.min(charge2);
-                            n_evals += ce2;
-                            n_grads += (charge2 - ce2).min(pol2.n_grads);
-                            if pol2.best_val.is_finite() && pol2.best_val < fx {
-                                x = pol2.best_pos;
-                                fx = pol2.best_val;
-                            }
+                        let max_fe2 = (room2 / 2).max(6).min((3 * dim + 24).max(16));
+                        let pol2 = projected_gradient_polish(obj, gr, y, max_fe2, step0, 1e-10);
+                        let room3 = budget.saturating_sub(work(n_evals, n_grads));
+                        let charge2 = (pol2.n_evals + pol2.n_grads).min(room3);
+                        let ce2 = pol2.n_evals.min(charge2);
+                        n_evals += ce2;
+                        n_grads += (charge2 - ce2).min(pol2.n_grads);
+                        if pol2.best_val.is_finite() && pol2.best_val < fx {
+                            x = pol2.best_pos;
+                            fx = pol2.best_val;
                         }
                     }
                     if fx < best_val {
@@ -984,26 +934,6 @@ where
                 } else {
                     let p = (work(n_evals, n_grads) as f64 / budget as f64).clamp(0.0, 1.0);
                     let local_sigma = (base_sigma * (0.12 - 0.09 * p)).max(1e-6);
-                    // Lattice snap (helps Rastrigin-type integer basins).
-                    for c in 0..dim {
-                        if work(n_evals, n_grads) >= budget {
-                            break;
-                        }
-                        let snapped = x[c].round().clamp(bounds.low[c], bounds.high[c]);
-                        if (snapped - x[c]).abs() <= 1e-14 {
-                            continue;
-                        }
-                        let mut trial = x.clone();
-                        trial[c] = snapped;
-                        let e = match charge_obj(trial.view(), &mut n_evals, n_grads) {
-                            Some(v) => v,
-                            None => break,
-                        };
-                        if e < fx {
-                            x = trial;
-                            fx = e;
-                        }
-                    }
                     // Opposition + multi-scale axial.
                     for c in 0..dim {
                         if work(n_evals, n_grads) >= budget {
@@ -1012,6 +942,9 @@ where
                         let mid = 0.5 * (bounds.low[c] + bounds.high[c]);
                         let mut trial = x.clone();
                         trial[c] = (mid - 1.05 * (x[c] - mid)).clamp(bounds.low[c], bounds.high[c]);
+                        if let Some(prepare) = prepare {
+                            prepare(x.view(), &mut trial, Some(c));
+                        }
                         let e = match charge_obj(trial.view(), &mut n_evals, n_grads) {
                             Some(v) => v,
                             None => break,
@@ -1081,7 +1014,10 @@ where
                             b[i]
                         };
                     }
-                    let trial = reflect_into_box(trial.view(), &bounds);
+                    let mut trial = reflect_into_box(trial.view(), &bounds);
+                    if let Some(prepare) = prepare {
+                        prepare(a.view(), &mut trial, None);
+                    }
                     if let Some(e) = charge_obj(trial.view(), &mut n_evals, n_grads) {
                         if e < elites[k_elite - 1].1 {
                             elites[k_elite - 1] = (trial.clone(), e);
@@ -1150,7 +1086,7 @@ where
             };
             let u_accept = rng.random::<f64>();
 
-            let y = if long_jump {
+            let mut y = if long_jump {
                 if rng.random::<f64>() < 0.65 {
                     let raw = visit.propose(w.pos.view(), visit_temp.max(1e-12), rng);
                     reflect_into_box(raw.view(), &bounds)
@@ -1238,6 +1174,9 @@ where
             } else {
                 diffusion_displace(w.pos.view(), &bounds, sigma, None, rng)
             };
+            if let Some(prepare) = prepare {
+                prepare(w.pos.view(), &mut y, None);
+            }
             trial_mat.row_mut(pi).assign(&y);
             metas.push(PropMeta {
                 wi,
@@ -1423,7 +1362,7 @@ where
                     if work(n_evals, n_grads) >= budget {
                         break;
                     }
-                    let y = if k.is_multiple_of(2) {
+                    let mut y = if k.is_multiple_of(2) {
                         let mut y = best_pos.clone();
                         let jit = (sigma * 3.0).max(default_sigma(&bounds) * 0.5);
                         for i in 0..dim {
@@ -1439,6 +1378,9 @@ where
                     } else {
                         continue;
                     };
+                    if let Some(prepare) = prepare {
+                        prepare(pop.walkers[wi].pos.view(), &mut y, None);
+                    }
                     if let Some(e) = charge_obj(y.view(), &mut n_evals, n_grads) {
                         pop.walkers[wi] = Walker { pos: y, energy: e };
                         if e < best_val {
@@ -1452,56 +1394,6 @@ where
             if best_val.is_finite() {
                 let mut x = best_pos.clone();
                 let mut fx = best_val;
-                // Soft lattice: only snap coords already near an integer
-                // (helps Rastrigin without dragging Styblinski-type optima).
-                for c in 0..dim {
-                    if work(n_evals, n_grads) >= budget {
-                        break;
-                    }
-                    let snapped = x[c].round().clamp(bounds.low[c], bounds.high[c]);
-                    if (snapped - x[c]).abs() > 0.20 || (snapped - x[c]).abs() <= 1e-14 {
-                        continue;
-                    }
-                    let mut trial = x.clone();
-                    trial[c] = snapped;
-                    if let Some(e) = charge_obj(trial.view(), &mut n_evals, n_grads) {
-                        if e < fx {
-                            x = trial;
-                            fx = e;
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                // Occasional Hamming-1 only when most coords already near Z.
-                let near_int = (0..dim)
-                    .filter(|&c| (x[c] - x[c].round()).abs() < 0.15)
-                    .count();
-                if near_int * 2 >= dim && controls.is_multiple_of(2) {
-                    for c in 0..dim {
-                        if work(n_evals, n_grads) >= budget {
-                            break;
-                        }
-                        for dir in [-1.0_f64, 1.0] {
-                            if work(n_evals, n_grads) >= budget {
-                                break;
-                            }
-                            let mut trial = x.clone();
-                            trial[c] = (x[c].round() + dir).clamp(bounds.low[c], bounds.high[c]);
-                            if (trial[c] - x[c]).abs() <= 1e-14 {
-                                continue;
-                            }
-                            if let Some(e) = charge_obj(trial.view(), &mut n_evals, n_grads) {
-                                if e < fx {
-                                    x = trial;
-                                    fx = e;
-                                }
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                }
                 let refine_sigma = (sigma * 0.18).max(1e-6);
                 for _ in 0..6 {
                     if work(n_evals, n_grads) >= budget {
@@ -1653,6 +1545,14 @@ mod tests {
                 "progress={progress}: H(beta*)={h} vs H*={h_star} beta={beta}"
             );
         }
+    }
+
+    #[test]
+    fn softmax_does_not_assign_mass_to_underflowed_states() {
+        let p = softmax_probs(&[0.0, 1.0e6], 1.0);
+        assert_eq!(p[0], 1.0);
+        assert_eq!(p[1], 0.0);
+        assert_eq!(softmax_entropy(&[0.0, 1.0e6], 1.0), 0.0);
     }
 
     /// D8 residual control preserves target size and returns finite beta*.
@@ -1807,6 +1707,14 @@ mod tests {
             let y = diffusion_displace(x.view(), &bounds, 0.5, None, &mut rng);
             assert!(bounds.contains(y.view()), "y={y:?}");
         }
+    }
+
+    #[test]
+    fn lehmer_mean_stays_finite_when_a_success_left_infinity() {
+        let mean = lehmer_mean(&[0.4, 0.8, 0.6], &[f64::INFINITY, 2.0, 1.0]);
+        assert!(mean.is_finite() && (0.05..=1.0).contains(&mean), "{mean}");
+        let mean = lehmer_mean(&[0.4, 0.8], &[f64::INFINITY, f64::INFINITY]);
+        assert!(mean.is_finite() && (0.05..=1.0).contains(&mean), "{mean}");
     }
 
     #[test]

@@ -853,6 +853,46 @@ mod tests {
     }
 }
 
+/// Contact cutoff as a multiple of the structure's median nearest-neighbour
+/// distance. 1.35 sits above first-neighbour LJ and below the second shell.
+pub const RING_CUTOFF_SCALE: f64 = 1.35;
+
+pub(crate) fn median_nearest_neighbour(x: ArrayView1<f64>, n: usize) -> f64 {
+    if n < 2 {
+        return 1.0;
+    }
+    let mut nn = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut best = f64::INFINITY;
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let d2 = (0..3)
+                .map(|k| {
+                    let d = x[3 * i + k] - x[3 * j + k];
+                    d * d
+                })
+                .sum::<f64>();
+            if d2 < best {
+                best = d2;
+            }
+        }
+        nn.push(best.sqrt());
+    }
+    nn.sort_by(|a, b| a.total_cmp(b));
+    nn[n / 2]
+}
+
+/// Franzblau census: global 3/4/5 counts and per-atom incidence.
+#[derive(Clone, Debug)]
+pub struct RingCensus {
+    /// Primitive (triangles, squares, pentagons).
+    pub profile: (usize, usize, usize),
+    /// How many 3-, 4- and 5-rings contain each atom.
+    pub atom: Vec<[u32; 3]>,
+}
+
 /// Primitive-ring profile of the contact graph: counts of 3-, 4- and 5-rings.
 ///
 /// The shortest-path ring criterion of Franzblau
@@ -862,6 +902,16 @@ mod tests {
 /// families by topology rather than by any order parameter, and cost nothing
 /// but graph walks.
 pub fn ring_profile(x: ArrayView1<f64>, n: usize, cutoff: f64) -> (usize, usize, usize) {
+    ring_census(x, n, cutoff).profile
+}
+
+/// Per-atom primitive-ring incidence at `cutoff`.
+pub fn ring_atom_incidence(x: ArrayView1<f64>, n: usize, cutoff: f64) -> Vec<[u32; 3]> {
+    ring_census(x, n, cutoff).atom
+}
+
+/// Franzblau census of the contact graph.
+pub fn ring_census(x: ArrayView1<f64>, n: usize, cutoff: f64) -> RingCensus {
     let adj = adjacency(x, n, cutoff);
     let nb: Vec<Vec<usize>> = (0..n)
         .map(|i| (0..n).filter(|&j| adj[i][j]).collect())
@@ -869,12 +919,19 @@ pub fn ring_profile(x: ArrayView1<f64>, n: usize, cutoff: f64) -> (usize, usize,
     let mut tri = 0usize;
     let mut sq = 0usize;
     let mut pent = 0usize;
+    let mut atom = vec![[0u32; 3]; n];
+    let bump = |atom: &mut [[u32; 3]], kind: usize, members: &[usize]| {
+        for &i in members {
+            atom[i][kind] = atom[i][kind].saturating_add(1);
+        }
+    };
     for a in 0..n {
         for &b in nb[a].iter().filter(|&&b| b > a) {
             for &c in nb[b].iter().filter(|&&c| c > a && c != a) {
                 if adj[a][c] {
                     if b < c {
                         tri += 1;
+                        bump(&mut atom, 0, &[a, b, c]);
                     }
                     continue;
                 }
@@ -884,6 +941,7 @@ pub fn ring_profile(x: ArrayView1<f64>, n: usize, cutoff: f64) -> (usize, usize,
                     if adj[a][d] && d > a && !adj[b][d] {
                         if b < d {
                             sq += 1;
+                            bump(&mut atom, 1, &[a, b, c, d]);
                         }
                         continue;
                     }
@@ -901,6 +959,7 @@ pub fn ring_profile(x: ArrayView1<f64>, n: usize, cutoff: f64) -> (usize, usize,
                             && b < e
                         {
                             pent += 1;
+                            bump(&mut atom, 2, &[a, b, c, d, e]);
                         }
                     }
                 }
@@ -909,7 +968,168 @@ pub fn ring_profile(x: ArrayView1<f64>, n: usize, cutoff: f64) -> (usize, usize,
     }
     // Each square is found once per traversal direction, each pentagon from
     // both end orderings; triangles are already unique by ordering.
-    (tri, sq / 2, pent / 2)
+    // Atom incidence stays the raw walk so a ring found once is not
+    // rounded off the leave lens.
+    RingCensus {
+        profile: (tri, sq / 2, pent / 2),
+        atom,
+    }
+}
+
+/// Primitive-ring profile at the structure's first g(r) minimum.
+pub fn ring_profile_nn(x: ArrayView1<f64>, n: usize) -> (usize, usize, usize) {
+    ring_census_nn(x, n).profile
+}
+
+/// Per-atom incidence at [`RING_CUTOFF_SCALE`] times median nearest neighbour.
+pub fn ring_atom_incidence_nn(x: ArrayView1<f64>, n: usize) -> Vec<[u32; 3]> {
+    ring_census_nn(x, n).atom
+}
+
+/// First minimum of the pairwise-distance histogram after the first
+/// peak. Franzblau's contact cutoff is that shell, not a fixed
+/// multiple of median nearest neighbour.
+pub fn contact_cutoff_from_gr(x: ArrayView1<f64>, n: usize) -> f64 {
+    if n < 2 {
+        return 1.0;
+    }
+    let mut distances = Vec::with_capacity(n * (n - 1) / 2);
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let d2 = (0..3)
+                .map(|k| {
+                    let d = x[3 * i + k] - x[3 * j + k];
+                    d * d
+                })
+                .sum::<f64>();
+            distances.push(d2.sqrt());
+        }
+    }
+    distances.sort_by(|a, b| a.total_cmp(b));
+    let nn = median_nearest_neighbour(x, n);
+    let span = (3.0 * nn).min(distances.last().copied().unwrap_or(nn));
+    distances.retain(|&d| d <= span);
+    if span <= 0.0 || distances.is_empty() {
+        return RING_CUTOFF_SCALE * nn;
+    }
+    let bins = distances.len().clamp(8, 48);
+    let mut hist = vec![0usize; bins];
+    for &d in &distances {
+        let index = ((d / span) * bins as f64).floor() as usize;
+        hist[index.min(bins - 1)] += 1;
+    }
+    let mut peak = 0usize;
+    for i in 1..bins.saturating_sub(1) {
+        if hist[i] >= hist[i - 1] && hist[i] >= hist[i + 1] && hist[i] > hist[peak] {
+            peak = i;
+        }
+    }
+    for i in (peak + 1)..bins.saturating_sub(1) {
+        if hist[i] <= hist[i - 1] && hist[i] <= hist[i + 1] {
+            return span * (i as f64 + 0.5) / bins as f64;
+        }
+    }
+    RING_CUTOFF_SCALE * median_nearest_neighbour(x, n)
+}
+
+/// Connected components and undirected edges of the contact graph.
+///
+/// Fiedler, M. (1973), *Czechoslovak Math. J.* 23:298-305:
+/// \(\lambda_2=0\) iff the graph is disconnected. GMIN `PERCOLATE`
+/// is the same predicate.
+pub fn contact_census(x: ArrayView1<f64>, n: usize, cutoff: f64) -> (usize, usize) {
+    if n == 0 {
+        return (0, 0);
+    }
+    let mut parent: Vec<usize> = (0..n).collect();
+    let mut rank = vec![0u8; n];
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut edges = 0usize;
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let d2 = (0..3)
+                .map(|k| {
+                    let d = x[3 * i + k] - x[3 * j + k];
+                    d * d
+                })
+                .sum::<f64>();
+            if d2.sqrt() < cutoff {
+                edges += 1;
+                let a = find(&mut parent, i);
+                let b = find(&mut parent, j);
+                if a != b {
+                    if rank[a] < rank[b] {
+                        parent[a] = b;
+                    } else if rank[a] > rank[b] {
+                        parent[b] = a;
+                    } else {
+                        parent[b] = a;
+                        rank[a] = rank[a].saturating_add(1);
+                    }
+                }
+            }
+        }
+    }
+    let mut roots = vec![false; n];
+    for i in 0..n {
+        roots[find(&mut parent, i)] = true;
+    }
+    (roots.iter().filter(|&&r| r).count(), edges)
+}
+
+/// Contact census at [`RING_CUTOFF_SCALE`] times median nearest neighbour.
+pub fn contact_census_nn(x: ArrayView1<f64>, n: usize) -> (usize, usize) {
+    let cutoff = RING_CUTOFF_SCALE * median_nearest_neighbour(x, n);
+    contact_census(x, n, cutoff)
+}
+
+/// Squared radius of gyration about the centroid.
+pub fn radius_of_gyration2(x: ArrayView1<f64>, n: usize) -> f64 {
+    if n == 0 {
+        return 0.0;
+    }
+    let mut com = [0.0; 3];
+    for i in 0..n {
+        for k in 0..3 {
+            com[k] += x[3 * i + k];
+        }
+    }
+    let inv = 1.0 / n as f64;
+    for k in 0..3 {
+        com[k] *= inv;
+    }
+    let mut acc = 0.0;
+    for i in 0..n {
+        for k in 0..3 {
+            let d = x[3 * i + k] - com[k];
+            acc += d * d;
+        }
+    }
+    acc * inv
+}
+
+/// Straight-path \(R_g^2 = a^2(N^2-1)/12\) for \(N\) sites spaced by \(a\).
+pub fn path_radius_of_gyration2(n: usize, spacing: f64) -> f64 {
+    if n < 2 {
+        return 0.0;
+    }
+    spacing * spacing * ((n * n - 1) as f64) / 12.0
+}
+
+/// Franzblau census at [`RING_CUTOFF_SCALE`] times median nearest neighbour.
+///
+/// That scale sits between the first and second neighbour shells of
+/// a simple pair potential. A per-frame g(r) first-minimum jumps
+/// under a leftover displacement and splits one packing.
+pub fn ring_census_nn(x: ArrayView1<f64>, n: usize) -> RingCensus {
+    let cutoff = RING_CUTOFF_SCALE * median_nearest_neighbour(x, n);
+    ring_census(x, n, cutoff)
 }
 
 #[cfg(test)]
@@ -967,6 +1187,15 @@ mod ring_tests {
     fn rings_separate_packings_and_ignore_labelling() {
         let a = ring_profile(ico13().view(), 13, 1.2);
         let b = ring_profile(fcc13().view(), 13, 1.2);
+        let census = ring_census(ico13().view(), 13, 1.2);
+        assert_eq!(census.profile, a);
+        let tri: u32 = census.atom.iter().map(|w| w[0]).sum();
+        let pent_atoms = census.atom.iter().filter(|w| w[2] > 0).count();
+        assert_eq!(tri as usize, 3 * a.0);
+        assert!(
+            a.2 == 0 || pent_atoms > 0,
+            "a packing with pentagons must name the atoms that sit on them"
+        );
         assert_ne!(a, b, "ico and fcc thirteen-point profiles agree: {a:?}");
         let x = ico13();
         let mut y = Array1::zeros(x.len());

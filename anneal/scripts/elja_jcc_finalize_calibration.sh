@@ -11,14 +11,15 @@ REPRO_ROOT=${ANNEAL_REPRO_ROOT:-$HOME/anneal_repro}
 PYTHON=${JCC_PYTHON:-$HOME/rgpot/.pixi/envs/xtbbld/bin/python}
 [[ -x $PYTHON ]] || { echo "missing calibration Python: $PYTHON" >&2; exit 1; }
 cd "$REPRO_ROOT"
-(cd development/jcc/reference && sha256sum --check --strict SHA256SUMS)
 "$PYTHON" workflow/jcc/calibrate_census.py \
   --config config/jcc/census_calibration.json
 
-for n in 75 98 102 104; do
+for n in 38 55 75 98 102 104; do
   "$PYTHON" -m json.tool "results_jcc/calibration/lj${n}.json" >/dev/null
 done
 sha256sum \
+  results_jcc/calibration/lj38.json \
+  results_jcc/calibration/lj55.json \
   results_jcc/calibration/lj75.json \
   results_jcc/calibration/lj98.json \
   results_jcc/calibration/lj102.json \

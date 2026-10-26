@@ -1,19 +1,23 @@
 #+TITLE: Campaign source reconstruction
 
-The vendored =anneal/= tree is commit
-=4e11d29b375fb31bbd50f9c396e9e3124e6075b2=, used by the molecular and slab
-campaigns. The hard Lennard--Jones production campaign uses the older commit
+The molecular and slab campaigns use commit
+=4e11d29b375fb31bbd50f9c396e9e3124e6075b2=. That tree is the vendored
+=anneal/= snapshot when =anneal/.gitrepo= still names it, and otherwise the
+frozen archive =anneal-molslab-4e11d29.tar.zst= in this directory. The hard
+Lennard--Jones production campaign uses the older commit
 =6fb8179920b439f28b524c14d1b2606c00b0f934=. The reverse patch in this
-directory reconstructs that exact source tree from the vendored tree without
+directory reconstructs that exact source tree from the molslab base without
 requiring a network fetch or a second full source copy.
 
 From a clean tagged =anneal_repro= checkout, reconstruct and verify it with:
 
 #+begin_src bash
-mkdir anneal-hard-lj-6fb8179
+mkdir -p anneal-molslab-4e11d29 anneal-hard-lj-6fb8179
+zstd -d -c campaign_sources/anneal-molslab-4e11d29.tar.zst \
+  | tar -x -C anneal-molslab-4e11d29
 while read -r digest relative; do
   mkdir -p "anneal-hard-lj-6fb8179/$(dirname "$relative")"
-  cp "anneal/$relative" "anneal-hard-lj-6fb8179/$relative"
+  cp "anneal-molslab-4e11d29/$relative" "anneal-hard-lj-6fb8179/$relative"
 done < campaign_sources/anneal-molslab-4e11d29.SHA256SUMS
 (
   cd anneal-hard-lj-6fb8179
@@ -25,8 +29,9 @@ done < campaign_sources/anneal-molslab-4e11d29.SHA256SUMS
 #+end_src
 
 =workflow/tests/test_campaign_sources.py= executes the same reconstruction in
-an isolated directory, verifies the vendored source against its closed base
-manifest, and compares the complete reconstructed file set and every digest
-with the closed target manifest. =hard-lj-source.json= records both Git object
-IDs, both tree IDs, and the patch digest used by that contract. The procedure
-requires no repository metadata or network access.
+an isolated directory. When the vendored pin is still the molslab commit it
+reads =anneal/=; otherwise it reads the frozen archive. It verifies that base
+against its closed manifest, and compares the complete reconstructed file set
+and every digest with the closed target manifest. =hard-lj-source.json=
+records both Git object IDs, both tree IDs, the patch digest, and the frozen
+archive digest. The procedure requires no network access.

@@ -23,6 +23,10 @@ pub enum ChargeKind {
     RpcFallback,
     /// Potential or gradient calls used by proposal machinery outside a quench.
     AuxiliaryEvaluation,
+    /// Potential calls consumed by one basin-escape attempt.
+    BasinEscape,
+    /// Potential calls consumed by one minimum-mode saddle-ride attempt.
+    SaddleRide,
 }
 
 impl ChargeKind {
@@ -38,6 +42,8 @@ impl ChargeKind {
             Self::Retry => 6,
             Self::RpcFallback => 7,
             Self::AuxiliaryEvaluation => 8,
+            Self::BasinEscape => 9,
+            Self::SaddleRide => 10,
         }
     }
 
@@ -53,6 +59,8 @@ impl ChargeKind {
             6 => Some(Self::Retry),
             7 => Some(Self::RpcFallback),
             8 => Some(Self::AuxiliaryEvaluation),
+            9 => Some(Self::BasinEscape),
+            10 => Some(Self::SaddleRide),
             _ => None,
         }
     }
@@ -65,8 +73,19 @@ impl ChargeKind {
                 | Self::FreshValidation
                 | Self::Retry
                 | Self::AuxiliaryEvaluation
+                | Self::BasinEscape
+                | Self::SaddleRide
         )
     }
+}
+
+/// Replay-safe work attributed to one charged mechanism.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ChargeSummary {
+    /// Number of unique operation-boundary events.
+    pub events: u64,
+    /// Potential calls retained by those events.
+    pub charged_calls: u64,
 }
 
 /// One immutable replica event with its monotone charged counter.
@@ -284,6 +303,23 @@ impl CooperativeLedger {
         }
     }
 
+    /// Admit a replica that is not yet in the ledger.
+    ///
+    /// A replica already present is accepted again so a journaled attach
+    /// replays without becoming a duplicate error.
+    pub fn attach(&mut self, replica: u32) -> Result<(), LedgerError> {
+        if self.replicas.contains_key(&replica) {
+            return Ok(());
+        }
+        let replica_count = u64::try_from(self.replicas.len().saturating_add(1))
+            .map_err(|_| LedgerError::AggregateBudgetOverflow)?;
+        self.per_replica_budget
+            .checked_mul(replica_count)
+            .ok_or(LedgerError::AggregateBudgetOverflow)?;
+        self.replicas.insert(replica, ReplicaLedger::default());
+        Ok(())
+    }
+
     /// Latest charged counter for one ensemble replica.
     pub fn replica_total(&self, replica: u32) -> Option<u64> {
         self.replicas.get(&replica).map(ReplicaLedger::total)
@@ -307,6 +343,24 @@ impl CooperativeLedger {
             .values()
             .map(|ledger| ledger.events.len())
             .sum()
+    }
+
+    /// Aggregate unique events and calls for one work mechanism.
+    pub fn charge_summary(&self, kind: ChargeKind) -> ChargeSummary {
+        self.replicas
+            .values()
+            .flat_map(|ledger| ledger.events.values())
+            .filter(|event| event.kind == kind)
+            .fold(ChargeSummary::default(), |summary, event| ChargeSummary {
+                events: summary
+                    .events
+                    .checked_add(1)
+                    .expect("ledger event count must fit u64"),
+                charged_calls: summary
+                    .charged_calls
+                    .checked_add(event.charged_calls)
+                    .expect("charged mechanism total is bounded by the aggregate budget"),
+            })
     }
 
     /// Freeze and return the complete counter vector at first target encounter.

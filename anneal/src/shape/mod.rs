@@ -21,7 +21,10 @@ use std::os::raw::{c_double, c_int};
 
 use ndarray::{Array1, ArrayView1};
 
-use crate::bias::{BasinMetric, Fingerprint};
+use crate::bias::{BasinMetric, Fingerprint, SortedPairs};
+
+mod pair_cache;
+pub use pair_cache::{CachedIraStructureWitness, PairCacheStats};
 
 unsafe extern "C" {
     /// `libira_try_mat` from `src/library_sofi.f90`.
@@ -98,7 +101,14 @@ pub enum ShapeError {
     NonBijectivePermutation,
     /// Structures hold different numbers of points, so no permutation exists.
     SizeMismatch(usize, usize),
-    /// IRA reported a non-zero status.
+    /// A species array does not carry one entry per Cartesian point.
+    SpeciesDimension(usize, usize),
+    /// Species populations differ, so no species-preserving permutation exists.
+    SpeciesMismatch,
+    /// An atomic number cannot be represented by IRA's integer interface.
+    SpeciesValue(u32),
+    /// IRA reported a non-zero status, or anneal refused the call because
+    /// the point set cannot define a basis (`DEGENERATE_BASIS`).
     Library(i32),
     /// A coordinate buffer whose length is not a multiple of three.
     NotThreeDimensional(usize),
@@ -111,6 +121,16 @@ impl std::fmt::Display for ShapeError {
         match self {
             ShapeError::SizeMismatch(a, b) => {
                 write!(f, "shape match needs equal point counts, got {a} and {b}")
+            }
+            ShapeError::SpeciesDimension(atoms, species) => write!(
+                f,
+                "shape match needs one species per point, got {atoms} points and {species} species"
+            ),
+            ShapeError::SpeciesMismatch => {
+                write!(f, "shape match needs equal species populations")
+            }
+            ShapeError::SpeciesValue(value) => {
+                write!(f, "atomic number {value} is outside IRA's integer range")
             }
             ShapeError::NotThreeDimensional(n) => {
                 write!(f, "coordinate length {n} is not a multiple of three")
@@ -242,9 +262,36 @@ impl crate::bias::Fingerprint for CanonicalOrder {
     /// coordinates, which are *not* comparable with canonicalised ones. Use
     /// [`CanonicalOrder::canonicalise`] directly and handle `None` unless the
     /// caller has established that matching succeeds for every structure it
-    /// will see. Against libira at 3cb0c29 it does not: the permutation comes
-    /// back non-bijective even for a structure matched to a relabelled copy of
-    /// itself.
+    /// will see.
+    ///
+    /// # An inherited claim and a measured one, kept apart
+    ///
+    /// INHERITED, not reproduced here: a note in this position said that
+    /// against libira at 3cb0c29 the permutation comes back non-bijective even
+    /// for a structure matched to a relabelled copy of itself. That claim is
+    /// part of why IRA has been treated as unreliable in this crate, so it is
+    /// recorded as something once observed rather than deleted.
+    ///
+    /// MEASURED, on the libira in use now, across two cases that are not the
+    /// same question:
+    ///
+    /// - A relabelling of the *reference itself*, in
+    ///   [`tests::a_canonical_order_absorbs_relabelling`]. The easy case: the
+    ///   structure being matched is the one the order is defined against.
+    /// - A relabelling of a structure that *differs from the reference by a
+    ///   real distortion*, in
+    ///   [`tests::canonicalising_a_relabelled_copy_of_a_distorted_structure`].
+    ///   This is what a search actually produces and the only case that bears
+    ///   on whether a coordinate-space model can be trusted. A jittered cluster
+    ///   and a relabelled copy of it canonicalise to the same coordinates at
+    ///   2.7e-16 root-mean-square on 13 points and 2.9e-16 on 38, costing 2.4
+    ///   ms per structure warm.
+    ///
+    /// Only the first case was covered before. The hard case succeeds to
+    /// machine precision here. Whether the inherited observation came from a
+    /// different libira, a different input shape or a different call is not
+    /// established, and nothing here establishes it, so the `None` path stays
+    /// and callers should still handle it.
     fn describe(&self, x: ArrayView1<f64>) -> Array1<f64> {
         // Scaled by 1/sqrt(n), so Euclidean distance between two descriptors is
         // a root-mean-square displacement per point rather than a total.
@@ -275,15 +322,83 @@ pub fn match_shapes(
     b: ArrayView1<f64>,
     kmax_factor: f64,
 ) -> Result<Match, ShapeError> {
+    validate_point_counts(a, b)?;
+    let n1 = a.len() / 3;
+    let types = vec![1_i32; n1];
+    match_shapes_with_types(a, &types, b, &types, kmax_factor)
+}
+
+/// Optimal rigid match constrained to permutations within atomic species.
+pub fn match_shapes_typed(
+    a: ArrayView1<f64>,
+    species_a: &[u32],
+    b: ArrayView1<f64>,
+    species_b: &[u32],
+    kmax_factor: f64,
+) -> Result<Match, ShapeError> {
+    validate_point_counts(a, b)?;
+    let n1 = a.len() / 3;
+    let n2 = b.len() / 3;
+    if species_a.len() != n1 {
+        return Err(ShapeError::SpeciesDimension(n1, species_a.len()));
+    }
+    if species_b.len() != n2 {
+        return Err(ShapeError::SpeciesDimension(n2, species_b.len()));
+    }
+    let mut population_a = species_a.to_vec();
+    let mut population_b = species_b.to_vec();
+    population_a.sort_unstable();
+    population_b.sort_unstable();
+    if population_a != population_b {
+        return Err(ShapeError::SpeciesMismatch);
+    }
+    let types_a = species_a
+        .iter()
+        .map(|&species| c_int::try_from(species).map_err(|_| ShapeError::SpeciesValue(species)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let types_b = species_b
+        .iter()
+        .map(|&species| c_int::try_from(species).map_err(|_| ShapeError::SpeciesValue(species)))
+        .collect::<Result<Vec<_>, _>>()?;
+    match_shapes_with_types(a, &types_a, b, &types_b, kmax_factor)
+}
+
+fn validate_point_counts(a: ArrayView1<f64>, b: ArrayView1<f64>) -> Result<(), ShapeError> {
+    if !a.len().is_multiple_of(3) {
+        return Err(ShapeError::NotThreeDimensional(a.len()));
+    }
+    if !b.len().is_multiple_of(3) {
+        return Err(ShapeError::NotThreeDimensional(b.len()));
+    }
     let n1 = a.len() / 3;
     let n2 = b.len() / 3;
     if n1 != n2 || n1 == 0 {
         return Err(ShapeError::SizeMismatch(n1, n2));
     }
+    Ok(())
+}
+
+fn match_shapes_with_types(
+    a: ArrayView1<f64>,
+    types_a: &[c_int],
+    b: ArrayView1<f64>,
+    types_b: &[c_int],
+    kmax_factor: f64,
+) -> Result<Match, ShapeError> {
+    let n1 = a.len() / 3;
+    let n2 = b.len() / 3;
+    // IRA builds its frames from three points of the structure and indexes
+    // one past the atom count when no such triple exists, reading outside
+    // `coords1`. A coincident or collinear set is the case that reaches it:
+    // it defines no plane, so there is no third basis vector to find. The
+    // condition is a property of the input, so it is answered here rather
+    // than after the library has already walked off the array.
+    if !spans_a_plane(&a) || !spans_a_plane(&b) {
+        return Err(ShapeError::Library(DEGENERATE_BASIS));
+    }
     // IRA expects contiguous row-major coordinates; a view may be strided.
     let ca: Vec<f64> = a.iter().copied().collect();
     let cb: Vec<f64> = b.iter().copied().collect();
-    let typ = vec![1_i32; n1];
 
     // Length `nat` with a leading -1, the sentinel IRA's own interface uses for
     // equal atom counts to mean "choose your own frames". A null pointer is not
@@ -342,11 +457,11 @@ pub fn match_shapes(
     unsafe {
         libira_match(
             n1 as c_int,
-            typ.as_ptr(),
+            types_a.as_ptr(),
             ca.as_ptr(),
             candidate_a.as_ptr(),
             n2 as c_int,
-            typ.as_ptr(),
+            types_b.as_ptr(),
             cb.as_ptr(),
             candidate_b.as_ptr(),
             kmax_factor,
@@ -431,9 +546,236 @@ impl IraMetric {
     }
 }
 
+/// Exact stationary-structure witness using rigid, species-aware IRA matching.
+pub struct IraStructureWitness {
+    /// Search breadth passed to IRA.
+    pub kmax_factor: f64,
+    /// Largest Hausdorff distance accepted as one stationary structure.
+    pub radius: f64,
+}
+
+fn pair_distance_bound(left: ArrayView1<f64>, right: ArrayView1<f64>) -> Option<f64> {
+    SortedPairs {
+        n_points: left.len() / 3,
+    }
+    .bottleneck_lower_bound(left, right)
+}
+
+fn pair_distance_exceeds(left: ArrayView1<f64>, right: ArrayView1<f64>, radius: f64) -> bool {
+    SortedPairs {
+        n_points: left.len() / 3,
+    }
+    .bottleneck_exceeds(left, right, radius)
+    .unwrap_or(false)
+}
+
+fn exact_relation_from_match(
+    left: ArrayView1<f64>,
+    right: ArrayView1<f64>,
+    matched: Result<Match, ShapeError>,
+    radius: f64,
+) -> crate::pes_exploration::ExactStructureRelation {
+    use crate::pes_exploration::ExactStructureRelation;
+
+    let Ok(matched) = matched else {
+        return ExactStructureRelation::Distinct;
+    };
+    if !matched.distance.is_finite() || matched.distance > radius {
+        return ExactStructureRelation::Distinct;
+    }
+    let Some(permutation) = matched.permutation.as_ref() else {
+        return ExactStructureRelation::Equivalent;
+    };
+    if permutation
+        .iter()
+        .enumerate()
+        .all(|(slot, source)| slot == *source)
+    {
+        return ExactStructureRelation::Equivalent;
+    }
+    let identity_distance = (0..left.len() / 3)
+        .map(|atom| {
+            let point = [right[3 * atom], right[3 * atom + 1], right[3 * atom + 2]];
+            (0..3)
+                .map(|axis| {
+                    let transformed = matched.rotation[3 * axis] * point[0]
+                        + matched.rotation[3 * axis + 1] * point[1]
+                        + matched.rotation[3 * axis + 2] * point[2]
+                        + matched.translation[axis];
+                    (left[3 * atom + axis] - transformed).powi(2)
+                })
+                .sum::<f64>()
+                .sqrt()
+        })
+        .fold(0.0_f64, f64::max);
+    if identity_distance.is_finite() && identity_distance > radius {
+        ExactStructureRelation::NontrivialPermutation(permutation.clone())
+    } else {
+        ExactStructureRelation::Equivalent
+    }
+}
+
+impl IraStructureWitness {
+    fn native_relation(
+        &self,
+        left: ArrayView1<f64>,
+        right: ArrayView1<f64>,
+    ) -> crate::pes_exploration::ExactStructureRelation {
+        exact_relation_from_match(
+            left,
+            right,
+            match_shapes(left, right, self.kmax_factor),
+            self.radius,
+        )
+    }
+
+    fn native_relation_structures(
+        &self,
+        left: crate::pes_exploration::StructureView<'_>,
+        right: crate::pes_exploration::StructureView<'_>,
+    ) -> crate::pes_exploration::ExactStructureRelation {
+        use crate::pes_exploration::ExactStructureRelation;
+
+        if left.context != right.context {
+            return ExactStructureRelation::Distinct;
+        }
+        match (left.context.species(), right.context.species()) {
+            (Some(species_left), Some(species_right)) => exact_relation_from_match(
+                left.coordinates,
+                right.coordinates,
+                match_shapes_typed(
+                    left.coordinates,
+                    species_left,
+                    right.coordinates,
+                    species_right,
+                    self.kmax_factor,
+                ),
+                self.radius,
+            ),
+            (None, None) => self.native_relation(left.coordinates, right.coordinates),
+            _ => ExactStructureRelation::Distinct,
+        }
+    }
+}
+
+impl crate::pes_exploration::ExactStructureWitness for IraStructureWitness {
+    fn equivalent(&self, left: ArrayView1<f64>, right: ArrayView1<f64>) -> bool {
+        self.relation(left, right).is_equivalent()
+    }
+
+    fn relation(
+        &self,
+        left: ArrayView1<f64>,
+        right: ArrayView1<f64>,
+    ) -> crate::pes_exploration::ExactStructureRelation {
+        if pair_distance_exceeds(left, right, self.radius) {
+            return crate::pes_exploration::ExactStructureRelation::Distinct;
+        }
+        self.native_relation(left, right)
+    }
+
+    fn equivalent_structures(
+        &self,
+        left: crate::pes_exploration::StructureView<'_>,
+        right: crate::pes_exploration::StructureView<'_>,
+    ) -> bool {
+        self.relation_structures(left, right).is_equivalent()
+    }
+
+    fn relation_structures(
+        &self,
+        left: crate::pes_exploration::StructureView<'_>,
+        right: crate::pes_exploration::StructureView<'_>,
+    ) -> crate::pes_exploration::ExactStructureRelation {
+        if left.context != right.context
+            || pair_distance_exceeds(left.coordinates, right.coordinates, self.radius)
+        {
+            return crate::pes_exploration::ExactStructureRelation::Distinct;
+        }
+        self.native_relation_structures(left, right)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A jittered cluster on a shell, the shape a quench actually produces.
+    fn shell(n: usize, jitter: f64, seed: u64) -> Array1<f64> {
+        let mut s = seed | 1;
+        let mut rnd = || {
+            s ^= s >> 12;
+            s ^= s << 25;
+            s ^= s >> 27;
+            ((s.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64) / (1u64 << 53) as f64 - 0.5
+        };
+        let mut v = Array1::<f64>::zeros(3 * n);
+        for i in 0..n {
+            let t = i as f64 * 2.399_963;
+            let z = 1.0 - 2.0 * (i as f64 + 0.5) / n as f64;
+            let r = (1.0 - z * z).max(0.0).sqrt();
+            v[3 * i] = 1.2 * r * t.cos() + jitter * rnd();
+            v[3 * i + 1] = 1.2 * r * t.sin() + jitter * rnd();
+            v[3 * i + 2] = 1.2 * z + jitter * rnd();
+        }
+        v
+    }
+
+    /// Does canonicalisation undo a relabelling of a structure that is *not*
+    /// the reference, and what does it cost?
+    ///
+    /// [`a_canonical_order_absorbs_relabelling`] already covers the easy case,
+    /// a relabelling of the reference itself. The case that decides whether a
+    /// coordinate-space kernel is usable for cluster search is the other one: a
+    /// structure the search actually produced, which differs from the reference
+    /// by a real distortion, against a relabelled copy of itself.
+    ///
+    /// It matters because the inverse-distance kernel in `gpr_optim` compares
+    /// pair `(i, j)` of one structure with pair `(i, j)` of another, so a
+    /// relabelled copy reads as a different structure. Measured through that
+    /// model on 13 points: the posterior mean moved by 218 standard deviations
+    /// and the reported standard deviation rose from 1.42e-4 to 9.74e-1, a
+    /// factor of 6900. Canonicalising every structure before it enters the
+    /// model is the cheapest proposed fix, and it is only a fix if it is exact
+    /// on structures away from the reference.
+    #[cfg(feature = "ira")]
+    #[test]
+    fn canonicalising_a_relabelled_copy_of_a_distorted_structure() {
+        for n in [13usize, 38] {
+            let reference = shell(n, 0.0, 11);
+            let canon = CanonicalOrder::new(reference.clone(), 1.8);
+            let x = shell(n, 0.08, 4242);
+            let xp = relabel(x.view(), 5);
+
+            // Warm first: the first call into libira pays library
+            // initialisation, which at 13 points read as 40 ms against 2 ms
+            // for the 38-point call that followed it. Timing the cold call is
+            // timing the loader.
+            let _ = canon.canonicalise(x.view());
+            let reps = 20;
+            let t0 = std::time::Instant::now();
+            for _ in 0..reps {
+                let _ = canon.canonicalise(x.view());
+            }
+            let cost_us = t0.elapsed().as_secs_f64() * 1e6 / f64::from(reps);
+            let a = canon.canonicalise(x.view());
+            let b = canon.canonicalise(xp.view());
+
+            match (a, b) {
+                (Some(a), Some(b)) => println!(
+                    "n={n}: canonicalisation {cost_us:.1} us per structure, rmsd between \
+                     a distorted structure and its relabelled copy {:.4e}",
+                    rms(a.view(), b.view())
+                ),
+                (a, b) => println!(
+                    "n={n}: canonicalisation {cost_us:.1} us per structure, refused: \
+                     as labelled {}, relabelled {}",
+                    if a.is_some() { "ok" } else { "None" },
+                    if b.is_some() { "ok" } else { "None" }
+                ),
+            }
+        }
+    }
 
     /// Regular octahedron, flattened.
     fn octahedron() -> Array1<f64> {
@@ -441,31 +783,6 @@ mod tests {
             1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
             -1.0,
         ])
-    }
-
-    fn ico12(scale: f64) -> Array1<f64> {
-        let phi = (1.0 + 5.0_f64.sqrt()) / 2.0;
-        let verts: [[f64; 3]; 12] = [
-            [0.0, 1.0, phi],
-            [0.0, 1.0, -phi],
-            [0.0, -1.0, phi],
-            [0.0, -1.0, -phi],
-            [1.0, phi, 0.0],
-            [1.0, -phi, 0.0],
-            [-1.0, phi, 0.0],
-            [-1.0, -phi, 0.0],
-            [phi, 0.0, 1.0],
-            [-phi, 0.0, 1.0],
-            [phi, 0.0, -1.0],
-            [-phi, 0.0, -1.0],
-        ];
-        let mut x = Array1::<f64>::zeros(36);
-        for (i, v) in verts.iter().enumerate() {
-            for k in 0..3 {
-                x[3 * i + k] = scale * v[k];
-            }
-        }
-        x
     }
 
     fn relabel(x: ArrayView1<f64>, shift: usize) -> Array1<f64> {
@@ -590,6 +907,56 @@ mod tests {
                 "slot {slot} mapped to {src} in {perm:?}"
             );
         }
+
+        let witness = IraStructureWitness {
+            kmax_factor: 1.8,
+            radius: 1e-6,
+        };
+        assert!(matches!(
+            crate::pes_exploration::ExactStructureWitness::relation(
+                &witness,
+                r.view(),
+                q.view(),
+            ),
+            crate::pes_exploration::ExactStructureRelation::NontrivialPermutation(operation)
+                if operation.as_slice() == perm.as_slice()
+        ));
+    }
+
+    #[test]
+    fn typed_match_absorbs_only_species_preserving_relabelling() {
+        let reference = generic12();
+        let species = [8_u32, 1, 1, 8, 1, 1, 8, 1, 1, 8, 1, 1];
+        let shift = 5usize;
+        let relabelled = relabel(reference.view(), shift);
+        let mut relabelled_species = [0_u32; 12];
+        for (atom, atomic_number) in species.into_iter().enumerate() {
+            relabelled_species[(atom + shift) % species.len()] = atomic_number;
+        }
+
+        let matched = match_shapes_typed(
+            reference.view(),
+            &species,
+            relabelled.view(),
+            &relabelled_species,
+            1.8,
+        )
+        .expect("species-preserving relabelling must be matchable");
+        assert!(matched.distance < 1e-9);
+
+        let mut exchanged = reference.clone();
+        for axis in 0..3 {
+            exchanged.swap(axis, 3 + axis);
+        }
+        assert!(
+            match_shapes(reference.view(), exchanged.view(), 1.8)
+                .unwrap()
+                .distance
+                < 1e-9
+        );
+        let typed = match_shapes_typed(reference.view(), &species, exchanged.view(), &species, 1.8)
+            .expect("equal species populations must produce a typed match");
+        assert!(typed.distance > 1e-3);
     }
 
     /// A generic structure with no symmetry, where the canonical order is
@@ -710,6 +1077,64 @@ mod tests {
     }
 }
 
+/// Reported by [`match_shapes`] when a point set defines no plane, so IRA
+/// has no basis to build and must not be called.
+pub const DEGENERATE_BASIS: i32 = -1;
+
+/// Whether a point set spans at least two dimensions.
+///
+/// Takes the widest displacement from the centroid as the first direction,
+/// then asks whether any point has a component off that line. Distances are
+/// judged against the structure's own extent, so the answer does not depend
+/// on the units the coordinates are written in.
+fn spans_a_plane(coords: &ArrayView1<f64>) -> bool {
+    let n = coords.len() / 3;
+    if n < 3 {
+        return false;
+    }
+    let mut centroid = [0.0_f64; 3];
+    for atom in 0..n {
+        for axis in 0..3 {
+            centroid[axis] += coords[3 * atom + axis];
+        }
+    }
+    for value in &mut centroid {
+        *value /= n as f64;
+    }
+    let offset = |atom: usize| {
+        [
+            coords[3 * atom] - centroid[0],
+            coords[3 * atom + 1] - centroid[1],
+            coords[3 * atom + 2] - centroid[2],
+        ]
+    };
+    let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let mut first = [0.0_f64; 3];
+    let mut extent = 0.0_f64;
+    for atom in 0..n {
+        let candidate = offset(atom);
+        let length = norm(candidate);
+        if length > extent {
+            extent = length;
+            first = candidate;
+        }
+    }
+    if !extent.is_finite() || extent <= 0.0 {
+        return false;
+    }
+    let unit = [first[0] / extent, first[1] / extent, first[2] / extent];
+    let tolerance = 1e-9 * extent;
+    (0..n).any(|atom| {
+        let v = offset(atom);
+        let projection = v[0] * unit[0] + v[1] * unit[1] + v[2] * unit[2];
+        norm([
+            v[0] - projection * unit[0],
+            v[1] - projection * unit[1],
+            v[2] - projection * unit[2],
+        ]) > tolerance
+    })
+}
+
 /// Deviation of a structure from invariance under one operation.
 ///
 /// `matrix` is a three by three orthogonal operation in row-major order.
@@ -722,7 +1147,7 @@ mod tests {
 /// so a bias on it deposits on a constant; the deviation under a chosen
 /// operation separates structures that no group label distinguishes.
 pub fn symmetry_deviation(coords: ArrayView1<f64>, matrix: &[f64; 9]) -> Result<f64, ShapeError> {
-    if coords.len() % 3 != 0 {
+    if !coords.len().is_multiple_of(3) {
         return Err(ShapeError::NotThreeDimensional(coords.len()));
     }
     let n = coords.len() / 3;
@@ -760,7 +1185,7 @@ pub fn symmetry_pair(
     coords: ArrayView1<f64>,
     matrix: &[f64; 9],
 ) -> Result<(f64, Vec<usize>), ShapeError> {
-    if coords.len() % 3 != 0 {
+    if !coords.len().is_multiple_of(3) {
         return Err(ShapeError::NotThreeDimensional(coords.len()));
     }
     let n = coords.len() / 3;
@@ -907,6 +1332,15 @@ impl BasinMetric for IraMetric {
     /// basins. That is the safe direction: merging on a distance that was never
     /// computed empties the bias that separating them exists for.
     fn distance(&self, a: ArrayView1<f64>, b: ArrayView1<f64>) -> f64 {
+        IraMetric::distance(self, a, b)
+    }
+
+    fn distance_bounded(&self, a: ArrayView1<f64>, b: ArrayView1<f64>, bound: f64) -> f64 {
+        if let Some(lower) = pair_distance_bound(a, b)
+            && lower > bound
+        {
+            return lower;
+        }
         IraMetric::distance(self, a, b)
     }
 }

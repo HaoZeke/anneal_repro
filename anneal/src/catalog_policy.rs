@@ -2,7 +2,7 @@
 
 pub mod proposal;
 
-use crate::catalog::{BasinCensus, BasinId};
+use crate::catalog::{BasinCensus, BasinId, MixingEvidence, in_interface_ensemble};
 
 /// Exact local visit count that classifies one occupied basin as exhausted.
 pub const LOCAL_CENSUS_LEAVE: u64 = 8;
@@ -118,6 +118,11 @@ impl AggregateProgress {
         Ok(Self { charged, budget })
     }
 
+    /// Exact aggregate charged work.
+    pub fn charged(self) -> u64 {
+        self.charged
+    }
+
     /// Whether at least half of aggregate charged work has been consumed.
     pub fn win_only(self) -> bool {
         self.charged.saturating_mul(2) >= self.budget
@@ -167,6 +172,27 @@ pub struct CatalogPolicyInput {
     pub local_stall_slices: u32,
     /// Whether the replica deepened its own basin in this slice.
     pub local_deepened: bool,
+    /// Inverted Gelman--Rubin evidence for the live ensemble.
+    pub mixing: MixingEvidence,
+    /// Leftover-SOAP \(\lambda\) posted through the catalog RPC.
+    pub leftover_lambda: f64,
+    /// TIS interface rank. `u32::MAX` is the occupied-packing champion.
+    pub interface_rank: u32,
+    /// Threshold \(\lambda_i\) this extra must reach on Leave.
+    pub interface_threshold: f64,
+    /// Landfold communities on the sparsified book. OtherFamily
+    /// requires two; DECAF isomer bins of one packing are ArchiveHole.
+    pub occupied_family_count: usize,
+    /// DECAF-family Good--Turing: unseen packing mass is small.
+    pub packing_saturated: bool,
+    /// Consecutive leftover-SOAP occupancy_gt records under the ceiling.
+    pub leftover_dwell: bool,
+    /// FunnelModel Jones EI on seen packings is at most the model noise.
+    pub ei_exhausted: bool,
+    /// Measured Fiedler-and-DECAF family floor for this hop graph.
+    pub min_families: usize,
+    /// Published-energy score. Work selection does not read it.
+    pub on_published_prize: bool,
 }
 
 /// Selectable action for one cooperative search slice.
@@ -210,6 +236,19 @@ pub enum PolicyReason {
     UnrelatedCatalogExplore,
     /// A related but unexhausted basin requests exploration.
     SameBasinExplore,
+    /// A TIS extra reached its leftover-SOAP interface. Shoot from the
+    /// path that got there rather than keep walking the packing.
+    InterfaceCrossed,
+    /// A FamilyExtra of a crowded packing Leaves it. The champion stays.
+    OccupiedPackingLeave,
+    /// Explore-role chains have mixed; they must leave rather than keep exploring.
+    ExploreCollapsed,
+    /// The packing champion walks isomers of the occupied family.
+    IsomerWalk,
+    /// The incumbent attractor won the occupancy contest and stays occupied.
+    CertifiedAttractor,
+    /// Successive halving discarded a crowded-family walk at a rung.
+    HyperbandPruned,
 }
 
 impl PolicyReason {
@@ -227,6 +266,12 @@ impl PolicyReason {
             Self::GlobalCensusSaturatedExplore => "global_census_saturated_explore",
             Self::UnrelatedCatalogExplore => "unrelated_catalog_explore",
             Self::SameBasinExplore => "same_basin_explore",
+            Self::InterfaceCrossed => "interface_crossed",
+            Self::OccupiedPackingLeave => "occupied_packing_leave",
+            Self::IsomerWalk => "isomer_walk",
+            Self::ExploreCollapsed => "explore_collapsed",
+            Self::CertifiedAttractor => "certified_attractor",
+            Self::HyperbandPruned => "hyperband_pruned",
         }
     }
 }
@@ -246,6 +291,19 @@ pub struct CatalogPolicy;
 
 impl CatalogPolicy {
     /// Decide one action without consulting energy-height or mutable global state.
+    ///
+    /// A lower catalog energy is taken before a same-packing leave. The
+    /// incumbent of a known well leaves once it stalls, so the ensemble
+    /// does not keep relaxing one funnel for the rest of the budget.
+    ///
+    /// The champion fills the occupied packing. Extras Leave: they
+    /// climb the ridge when the book has one packing, and they draw
+    /// another family when the book already holds two.
+    /// A novel-family walk is not Explore: yanking it would abandon the
+    /// mint. After leftover dwell, extras of a crowded packing Leave.
+    /// Collapse also forces extras of the occupied packing to Leave.
+    /// Surplus extras are pruned at occupancy rungs and reseed. A
+    /// certified incumbent stays.
     pub fn decide(input: CatalogPolicyInput) -> PolicyDecision {
         if input.validation == ValidationState::Rejected {
             return decision(
@@ -257,23 +315,42 @@ impl CatalogPolicy {
             ActiveCatalogRelation::Empty => {
                 decision(PolicyAction::ContinueLocal, PolicyReason::EmptyCatalog)
             }
-            ActiveCatalogRelation::Incumbent => decision(
-                PolicyAction::ContinueLocal,
-                PolicyReason::IncumbentLocalSearch,
-            ),
+            _ if input.mixing.certified_attractor
+                && matches!(input.relation, ActiveCatalogRelation::Incumbent) =>
+            {
+                decision(
+                    PolicyAction::ContinueLocal,
+                    PolicyReason::CertifiedAttractor,
+                )
+            }
+            _ if !input.leftover_dwell
+                && !matches!(input.relation, ActiveCatalogRelation::SameBasin)
+                && (input.census.local_basin_visits() < LOCAL_CENSUS_LEAVE
+                    || !matches!(
+                        input.relation,
+                        ActiveCatalogRelation::Unrelated {
+                            lower_energy_anchor: true
+                        }
+                    )) =>
+            {
+                decision(PolicyAction::ContinueLocal, PolicyReason::IsomerWalk)
+            }
+            _ if input.mixing.pruned => {
+                decision(PolicyAction::Leave, PolicyReason::HyperbandPruned)
+            }
             _ if input.local_deepened => {
                 decision(PolicyAction::ContinueLocal, PolicyReason::LocalDescent)
             }
-            ActiveCatalogRelation::SameBasin
-                if input.census.local_basin_visits() >= LOCAL_CENSUS_LEAVE =>
+            _ if input.mixing.explore_collapsed
+                && !matches!(input.relation, ActiveCatalogRelation::Incumbent)
+                && !matches!(
+                    input.relation,
+                    ActiveCatalogRelation::Unrelated {
+                        lower_energy_anchor: false
+                    }
+                ) =>
             {
-                decision(PolicyAction::Leave, PolicyReason::LocalCensusExhausted)
-            }
-            ActiveCatalogRelation::SameBasin if input.local_stall_slices >= LOCAL_STALL_LEAVE => {
-                decision(PolicyAction::Leave, PolicyReason::LocalStall)
-            }
-            ActiveCatalogRelation::SameBasin => {
-                decision(PolicyAction::Explore, PolicyReason::SameBasinExplore)
+                decision(PolicyAction::Leave, PolicyReason::ExploreCollapsed)
             }
             ActiveCatalogRelation::Unrelated {
                 lower_energy_anchor: true,
@@ -287,6 +364,29 @@ impl CatalogPolicy {
                         PolicyReason::RemoteAnchorOpen
                     },
                 )
+            }
+            ActiveCatalogRelation::Incumbent if input.local_stall_slices >= LOCAL_STALL_LEAVE => {
+                decision(PolicyAction::Leave, PolicyReason::LocalStall)
+            }
+            ActiveCatalogRelation::Incumbent => {
+                decision(PolicyAction::ContinueLocal, PolicyReason::IsomerWalk)
+            }
+            ActiveCatalogRelation::SameBasin
+                if input.census.local_basin_visits() >= LOCAL_CENSUS_LEAVE =>
+            {
+                decision(PolicyAction::Leave, PolicyReason::LocalCensusExhausted)
+            }
+            ActiveCatalogRelation::SameBasin if input.local_stall_slices >= LOCAL_STALL_LEAVE => {
+                decision(PolicyAction::Leave, PolicyReason::LocalStall)
+            }
+            ActiveCatalogRelation::SameBasin
+                if input.interface_rank != u32::MAX
+                    && in_interface_ensemble(input.leftover_lambda, input.interface_threshold) =>
+            {
+                decision(PolicyAction::Leave, PolicyReason::InterfaceCrossed)
+            }
+            ActiveCatalogRelation::SameBasin => {
+                decision(PolicyAction::Leave, PolicyReason::OccupiedPackingLeave)
             }
             ActiveCatalogRelation::Unrelated {
                 lower_energy_anchor: false,

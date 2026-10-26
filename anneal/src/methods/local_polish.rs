@@ -4,13 +4,13 @@
 use eindir_core::Bounds;
 use eindir_core::Gradient;
 use eindir_core::Objective;
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, ArrayView1};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use crate::accept::{AcceptRule, TsallisAccept};
 use crate::cool::{Cooling, TsallisCool};
-use crate::movekernel::{MoveKernel, TsallisVisit};
+use crate::movekernel::{MoveKernel, Reflected, TsallisVisit};
 
 const ARMIJO_SUFFICIENT_DECREASE: f64 = 1e-4;
 const BACKTRACK_SHRINK: f64 = 0.5;
@@ -33,6 +33,8 @@ pub struct LocalPolishResult {
     pub projected_grad_norm: f64,
     /// Whether the projected gradient satisfies the requested tolerance.
     pub projected_stationary: bool,
+    /// Unprojected gradient at [`LocalPolishResult::best_pos`], when paid.
+    pub best_grad: Option<Array1<f64>>,
 }
 
 /// Result of QMC-seeded bounded local refinement.
@@ -79,7 +81,7 @@ fn sample_two_indices_excluding<R: Rng + ?Sized>(
     (first, second)
 }
 
-fn projected_gradient(
+pub(super) fn projected_gradient(
     x: &Array1<f64>,
     grad: &Array1<f64>,
     low: &Array1<f64>,
@@ -191,24 +193,6 @@ fn vector_norm(x: &Array1<f64>) -> f64 {
     x.iter().map(|v| v * v).sum::<f64>().sqrt()
 }
 
-fn projected_grad_norm<G>(
-    gradient: &G,
-    x: &Array1<f64>,
-    low: &Array1<f64>,
-    high: &Array1<f64>,
-) -> Option<f64>
-where
-    G: Gradient<f64>,
-{
-    let grad = gradient.grad(x.view());
-    if grad.len() != x.len() || grad.iter().any(|v| !v.is_finite()) {
-        return None;
-    }
-    let pgrad = projected_gradient(x, &grad, low, high);
-    let norm = vector_norm(&pgrad);
-    norm.is_finite().then_some(norm)
-}
-
 fn box_diagonal(low: &Array1<f64>, high: &Array1<f64>) -> f64 {
     low.iter()
         .zip(high.iter())
@@ -230,11 +214,11 @@ fn unit_coordinate(pos: f64, low: f64, high: f64) -> f64 {
 }
 
 fn unit_to_box(unit: &Array1<f64>, low: &Array1<f64>, high: &Array1<f64>) -> Array1<f64> {
-    Array1::from_iter(
-        unit.iter()
-            .enumerate()
-            .map(|(axis, value)| low[axis] + (high[axis] - low[axis]) * (*value).clamp(0.0, 1.0)),
-    )
+    // `low + (high - low) * 1` can round past `high`, as on [-3, 0.7].
+    Array1::from_iter(unit.iter().enumerate().map(|(axis, value)| {
+        (low[axis] + (high[axis] - low[axis]) * (*value).clamp(0.0, 1.0))
+            .clamp(low[axis], high[axis])
+    }))
 }
 
 fn initial_line_search_step(direction: &Array1<f64>, low: &Array1<f64>, high: &Array1<f64>) -> f64 {
@@ -296,12 +280,13 @@ where
     let mut prev_pgrad = None;
     let mut final_projected_grad_norm = f64::INFINITY;
     let mut final_grad_matches_x = false;
+    let mut best_grad: Option<Array1<f64>> = None;
     // Stall-recovery scale: each failed line search restarts the memory two
     // orders finer from the best point instead of abandoning the remaining
     // budget. The floor ties to machine precision at the incumbent scale.
     let mut stall_scale = step0;
 
-    while n_evals < max_fevals {
+    while n_evals < max_fevals && !crate::caller_stop::raised() {
         let grad = gradient.grad(x.view());
         n_grads += 1;
         if grad.len() != x.len() || grad.iter().any(|v| !v.is_finite()) {
@@ -310,6 +295,7 @@ where
         let pgrad = projected_gradient(&x, &grad, low, high);
         final_projected_grad_norm = vector_norm(&pgrad);
         final_grad_matches_x = true;
+        best_grad = Some(grad);
         if final_projected_grad_norm <= grad_tol {
             break;
         }
@@ -330,7 +316,11 @@ where
             let mut alpha = initial_line_search_step(&direction, low, high);
             let mut trials = 0usize;
             let max_trials = line_search_trial_limit(x.len());
-            while n_evals < max_fevals && alpha > MIN_BACKTRACK_STEP && trials < max_trials {
+            while n_evals < max_fevals
+                && alpha > MIN_BACKTRACK_STEP
+                && trials < max_trials
+                && !crate::caller_stop::raised()
+            {
                 trials += 1;
                 let trial = bounds.clip((&x + &(direction.mapv(|v| alpha * v))).view());
                 if trial
@@ -412,8 +402,15 @@ where
 
     if !final_grad_matches_x {
         n_grads += 1;
-        final_projected_grad_norm =
-            projected_grad_norm(gradient, &best_pos, low, high).unwrap_or(f64::INFINITY);
+        let grad = gradient.grad(best_pos.view());
+        if grad.len() == best_pos.len() && grad.iter().all(|v| v.is_finite()) {
+            let pgrad = projected_gradient(&best_pos, &grad, low, high);
+            final_projected_grad_norm = vector_norm(&pgrad);
+            best_grad = Some(grad);
+        } else {
+            final_projected_grad_norm = f64::INFINITY;
+            best_grad = None;
+        }
     }
     let projected_stationary =
         final_projected_grad_norm.is_finite() && final_projected_grad_norm <= grad_tol;
@@ -425,6 +422,7 @@ where
         n_grads,
         projected_grad_norm: final_projected_grad_norm,
         projected_stationary,
+        best_grad,
     }
 }
 
@@ -439,6 +437,35 @@ pub fn qmc_projected_gradient_polish<O, G>(
     step0: f64,
     grad_tol: f64,
     top_k: usize,
+) -> QmcPolishResult
+where
+    O: Objective<f64>,
+    G: Gradient<f64>,
+{
+    qmc_projected_gradient_polish_with_proposals(
+        obj,
+        gradient,
+        n_starts,
+        max_fevals_per_start,
+        seed,
+        step0,
+        grad_tol,
+        top_k,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn qmc_projected_gradient_polish_with_proposals<O, G>(
+    obj: &O,
+    gradient: &G,
+    n_starts: usize,
+    max_fevals_per_start: usize,
+    seed: u64,
+    step0: f64,
+    grad_tol: f64,
+    top_k: usize,
+    prepare: Option<&dyn Fn(ndarray::ArrayView1<f64>, &mut Array1<f64>) -> bool>,
 ) -> QmcPolishResult
 where
     O: Objective<f64>,
@@ -459,7 +486,10 @@ where
     // Clip starts into a dense matrix, then batch-evaluate in parallel.
     let mut clipped = Array2::<f64>::zeros((n_starts, bounds.dims));
     for (i, start) in starts.outer_iter().enumerate() {
-        let pos = bounds.clip(start);
+        let mut pos = bounds.clip(start);
+        if let Some(prepare) = prepare {
+            prepare(start, &mut pos);
+        }
         clipped.row_mut(i).assign(&pos);
     }
     // Trait eval_batch: Python overrides for single-GIL / process-pool walkers;
@@ -586,7 +616,7 @@ where
         }
     }
 
-    while n_evals < max_evals {
+    while n_evals < max_evals && !crate::caller_stop::raised() {
         let weight = weight_min + weight_span * rng.random::<f64>();
         for slot in 0..population.len() {
             if n_evals >= max_evals {
@@ -644,6 +674,43 @@ pub fn qmc_gsa_global_search<O>(
 where
     O: Objective<f64>,
 {
+    qmc_gsa_global_search_from(obj, max_evals, seed, n_chains, t_init, q_v, q_a, None)
+}
+
+/// [`qmc_gsa_global_search`] with `x0`, when supplied, in place of the first
+/// chain's low-discrepancy start.
+#[allow(clippy::too_many_arguments)]
+pub fn qmc_gsa_global_search_from<O>(
+    obj: &O,
+    max_evals: usize,
+    seed: u64,
+    n_chains: usize,
+    t_init: f64,
+    q_v: f64,
+    q_a: f64,
+    x0: Option<ArrayView1<f64>>,
+) -> QmcPolishResult
+where
+    O: Objective<f64>,
+{
+    qmc_gsa_global_search_with_proposals(obj, max_evals, seed, n_chains, t_init, q_v, q_a, x0, None)
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn qmc_gsa_global_search_with_proposals<O>(
+    obj: &O,
+    max_evals: usize,
+    seed: u64,
+    n_chains: usize,
+    t_init: f64,
+    q_v: f64,
+    q_a: f64,
+    x0: Option<ArrayView1<f64>>,
+    prepare: Option<&dyn Fn(ndarray::ArrayView1<f64>, &mut Array1<f64>) -> bool>,
+) -> QmcPolishResult
+where
+    O: Objective<f64>,
+{
     assert!(max_evals > 0, "max_evals must be positive");
     assert!(n_chains > 0, "n_chains must be positive");
     assert!(
@@ -660,15 +727,22 @@ where
     let dim = bounds.dims;
     assert!(dim > 0, "objective dimension must be positive");
     let chain_count = n_chains.min(max_evals).max(1);
-    let starts = eindir_core::shifted_low_discrepancy_points(
+    let mut starts = eindir_core::shifted_low_discrepancy_points(
         bounds,
         chain_count,
         crate::runner::qmc_skip_from_seed(seed),
         seed,
     );
+    if let Some(x0) = x0 {
+        assert_eq!(x0.len(), dim, "x0 must have the objective's dimension");
+        starts.row_mut(0).assign(&x0);
+    }
     let mut rng = StdRng::seed_from_u64(seed);
     let cooling = TsallisCool::new(t_init, q_v);
-    let visit = TsallisVisit::new(q_v);
+    let visit = Reflected::new(
+        TsallisVisit::new(q_v),
+        Bounds::new(Array1::zeros(dim), Array1::ones(dim), 0.0),
+    );
     let accept = TsallisAccept::new(q_a);
     let mut units = Vec::with_capacity(chain_count);
     let mut values = Vec::with_capacity(chain_count);
@@ -677,7 +751,10 @@ where
     let mut n_evals = 0usize;
 
     for start in starts.outer_iter() {
-        let pos = bounds.clip(start);
+        let mut pos = bounds.clip(start);
+        if let Some(prepare) = prepare {
+            prepare(start, &mut pos);
+        }
         let unit = Array1::from_iter(
             (0..dim).map(|axis| unit_coordinate(pos[axis], bounds.low[axis], bounds.high[axis])),
         );
@@ -694,16 +771,22 @@ where
     let refine_budget = max_evals / dim.saturating_add(1);
     let global_budget = chain_count.max(max_evals.saturating_sub(refine_budget));
     let mut epoch = 0usize;
-    while n_evals < global_budget {
+    while n_evals < global_budget && !crate::caller_stop::raised() {
         let temp = cooling.temperature(epoch);
         for chain in 0..chain_count {
             if n_evals >= global_budget {
                 break;
             }
-            let proposal_unit = visit
-                .propose(units[chain].view(), temp, &mut rng)
-                .mapv(|value| value.clamp(0.0, 1.0));
-            let proposal_pos = unit_to_box(&proposal_unit, &bounds.low, &bounds.high);
+            let mut proposal_unit = visit.propose(units[chain].view(), temp, &mut rng);
+            let mut proposal_pos = unit_to_box(&proposal_unit, &bounds.low, &bounds.high);
+            if let Some(prepare) = prepare {
+                let anchor = unit_to_box(&units[chain], &bounds.low, &bounds.high);
+                if prepare(anchor.view(), &mut proposal_pos) {
+                    proposal_unit = Array1::from_iter((0..dim).map(|axis| {
+                        unit_coordinate(proposal_pos[axis], bounds.low[axis], bounds.high[axis])
+                    }));
+                }
+            }
             let proposal_val = obj.eval(proposal_pos.view());
             n_evals += 1;
             if proposal_val.is_finite() && proposal_val < best_val {

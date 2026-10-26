@@ -10,9 +10,11 @@ use sha2::{Digest, Sha256};
 use super::{
     DescriptorSignature, EngineSignature, FreshEvaluation, SystemSignature, ValidatorConfig,
 };
-use crate::descriptor_space::{
-    DescriptorBlockKind, DescriptorBlockSpec, DescriptorSchema, DescriptorSpace,
-};
+#[cfg(not(feature = "featomic"))]
+use crate::descriptor_space::universal_descriptor_space;
+use crate::descriptor_space::{DescriptorGeometry, DescriptorSpace};
+#[cfg(feature = "featomic")]
+use crate::descriptor_space::{FeatomicSoapProvider, FeatomicSoapScale};
 use crate::potentials::PairPotential;
 
 /// Invalid Lennard-Jones catalog preset input.
@@ -109,44 +111,52 @@ pub fn perturb_reference(
         .collect())
 }
 
-/// Whether a development quench has independent evidence for the declared
-/// Lennard-Jones minimum used to calibrate a descriptor census radius.
-pub fn accepts_calibration_minimum(
-    reference_energy: f64,
+/// Whether a repeated development quench returns to its search-discovered
+/// source minimum closely enough to measure descriptor noise.
+pub fn accepts_repeated_quench(
+    source_energy: f64,
     candidate_energy: f64,
     gradient_norm: f64,
     ira_distance: f64,
 ) -> bool {
-    [
-        reference_energy,
-        candidate_energy,
-        gradient_norm,
-        ira_distance,
-    ]
-    .iter()
-    .all(|value| value.is_finite())
-        && (candidate_energy - reference_energy).abs() <= CALIBRATION_ENERGY_TOLERANCE
+    [source_energy, candidate_energy, gradient_norm, ira_distance]
+        .iter()
+        .all(|value| value.is_finite())
+        && (candidate_energy - source_energy).abs() <= CALIBRATION_ENERGY_TOLERANCE
         && gradient_norm <= CALIBRATION_GRADIENT_TOLERANCE
         && ira_distance <= CALIBRATION_IRA_TOLERANCE
 }
 
-/// Versioned multiscale SOAP/ACE space used by every LJ catalog size.
+/// Stable calibration identity derived only from a search seed and its
+/// freshly evaluated quenched energy.
+pub fn discovered_minimum_id(n_points: usize, source_seed: u64, energy: f64) -> String {
+    format!(
+        "lj{n_points}-search-seed-{source_seed}-energy-{:016x}",
+        energy.to_bits()
+    )
+}
+
+/// Fixed-dimensional universal invariant space used by every LJ catalog size.
 pub fn descriptor_space() -> DescriptorSpace {
-    DescriptorSpace::new(
-        DescriptorSchema::new(
-            "jcc-lj-multiscale-soap-ace",
-            1,
+    let geometry =
+        DescriptorGeometry::finite(1.0).expect("LJ reduced-unit descriptor geometry is valid");
+    #[cfg(feature = "featomic")]
+    {
+        let provider = FeatomicSoapProvider::new(
+            vec![18],
             vec![
-                DescriptorBlockSpec::new(DescriptorBlockKind::SoapMean, 3, 6, 3.5)
-                    .expect("fixed LJ SOAP mean block is valid"),
-                DescriptorBlockSpec::new(DescriptorBlockKind::SoapVariance, 3, 6, 3.5)
-                    .expect("fixed LJ SOAP variance block is valid"),
-                DescriptorBlockSpec::new(DescriptorBlockKind::AceNu3Mean, 2, 3, 2.5)
-                    .expect("fixed LJ ACE block is valid"),
+                FeatomicSoapScale::new(3.0, 3, 4).expect("the short-range LJ SOAP scale is valid"),
+                FeatomicSoapScale::new(6.0, 3, 6).expect("the medium-range LJ SOAP scale is valid"),
             ],
         )
-        .expect("fixed LJ descriptor schema is valid"),
-    )
+        .expect("the fixed LJ featomic provider is valid");
+        DescriptorSpace::from_provider(geometry, provider)
+            .expect("the fixed LJ descriptor contract is valid")
+    }
+    #[cfg(not(feature = "featomic"))]
+    {
+        universal_descriptor_space(geometry)
+    }
 }
 
 /// Canonical system signature for one reduced-unit LJ cluster size.
@@ -160,13 +170,38 @@ pub fn system_signature(n_points: usize) -> Result<SystemSignature, LjCatalogPre
         .ok_or(LjCatalogPresetError::CoordinateDimension)?;
     let descriptor = descriptor_space();
     let mut hyperparameters = BTreeMap::new();
-    hyperparameters.insert(
-        "blocks".into(),
-        "soap-mean,soap-variance,ace-nu3-mean".into(),
-    );
-    hyperparameters.insert("normalization".into(), "block-l2-v1".into());
-    hyperparameters.insert("soap".into(), "nmax=3,lmax=6,cutoff=3.5".into());
-    hyperparameters.insert("ace".into(), "nu=3,nmax=2,lmax=3,cutoff=2.5".into());
+    hyperparameters.insert("geometry".into(), "finite;length-scale=1".into());
+    if let Some(contract) = descriptor.provider_contract() {
+        hyperparameters.insert("provider".into(), contract.schema_name().into());
+        hyperparameters.insert("model_sha256".into(), contract.model_digest_hex());
+        hyperparameters.insert(
+            "system_output".into(),
+            format!(
+                "{};dimension={}",
+                contract.system_output().name(),
+                contract.system_output().dimension()
+            ),
+        );
+        if let Some(output) = contract.atomic_output() {
+            hyperparameters.insert(
+                "atomic_output".into(),
+                format!("{};dimension={}", output.name(), output.dimension()),
+            );
+        }
+        hyperparameters.insert(
+            "interaction_range".into(),
+            contract.interaction_range().to_string(),
+        );
+        hyperparameters.insert("normalization".into(), contract.normalization().into());
+    } else {
+        hyperparameters.insert(
+            "blocks".into(),
+            "pair-radial@2.5,6;three-body-angular@3,6;graph-topology@6;\
+             invariant-soap@3,6;invariant-ace-nu3@3,6;chiral-moment@3,6"
+                .into(),
+        );
+        hyperparameters.insert("normalization".into(), "contractive-l2-unit-v2".into());
+    }
     let mut engine_hasher = Sha256::new();
     engine_hasher.update(b"lennard-jones-reduced-v1;epsilon=1;sigma=1;cutoff=none");
     Ok(SystemSignature {

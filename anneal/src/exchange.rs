@@ -24,12 +24,10 @@ pub trait Exchange<T: Float>: Send + Sync {
     /// Returns the swap-accept probability in `[0, 1]`.
     fn swap_accept_prob(&self, f_i: T, t_i: T, f_j: T, t_j: T) -> T;
 
-    /// Optional witness for E1 (detailed balance). Default returns true
-    /// since the Metropolis swap below satisfies E1 by construction;
-    /// custom `Exchange` impls can override when they need executable
-    /// proptest sweeps.
+    /// Optional witness for E1 (detailed balance). Implementations must opt
+    /// in after establishing that their ratio targets the stated law.
     fn satisfies_detailed_balance(&self) -> bool {
-        true
+        false
     }
 }
 
@@ -40,6 +38,10 @@ pub trait Exchange<T: Float>: Send + Sync {
 pub struct MetropolisExchange;
 
 impl<T: Float + Send + Sync> Exchange<T> for MetropolisExchange {
+    fn satisfies_detailed_balance(&self) -> bool {
+        true
+    }
+
     fn swap_accept_prob(&self, f_i: T, t_i: T, f_j: T, t_j: T) -> T {
         let inv_diff = T::one() / t_i - T::one() / t_j;
         let log_alpha = inv_diff * (f_i - f_j);
@@ -51,14 +53,15 @@ impl<T: Float + Send + Sync> Exchange<T> for MetropolisExchange {
     }
 }
 
-/// Tsallis-q exchange rule: the q-deformed analogue of the canonical
-/// Metropolis swap, matching the GSA acceptance family. At `q = 1`
+/// Tsallis-q exchange rule: a q-deformed heuristic exchange probability,
+/// matching the GSA acceptance family. At `q = 1`
 /// reduces to `MetropolisExchange`.
 ///
 /// Swap probability is the q-deformed expression
 /// max(0, [1 - (q - 1) * (F_i - F_j) * (1/T_i - 1/T_j)]^{1/(q-1)}),
-/// clamped to `[0, 1]`. Reduces to standard PT via the Metropolis
-/// limit Theorem 3 of the IISE manuscript at `q -> 1`.
+/// clamped to `[0, 1]`. Reduces to standard PT in the limit `q -> 1`.
+/// This rule is not a detailed-balance witness for a product of q-canonical
+/// replica targets; equilibrium exchange requires the weight-ratio form.
 #[derive(Clone, Copy, Debug)]
 pub struct TsallisExchange<T: Float> {
     /// Tsallis index. `q = 1` reduces to Metropolis.
@@ -73,6 +76,13 @@ impl<T: Float> TsallisExchange<T> {
 }
 
 impl<T: Float + Send + Sync> Exchange<T> for TsallisExchange<T> {
+    fn satisfies_detailed_balance(&self) -> bool {
+        // This scalar q-deformation is a heuristic GSA exchange rule. A
+        // detailed-balance Tsallis replica exchange needs the ratio of the
+        // two replica weight functions evaluated at both configurations.
+        false
+    }
+
     fn swap_accept_prob(&self, f_i: T, t_i: T, f_j: T, t_j: T) -> T {
         if (self.q - T::one()).abs() < T::epsilon() {
             return MetropolisExchange.swap_accept_prob(f_i, t_i, f_j, t_j);
@@ -121,9 +131,7 @@ mod tests {
             let a_m = m.swap_accept_prob(f_i, t_i, f_j, t_j);
             assert!(
                 (a_t - a_m).abs() < 1e-9,
-                "Tsallis q=1 {} != Metropolis {}",
-                a_t,
-                a_m
+                "Tsallis q=1 {a_t} != Metropolis {a_m}",
             );
         }
     }
@@ -145,5 +153,6 @@ mod tests {
         // Tsallis: bracket = 1 - 0.5*1*1.5 = 0.25; p = 0.25^{1/0.5}.
         assert!(a_t > 0.0 && a_t < 1.0);
         assert!((a_t - 0.0625).abs() < 1e-9);
+        assert!(!t.satisfies_detailed_balance());
     }
 }

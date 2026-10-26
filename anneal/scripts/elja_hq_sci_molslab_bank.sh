@@ -11,6 +11,9 @@
 #
 # Does not cancel running HQ jobs.
 set -euo pipefail
+echo "refusing HyperQueue submit: the work directory would be the home filer." >&2
+echo "scripts/elja_hq_pilot.sh is one Slurm allocation; each task uses /scratch/users." >&2
+exit 2
 ROOT=${LJ_ROOT:-$HOME/anneal-build}
 RGPOT=${RGPOT_ROOT:-$HOME/rgpot}
 MOL=${MOL_BIN:-$ROOT/target/release/examples/molecular_cluster}
@@ -47,7 +50,7 @@ export LD_LIBRARY_PATH="${XTBLIB}:${IRA_LIB_DIR}:${GCCLIB}:${LD_LIBRARY_PATH:-}"
 start_bank() {
   local port=$1 out=$2
   mkdir -p "$out"
-  if ! ss -ltn | grep -q ":${port} "; then
+  if ! ss -ltn | grep -F ":${port} " >/dev/null; then
     nohup "$SRV" "0.0.0.0:${port}" "$CAP" >"$out/bank_server.log" 2>&1 &
     echo $! >"$out/bank_server.pid"
     sleep 1
@@ -68,7 +71,7 @@ submit_mol() {
   local last=$((seeds - 1))
   local rpc=""
   if [[ $arm == bank ]]; then
-    rpc="export BANK_RPC=${HOST}:${port} BANK_SLICE=${SLICE}"
+    rpc="export BANK_RPC=${HOST}:${port} BANK_SLICE=${SLICE} BANK_SYNC=1 BANK_ADOPT=1"
   fi
   mkdir -p "$out"
   : >"$out/hq_submit.log"
@@ -97,7 +100,7 @@ submit_slab() {
   local last=$((seeds - 1))
   local rpc=""
   if [[ $arm == bank ]]; then
-    rpc="export BANK_RPC=${HOST}:${port} BANK_SLICE=${SLICE}"
+    rpc="export BANK_RPC=${HOST}:${port} BANK_SLICE=${SLICE} BANK_SYNC=1 BANK_ADOPT=1"
   fi
   mkdir -p "$out"
   : >"$out/hq_submit.log"

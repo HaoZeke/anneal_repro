@@ -3,9 +3,7 @@
 //! Cluster, multi-species molecule, and a slab-shaped frozen frame. The
 //! in-crate Lennard-Jones potential stands in for a QC engine.
 
-use anneal_core::methods::cluster_hopping::{
-    ClusterMove, Config, Ledger, run_with_gradient,
-};
+use anneal_core::methods::cluster_hopping::{ClusterMove, Config, Ledger, run_with_gradient};
 use anneal_core::methods::warm_lbfgs::WarmLbfgs;
 use anneal_core::potentials::PairPotential;
 use ndarray::{Array1, ArrayView1};
@@ -14,8 +12,8 @@ use rand::rngs::StdRng;
 
 fn water_dimer() -> (Array1<f64>, Vec<u32>, Vec<Vec<usize>>) {
     let x = Array1::from_vec(vec![
-        0.0, 0.0, 0.0, 0.96, 0.0, 0.0, -0.24, 0.93, 0.0, 3.10, 0.15, 0.08, 3.98, 0.40, -0.05,
-        2.82, 1.05, 0.18,
+        0.0, 0.0, 0.0, 0.96, 0.0, 0.0, -0.24, 0.93, 0.0, 3.10, 0.15, 0.08, 3.98, 0.40, -0.05, 2.82,
+        1.05, 0.18,
     ]);
     let z = vec![8, 1, 1, 8, 1, 1];
     let groups = vec![vec![0, 1, 2], vec![3, 4, 5]];
@@ -96,11 +94,7 @@ fn hop_shape_from_shipped_constructors() {
         .into_iter()
         .find(|k| matches!(k, ClusterMove::Soap { .. }));
     match soap {
-        Some(ClusterMove::Soap {
-            class,
-            species,
-            ..
-        }) => {
+        Some(ClusterMove::Soap { class, species, .. }) => {
             assert!(!class);
             assert_eq!(species.as_deref(), Some(&[8, 1, 1][..]));
             println!("mol class={class} species={species:?}");
@@ -108,11 +102,7 @@ fn hop_shape_from_shipped_constructors() {
         _ => panic!("recommended_molecular has no SOAP arm"),
     }
 
-    let mut slab = Config::recommended_molecular(
-        vec![29, 29, 1, 1],
-        vec![vec![2, 3]],
-        1.0,
-    );
+    let mut slab = Config::recommended_molecular(vec![29, 29, 1, 1], vec![vec![2, 3]], 1.0);
     slab.active_region = Some((vec![2, 3], 0));
     slab.n_points = 4;
     let soap = slab
@@ -153,7 +143,8 @@ fn recommended_molecular_search_hops_on_water_dimer() {
     let mut opt = WarmLbfgs::default();
     let mut relax = charged_relax(&pot, &mut opt, None);
     let mut rng = StdRng::seed_from_u64(3);
-    let out = run_with_gradient(&cfg, start.view(), &mut ledger, &mut relax, None, &mut rng);
+    let out = run_with_gradient(&cfg, start.view(), &mut ledger, &mut relax, None, &mut rng)
+        .expect("finite start");
     assert!(out.best.is_finite(), "best {}", out.best);
     assert!(out.hops > 0, "no hops on recommended_molecular");
     let soap_draws = out
@@ -181,7 +172,8 @@ fn recommended_molecular_slab_keeps_frozen_coords() {
     let mut opt = WarmLbfgs::default();
     let mut relax = charged_relax(&pot, &mut opt, Some(frozen.as_slice()));
     let mut rng = StdRng::seed_from_u64(5);
-    let out = run_with_gradient(&cfg, start.view(), &mut ledger, &mut relax, None, &mut rng);
+    let out = run_with_gradient(&cfg, start.view(), &mut ledger, &mut relax, None, &mut rng)
+        .expect("finite start");
     assert!(out.best.is_finite(), "best {}", out.best);
     assert!(out.hops > 0, "no hops on slab-shaped recommended_molecular");
     let end = out

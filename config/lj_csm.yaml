@@ -1,0 +1,47 @@
+# Lennard-Jones continuous-symmetry readiness boards for anneal da7f9422.
+# LJ55 uses a 1e6 call budget. The handoff table used the LJ38 budget, 4e5.
+anneal_commit: da7f942298a666843fa61118fef786a0e2b73b4c
+anneal_dir: anneal
+raw_dir: results/lj-csm
+sealed_dir: results_lj_csm
+paper_cpu_model: 173
+arms:
+  - derived
+  - recommended
+campaigns:
+  lj38:
+    n: 38
+    budget: 400000
+    seed_first: 2000
+    seed_last: 2071
+    reference: -173.928427
+  lj55:
+    n: 55
+    budget: 1000000
+    seed_first: 2000
+    seed_last: 2047
+    reference: -279.248470
+  lj75:
+    n: 75
+    budget: 4000000
+    seed_first: 2000
+    seed_last: 2199
+    reference: -397.492331
+  lj98:
+    n: 98
+    budget: 4000000
+    seed_first: 2000
+    seed_last: 2047
+    reference: -543.665361
+gmin:
+  name: gmin-lj75
+  n: 75
+  budget: 4000000
+  start_first: 1
+  start_last: 200
+  reference: -397.492331
+  tag: lj75-sym
+  data: workflow/lj_csm/gmin/lj75/data
+  coords: workflow/lj_csm/gmin/lj75/coords
+  saddle: campaign_sources/saddle-da7f9422/gmin-lj75-sym-starts-1-200.csv
+wales_tarball_sha256: 144a703eef674a826191308b9f8dfda548d88fc7a50323687e7cc1f6e64bf348
