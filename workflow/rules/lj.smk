@@ -2,6 +2,8 @@
 
 
 rule lj_cell:
+    input:
+        "workflow/scripts/cells.py",
     output:
         sha256=f"{RESULTS}/lj/{{system}}/{{preset}}/seed-{{seed}}/SHA256SUMS",
         terminal=f"{RESULTS}/lj/{{system}}/{{preset}}/seed-{{seed}}/TERMINAL_OK",
@@ -34,6 +36,7 @@ rule lj_cell:
 
 rule lj_ensemble:
     input:
+        code="workflow/scripts/cells.py",
         calibration=lambda wildcards: ancient(
             config["ensemble"]["calibration"][wildcards.system]
         ),
@@ -69,6 +72,7 @@ rule lj_ensemble:
 
 rule occupancy_ensemble:
     input:
+        code="workflow/scripts/cells.py",
         calibration=lambda wildcards: ancient(
             config["occupancy"]["calibration"][wildcards.system]
         ),

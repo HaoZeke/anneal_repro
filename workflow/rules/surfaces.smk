@@ -1,5 +1,6 @@
 rule surface_cell:
     input:
+        code="workflow/scripts/cells.py",
         con=surface_con,
     output:
         sha256=f"{RESULTS}/surfaces/{{slab}}/{{adsorbate}}/seed-{{seed}}/SHA256SUMS",

@@ -1,4 +1,6 @@
 rule morse_cell:
+    input:
+        "workflow/scripts/cells.py",
     output:
         sha256=f"{RESULTS}/morse/rho-{{rho}}/n{{size}}/seed-{{seed}}/SHA256SUMS",
         terminal=f"{RESULTS}/morse/rho-{{rho}}/n{{size}}/seed-{{seed}}/TERMINAL_OK",

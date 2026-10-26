@@ -1,4 +1,6 @@
 rule family_status:
+    input:
+        "workflow/scripts/paper_products.py",
     output:
         sha256=f"{RESULTS}/status/SHA256SUMS",
         terminal=f"{RESULTS}/status/TERMINAL_OK",
@@ -29,6 +31,7 @@ rule family_status:
 
 rule gofee_summary:
     input:
+        code="workflow/scripts/paper_products.py",
         competitors=config["gofee"]["competitors_csv"],
     output:
         sha256=f"{RESULTS}/gofee/summary/SHA256SUMS",
@@ -62,6 +65,7 @@ rule gofee_summary:
 
 rule entropy_summary:
     input:
+        code="workflow/scripts/paper_products.py",
         summary="resources/entropy/summary.json",
     output:
         sha256=f"{RESULTS}/entropy/summary/SHA256SUMS",
@@ -94,6 +98,7 @@ rule entropy_summary:
 
 rule paper_tables:
     input:
+        code="workflow/scripts/paper_products.py",
         family_status=f"{RESULTS}/status/status.json",
         families_json=f"{RESULTS}/status/families.json",
         gofee_status=f"{RESULTS}/gofee/summary/status.json",

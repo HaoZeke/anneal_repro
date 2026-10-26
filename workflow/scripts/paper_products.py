@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 from workflow.scripts.config_stack import load_stack
@@ -16,14 +17,14 @@ def _write(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _even_median(values: list[float]) -> float:
+def _even_median(values: list[Decimal]) -> Decimal:
     ordered = sorted(values)
     count = len(ordered)
     if count == 0:
         raise SystemExit("median of an empty sample")
     if count % 2 == 1:
         return ordered[count // 2]
-    return (ordered[count // 2 - 1] + ordered[count // 2]) / 2.0
+    return (ordered[count // 2 - 1] + ordered[count // 2]) / Decimal(2)
 
 
 def _seal_dir(small_dir: Path, status: dict, args, system: str, method: str, budget: int) -> None:
@@ -58,8 +59,8 @@ def command_gofee(args) -> int:
         for (row_system, code), group in grouped.items():
             if row_system != system:
                 continue
-            energies = [float(item["energy"]) for item in group if item["energy"]]
-            walls = [float(item["wall_s"]) for item in group if item["wall_s"]]
+            energies = [Decimal(item["energy"]) for item in group if item["energy"]]
+            walls = [Decimal(item["wall_s"]) for item in group if item["wall_s"]]
             codes.append(
                 {
                     "code": code,
@@ -74,10 +75,20 @@ def command_gofee(args) -> int:
         strongest = min(codes, key=lambda item: item["median_energy"])
         caps[system] = {
             "code": strongest["code"],
-            "median_wall_s": strongest["median_wall_s"],
-            "median_energy": strongest["median_energy"],
+            "median_wall_s": str(strongest["median_wall_s"]),
+            "median_energy": str(strongest["median_energy"]),
         }
-        competitors.extend({"system": system, **item} for item in codes)
+        competitors.extend(
+            {
+                "code": item["code"],
+                "median_energy": str(item["median_energy"]),
+                "median_wall_s": str(item["median_wall_s"]),
+                "n": item["n"],
+                "successes": item["successes"],
+                "system": system,
+            }
+            for item in codes
+        )
     status = {
         "anneal_budget": int(args.budget),
         "best_energy": None,

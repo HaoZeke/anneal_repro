@@ -1,4 +1,6 @@
 rule entropy_cell:
+    input:
+        "workflow/scripts/cells.py",
     output:
         sha256=f"{RESULTS}/entropy/{{system}}/{{preset}}/{{arm}}/seed-{{seed}}/SHA256SUMS",
         terminal=f"{RESULTS}/entropy/{{system}}/{{preset}}/{{arm}}/seed-{{seed}}/TERMINAL_OK",
@@ -33,6 +35,7 @@ rule entropy_cell:
 
 rule ablation:
     input:
+        code="workflow/scripts/cells.py",
         calibration=lambda wildcards: ancient(
             config["ablations"]["calibration"][wildcards.system]
         ),
@@ -70,6 +73,7 @@ rule ablation:
 
 rule gofee_cell:
     input:
+        code="workflow/scripts/cells.py",
         wall_cap=f"{RESULTS}/gofee/summary/status.json",
     output:
         sha256=f"{RESULTS}/gofee/{{system}}/seed-{{seed}}/SHA256SUMS",

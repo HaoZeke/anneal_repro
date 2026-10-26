@@ -1,4 +1,6 @@
 rule water_anneal:
+    input:
+        "workflow/scripts/cells.py",
     output:
         sha256=f"{RESULTS}/molecular/{{system}}/anneal/ensemble-{{ensemble}}/SHA256SUMS",
         terminal=f"{RESULTS}/molecular/{{system}}/anneal/ensemble-{{ensemble}}/TERMINAL_OK",
@@ -29,6 +31,8 @@ rule water_anneal:
 
 
 rule water_crest:
+    input:
+        "workflow/scripts/cells.py",
     output:
         sha256=f"{RESULTS}/molecular/{{system}}/crest/ensemble-{{ensemble}}/SHA256SUMS",
         terminal=f"{RESULTS}/molecular/{{system}}/crest/ensemble-{{ensemble}}/TERMINAL_OK",

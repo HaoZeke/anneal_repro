@@ -1,4 +1,6 @@
 rule metal_cell:
+    input:
+        "workflow/scripts/cells.py",
     output:
         sha256=f"{RESULTS}/metals/{{system}}/seed-{{seed}}/SHA256SUMS",
         terminal=f"{RESULTS}/metals/{{system}}/seed-{{seed}}/TERMINAL_OK",

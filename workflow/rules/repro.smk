@@ -12,6 +12,7 @@ _BY_EXECUTION = {item["execution"]: item for item in config["campaign_pairs"]}
 
 rule campaign_execution:
     input:
+        code="workflow/scripts/run_repro_campaign.py",
         repro=lambda wildcards: _BY_EXECUTION[wildcards.execution]["path"],
         handoff=lambda wildcards: _BY_EXECUTION[wildcards.execution]["handoff"],
     output:
