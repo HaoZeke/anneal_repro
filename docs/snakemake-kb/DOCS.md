@@ -1,6 +1,6 @@
 # Snakemake documentation digest
 
-Source: `docs/` in `snakemake/snakemake` at `1c67a66cbe14bbb91fa54c960c4e26d8de2b171f`, which is what Read the Docs builds for snakemake.readthedocs.io. Every path in the docs batch was read to EOF: **54 files, 12346 lines**. Binary images under `docs/` were not in that batch and were not read. `project_info/history.md` only includes `../../CHANGELOG.md`. The changelog was read separately (see below).
+Source: `docs/` in `snakemake/snakemake` at `1c67a66cbe14bbb91fa54c960c4e26d8de2b171f`, which is what Read the Docs builds for snakemake.readthedocs.io. Every text path in the docs batch was read to EOF: **54 files, 12346 lines**. The ten images under `docs/` were opened and are described below. `project_info/history.md` only includes `../../CHANGELOG.md`. The changelog was read to EOF (5230 lines).
 
 `executing/cli.rst` ends with an argparse directive. The rendered `--help` text is not in the source. Flag defaults below are only those written out in the narrative, the migration table, or the FAQ.
 
@@ -206,13 +206,28 @@ Documented in the CLI and deployment pages, and in the migration guide.
 
 `executing/executors.rst` is short. Execution backends are plugins since 8.0.0. The local executor is built in. Slurm, Kubernetes, Google Life Sciences, and the rest are external packages. `executor: slurm` loads `snakemake-executor-plugin-slurm`.
 
-Grouping (`executing/grouping.rst`) submits several jobs as one cluster allocation. Pipes and service jobs have extra rules. Group jobs do not run as groups on the local executor.
+Grouping (`executing/grouping.rst`) submits several jobs as one cluster allocation. Pipes and service jobs have extra rules. Group jobs do not run as groups on the local executor. A local dry-run can still draw them (`#3435`). A group-local pipe or service whose consumers have wildcards fails on a remote executor (`#4329`, `#4333`).
 
-## Changelog 7.x, 8.x, 9.x
+## Diagrams and images
 
-`CHANGELOG.md` is 5231 lines. Lines 1–3800 were read. The catalogue stops at `## [7.0.0]` (line 3328). The next header is `### [6.15.5]` at line 3355. Lines 3356–3800 are 6.x and were read but not catalogued. Lines 3801–5231 (older 6.x and below) were not read. The requested range is 7, 8, and 9, which is fully inside the catalogued span.
+Ten files. Descriptions are of what is drawn, not of a rendered Read the Docs page.
 
-First header: `## [9.27.0]` (2026-09-11), line 3. The git checkout is later than that tag (`1c67a66`, 2026-10-19) and still reports version 9.27.0.
+- `docs/getting_started/img/cufflinks-dag.png`. A DAG. Green dashed boxes are files (`samples/a.fastq`, `samples/b.fastq`, `mapped/a.bam`, `mapped/b.bam`, `cufflinks/a/transcripts.gtf`, `cufflinks/b/transcripts.gtf`, `cuffmerge/merged.gtf`, `cuffdiff/gene_exp.diff`). Grey solid boxes are rule names (`sort`, `cufflinks`, `cuffmerge`, `cuffdiff`). Arrows run file to rule and rule to file.
+- `docs/getting_started/img/c-dag.png`. A C compilation DAG. Green dashed boxes: `foo.c`, `bar.c`, `baz.c`, `foo.o`, `bar.o`, `baz.o`, `myprog`. Grey solid boxes: the compile rule three times, then link.
+- `docs/getting_started/img/latex-dag.png`. A LaTeX DAG. Green dashed boxes: `a.tex`, `b.tex`, `c.tex`, `a.bbl`, `b.bbl`, `c.bbl`, `a.pdf`, `b.pdf`, `c.pdf`, `main.tex`, `main.bbl`, `main.pdf`. Grey solid boxes: `pdflatex` four times and `bibtex` four times.
+- `docs/tutorial/workflow/dag_call.png`. The tutorial DAG. Green dashed boxes: `data/genome.fa`, `data/samples/A.fastq`, `data/samples/B.fastq`, `mapped_reads/A.bam`, `mapped_reads/B.bam`, `sorted_reads/A.bam`, `sorted_reads/B.bam`, `sorted_reads/A.bam.bai`, `sorted_reads/B.bam.bai`, `calls/all.vcf`. Grey solid boxes: `bwa_map` twice, `samtools_sort` twice, `samtools_index` twice, `bcftools_call`.
+- `docs/tutorial/workflow/dag_index.png`. The same DAG plus a grey solid rule `all` at the bottom that consumes `calls/all.vcf`.
+- `docs/snakefiles/images/report-toggles.png`. A screenshot of the report UI. The sidebar is "Results" with Runtime, Raw data, Filter, Aggregate, and Statistics. The main area is the Raw data category and lists result-file links.
+- `docs/project_info/img/idea.png`. Three columns: text-based rules, then Snakemake, then automatic scalable workflow execution (parallelization, job scheduling, error recovery).
+- `docs/project_info/img/architecture.svg`. An architecture diagram. The file has no SVG text nodes. The inkscape labels are: core, executor interface, storage interface, report interface, deployment interface, scheduler interface, language, cli, api, main package, interface package, Legend, log interface, partitioning interface, and interface package (upcoming). Edge direction is not labeled in extractable text.
+- `docs/snakefiles/images/snakemake-notebook-demo.gif`. A screen recording of `snakemake --edit-notebook` opening a Jupyter notebook for a rule, editing a cell, and running it again.
+- `docs/logo-snake.svg`. The project logo, a snake mark. No workflow content.
+
+## Changelog
+
+`CHANGELOG.md` is 5230 lines and was read to EOF. First header: `## [9.27.0]` (2026-09-11), line 3. The git checkout is later than that tag (`1c67a66`, 2026-10-19) and still reports version 9.27.0. The file ends at 3.4 (2015-07-18) with a link to a Bitbucket news archive for older notes. That archive was not fetched.
+
+### 7.x, 8.x, and 9.x
 
 Breaking changes recorded in that span (11 items, reverts counted once):
 
@@ -242,6 +257,37 @@ Defaults that changed and matter here:
 - 9.22.0 `temp` pathvar (`#4108`).
 
 Pixi entries in this span are packaging and docs (`#3369`, `#4046`, `#3664`). There is no `pixi:` directive.
+
+### 6.x down to 3.4, still visible in 9.27
+
+These are the older entries that explain a default or a deletion a 9.27 rule still hits. Patch-level bugfixes in between are in the file and are not repeated here.
+
+- 6.1.0 (2021-04-01). Mamba became the default conda frontend (`--conda-frontend` could select conda). 8.20.6 later deprecated mamba (`#3121`). A global container can be turned off per rule.
+- 6.0.0 (2021-02-26). Modules and rule inheritance. `--containerize`. Long shell commands use temp files. A job-grouping non-determinism bug was fixed.
+- 5.31.0. `Paramspace`. The `name:` directive. Conda blocks `R_LIBS`, `PYTHONPATH`, `PERL5LIB`, and `PERLLIB` unless `--conda-not-block-envvars`.
+- 5.30.0. Benchmarks report CPU time.
+- 5.28.0. `script`, `notebook`, `wrapper`, and `cwl` paths may use wildcards and params.
+- 5.26.1. The coin ILP solver is the default; if coin is absent, the scheduler falls back to greedy. Open `#3289` is the later pulp-API break in that optional path.
+- 5.26.0. `--max-inventory-time` and `--scheduler-ilp-solver`.
+- 5.20.0. An input function may raise to choose another DAG path.
+- 5.14.0. `--conda-cleanup-envs` and `--conda-cleanup-pkgs` replace `--cleanup-conda`. Pipe jobs are always scheduled.
+- 5.12.0. `cache: true` marks a rule eligible for between-workflow caching.
+- 5.11.0. `--cores` became mandatory. The `container:` directive deprecates `singularity:` (the old name stayed functional). `envvars` directive. `--lint`.
+- 5.10.0. Jupyter notebooks. `--threads rulename=N`. `expand(..., allow_missing=...)`.
+- 5.8.0. Between-workflow caching. The changelog calls it "blockchain based"; the implementation is the hash cache in `CODE.md`.
+- 5.5.1. Snakefile discovery: `Snakefile`, `snakefile`, `workflow/Snakefile`, `workflow/snakefile`.
+- 5.4.0. Checkpoints. The `dynamic` flag is deprecated here and removed in 8.0.0.
+- 5.2.4. Breaking: a `script:` path is relative to the Snakefile, and the script itself sees files relative to the script directory. See the rules page.
+- 5.2.0. Breaking: a directory output must be marked `directory()`.
+- 5.0.0. Group jobs and pipe outputs. The scheduler no longer prefers jobs with many downstream jobs.
+- 4.4.0. The default shell is bash on Linux and macOS, falling back to `sh`. It is not the user's login shell. `shell.executable()` can override it and should not be set in a released workflow.
+- 4.1.0. Configuration profiles (`--profile`). Resource functions may take `attempt`. The scheduler drops the largest temp files first.
+- 4.0.0. Breaking metadata: 4.x does not see 3.x metadata, and it does not overwrite the old files. Python `>=3.5` at that release.
+- 3.8.0. Deletes output files before execution and touches them afterwards (NFS). `wildcard_constraints`. Resource functions may take `input`. Params functions may take `input` and `resources`. The deletion is still `Job.remove_existing_output` in 9.27 (`CODE.md`).
+- 3.6.0. `onstart` does not run on a dry-run. `params` no longer joins a list with spaces. `--until` and `--omit-from` arrived in 3.5.5.
+- 3.5.2. The `script:` directive, shadow rules, and remote files.
+- 3.4.2. Benchmarks changed from JSON to TSV. JSONL came back as an option in 8.11.0 when the path ends in `.jsonl`. Cluster mode requires `-j`.
+- 3.4.1. A named input or output with one file is not forced into a list.
 
 ## Doc/code discrepancies
 
