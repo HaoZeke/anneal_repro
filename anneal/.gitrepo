@@ -6,7 +6,7 @@
 [subrepo]
 	remote = git@github.com:HaoZeke/anneal
 	branch = fix/lj-csm-move
-	commit = da7f942298a666843fa61118fef786a0e2b73b4c
+	commit = 36086e988c5a71c156ffcbde152bf321a6f5ef25
 	parent = 89552d8dc4d4ff6fd4a01309c5491ff4dda69630
 	method = merge
 	cmdver = 0.4.9
