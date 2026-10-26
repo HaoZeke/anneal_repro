@@ -1,0 +1,4 @@
+Metadata-Version: 2.4
+Name: snakemake-executor-plugin-slurm
+Version: 0.0.0
+Summary: Fail-closed stand-in. The cluster environment supplies plugin 2.8.

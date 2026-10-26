@@ -1,0 +1,109 @@
+schema: 1
+target_repository: HaoZeke/anneal_repro
+note: SHA256SUMS lists bundles only. Per-seed digests are declared here. REPORT.md
+  is not part of this handoff.
+campaigns:
+- id: per_seed
+  kind: board
+  launches_searches: false
+  files:
+  - path: summary.json
+    sha256: 834f35987eb12721abe3bc118a15198a3e054f7e4e30d899d9a8e4be16ae1139
+  digests:
+    per-seed-recommended-fixed-lj38.csv: ca00037da73bf7173267c21a98cda4497c9978d25f80ea13f62fe6a58663b340
+    per-seed-recommended-entropy-lj38.csv: c66bbd801a761f4166b83859bd96c55f3472a6ffd7fcb8fdf1427c726eec9431
+    per-seed-derived-fixed-lj38.csv: c2d16389c9c0430cd10231b0fc60e2d94e960442379ffff0bff011181034a943
+    per-seed-derived-entropy-lj38.csv: ec06cc8f083057b0e2dac42e24d8dddd2c354ba8809ea08493c4c37304025026
+    per-seed-recommended-fixed-lj55.csv: 3954333dbe0490d8f2cc51bf6cb7dc9850093c06456a10adf9a9f9f5dc8f9b8a
+    per-seed-recommended-entropy-lj55.csv: 7f12ca6369b9aaa15577729d51b224e88007c9e146c70600a70a3480c222d573
+    per-seed-derived-fixed-lj55.csv: c9a2599cf8459c161cbea50725f55680cc902d079a98eaa3586499616765b7ac
+    per-seed-derived-entropy-lj55.csv: a65a7d71f57388a018e50c25ad408cefbadaf51bb61289db83f9b264aee727ad
+    per-seed-recommended-fixed-lj75.csv: b4ab7a3512b06ee21d48e59c7b5c3c987173f636ffc78db9286ff2f3624e6615
+    per-seed-recommended-entropy-lj75.csv: ce1e89bb93f495ee1f89695ae7dea39f9024c8076c3a156b80ea69d6575f11f5
+    per-seed-derived-fixed-lj75.csv: 528595801585567a4bbbcd6b8cdb7890a13a11476100c67f7a79fad3feec99d2
+    per-seed-derived-entropy-lj75.csv: 7853a8e23305511fb6933959ecfc6a8484056918d5c335fa5f03d8506c16dff8
+    per-seed-recommended-fixed-lj98.csv: c472c141d42f9cc99a40929a73ef54f5da2dd36bdfe5deff1f8b5581853d21d4
+    per-seed-recommended-entropy-lj98.csv: d17461856c7668beb397c4da9f33f00ac2fa67340fc32f3835539e7687c9c05e
+    per-seed-derived-fixed-lj98.csv: 479989b4b74aff661d1a8bd8be4b11c89c2f45e1863a7b5ce89b4ab42743f753
+    per-seed-derived-entropy-lj98.csv: 5438c495bf23823fde548e15eeb9569f4857d73f5f8094c0b311a4bd4d2faf0c
+  boards:
+  - csv: per-seed-recommended-fixed-lj38.csv
+    calls: hits
+    hits: 72
+    n: 72
+    par2: '1514.778'
+  - csv: per-seed-recommended-entropy-lj38.csv
+    calls: hits
+    hits: 72
+    n: 72
+    par2: '1514.778'
+  - csv: per-seed-derived-fixed-lj38.csv
+    calls: hits
+    hits: 72
+    n: 72
+    par2: '1661.417'
+  - csv: per-seed-derived-entropy-lj38.csv
+    calls: hits
+    hits: 72
+    n: 72
+    par2: '1479.792'
+  - csv: per-seed-recommended-fixed-lj55.csv
+    calls: hits
+    hits: 48
+    n: 48
+    par2: '25651.542'
+  - csv: per-seed-recommended-entropy-lj55.csv
+    calls: hits
+    hits: 48
+    n: 48
+    par2: '24189.312'
+  - csv: per-seed-derived-fixed-lj55.csv
+    calls: hits
+    hits: 48
+    n: 48
+    par2: '37398.854'
+  - csv: per-seed-derived-entropy-lj55.csv
+    calls: hits
+    hits: 48
+    n: 48
+    par2: '47931.771'
+  - csv: per-seed-recommended-fixed-lj75.csv
+    calls: hits
+    hits: 39
+    n: 48
+    par2: '3158341.000'
+  - csv: per-seed-recommended-entropy-lj75.csv
+    calls: hits
+    hits: 40
+    n: 48
+    par2: '3019679.854'
+  - csv: per-seed-derived-fixed-lj75.csv
+    calls: hits
+    hits: 44
+    n: 48
+    par2: '2141186.812'
+  - csv: per-seed-derived-entropy-lj75.csv
+    calls: hits
+    hits: 41
+    n: 48
+    par2: '2600113.271'
+  - csv: per-seed-recommended-fixed-lj98.csv
+    calls: hits
+    hits: 45
+    n: 48
+    par2: '1898441.250'
+  - csv: per-seed-recommended-entropy-lj98.csv
+    calls: hits
+    hits: 45
+    n: 48
+    par2: '1898441.250'
+  - csv: per-seed-derived-fixed-lj98.csv
+    calls: hits
+    hits: 44
+    n: 48
+    par2: '1694186.208'
+  - csv: per-seed-derived-entropy-lj98.csv
+    calls: hits
+    hits: 46
+    n: 48
+    par2: '1564436.333'

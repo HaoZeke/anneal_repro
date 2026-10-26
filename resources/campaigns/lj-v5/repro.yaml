@@ -1,0 +1,145 @@
+schema: 1
+target_repository: HaoZeke/anneal_repro
+note: v5 SHA256SUMS lists bundles only. Each CSV is locked by csv_sha256. README,
+  REPORT, experiments.txt, and profile-kernel.txt are not part of this handoff.
+campaigns:
+- id: v5_lj38_recommended
+  kind: board
+  launches_searches: false
+  handoff_csv: lj38-recommended-seeds-2000-2071.csv
+  csv_sha256: 247f909b7978cbf8b316d0d2268a4bf5cc59bc7745839121dc5d3fd448b82198
+  expect:
+    calls: all
+    hits: 72
+    n: 72
+    par2: '805.597'
+    median_wall: '0.005612'
+    median_wall_print: '0.005612'
+    median_calls: '726.0'
+- id: v5_lj38_derived
+  kind: board
+  launches_searches: false
+  handoff_csv: lj38-derived-seeds-2000-2071.csv
+  csv_sha256: b4086dae9fc88ed91e4e44a68d66fd59df46fc6d727760cf64742f2caac5e502
+  expect:
+    calls: all
+    hits: 72
+    n: 72
+    par2: '813.375'
+    median_wall: '0.0056435'
+    median_wall_print: '0.005644'
+    median_calls: '694.5'
+- id: v5_lj55_recommended
+  kind: board
+  launches_searches: false
+  handoff_csv: lj55-recommended-seeds-2000-2047.csv
+  csv_sha256: e129817057170a80fb788c52332413d18cfcf98c5dc9e573ffae135b4c7b50b0
+  expect:
+    calls: all
+    hits: 48
+    n: 48
+    par2: '17128.583'
+    median_wall: '0.392650'
+    median_wall_print: '0.392650'
+    median_calls: '13051.0'
+- id: v5_lj55_derived
+  kind: board
+  launches_searches: false
+  handoff_csv: lj55-derived-seeds-2000-2047.csv
+  csv_sha256: 4d33127ea0314c8ba7ef9240e16708f826ec7d4266341d4ef717be10595b06f0
+  expect:
+    calls: all
+    hits: 48
+    n: 48
+    par2: '21955.083'
+    median_wall: '0.4807305'
+    median_wall_print: '0.480731'
+    median_calls: '18779.0'
+- id: v5_lj75_recommended
+  kind: board
+  launches_searches: false
+  handoff_csv: lj75-recommended-seeds-2000-2199.csv
+  csv_sha256: a22a4d09f91bbb56156efe7faba6dc205d1f6c8500889044ac2287857342a769
+  expect:
+    calls: all
+    hits: 200
+    n: 200
+    par2: '32363.980'
+    median_wall: '1.438250'
+    median_wall_print: '1.438250'
+    median_calls: '28593.5'
+- id: v5_lj75_derived
+  kind: board
+  launches_searches: false
+  handoff_csv: lj75-derived-seeds-2000-2199.csv
+  csv_sha256: 6e879e3d4d254c302ed8b2054efec93fbe60a5b7d5de36e85af9c0b576d863c6
+  expect:
+    calls: all
+    hits: 200
+    n: 200
+    par2: '27107.045'
+    median_wall: '1.0676695'
+    median_wall_print: '1.067670'
+    median_calls: '19974.0'
+- id: v5_lj98_recommended
+  kind: board
+  launches_searches: false
+  handoff_csv: lj98-recommended-seeds-2000-2047.csv
+  csv_sha256: 9a150245519197cc1d8b31add7b2311f8c9f7c23cb9a204f1bd5f1a44dea83f2
+  expect:
+    calls: all
+    hits: 48
+    n: 48
+    par2: '807447.292'
+    median_wall: '43.961928'
+    median_wall_print: '43.961928'
+    median_calls: '451978.5'
+- id: v5_lj98_derived
+  kind: board
+  launches_searches: false
+  handoff_csv: lj98-derived-seeds-2000-2047.csv
+  csv_sha256: 10acc3094f0e383162caf8762542492d6471dfe7bd930c89754775b76bbbba8e
+  expect:
+    calls: all
+    hits: 46
+    n: 48
+    par2: '1654298.812'
+    median_wall: '122.396378'
+    median_wall_print: '122.396378'
+    median_calls: '1284401.5'
+- id: v5_gmin_wrapper
+  kind: files
+  launches_searches: false
+  note: No GMIN result CSV is in this handoff. SHA256SUMS lists bundles only.
+  files:
+  - path: gmin_run_one.py
+    sha256: b45bd4c7d9b5719c60eb855685f917901cac358bfe85699e974ddf2ef5707b2d
+  - path: gmin-data/run_one.py
+    sha256: b45bd4c7d9b5719c60eb855685f917901cac358bfe85699e974ddf2ef5707b2d
+  - path: gmin-data/data150
+    sha256: 5ad9f2859e77216ab6555cd2973271f56bceca4d583041b799ff6e4e167fb68b
+  - path: gmin-data/data38sym
+    sha256: 005492f5e1c8948b27f216cad5dd02a115620a98a1461389fdff00d098b689b6
+  - path: gmin-data/data75
+    sha256: c995a3fb2bb9fbb00432213c47580dc5539b76c53da8c1e76daadf59e327ab60
+  - path: gmin-data/data98
+    sha256: bdb67bb7455038d28a7fe21bc986d3f9c3f656183aa91e668678ca03dd0de0be
+  - path: lj_board.rs
+    sha256: 614384c9267abbf53498fbee05290783f8bb81c6a499e0c13edbcf6e9f394188
+  - path: lj_gate.rs
+    sha256: 86741939e8ba7846b87b27a178bdaf0c027bd19e78912c3102773cd3cf3250a1
+  cli:
+    wrapper: gmin_run_one.py
+    argv:
+    - python
+    - gmin_run_one.py
+    - '{tag}'
+    - '{n}'
+    - '{index}'
+    - '{budget}'
+    - '{datafile}'
+    - '{coordspec}'
+    binary: /tmp/gmin-2014/wales/GMIN/bin/GMIN
+    work_root: /tmp/gmin-work
+    env:
+      OMP_NUM_THREADS: '1'

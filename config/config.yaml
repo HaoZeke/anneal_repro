@@ -9,6 +9,10 @@
 schema_version: 1
 anneal_dir: anneal
 anneal_commit: 4e11d29b375fb31bbd50f9c396e9e3124e6075b2
+anneal_source_url: https://github.com/HaoZeke/anneal
+anneal_source_commit: 3381f5763f54a2eba142ac5d7eeed261bae57b28
+# Search rules stay closed until handoff/anneal-repro-inputs arrives.
+repro_inputs_ready: false
 results_dir: results
 campaign_config: config/config.yaml
 # Empty out_root fails closed. A cluster profile supplies a path outside the work tree.

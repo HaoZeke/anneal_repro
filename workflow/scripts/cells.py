@@ -19,6 +19,8 @@ from workflow.scripts.seal_job import job_fields, seal
 
 def block_reason(spec: dict) -> str | None:
     """Return why this cell must not run. None means the binary may start."""
+    if spec.get("inputs_ready") is False:
+        return "handoff/anneal-repro-inputs is not in this tree"
     if spec.get("potential") != "rgpot":
         return "potential must be rgpot; anneal binds none of its own"
     if spec.get("kind") == "occupancy" and not spec.get("occupancy_allowed"):
@@ -58,6 +60,7 @@ def _base(config: dict, family: str) -> dict:
         "anneal_commit": config["anneal_commit"],
         "out_root": config.get("out_root", ""),
         "occupancy_allowed": bool(config.get("occupancy_allowed", False)),
+        "inputs_ready": bool(config.get("repro_inputs_ready", False)),
         "budget_required": True,
     }
 

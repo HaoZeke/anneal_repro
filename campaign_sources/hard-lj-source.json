@@ -8,5 +8,6 @@
   "patch_sha256": "11c89afbca41ea1343e6056eac6b5780d996a0732a0b12823c50ccdca6b9d90e",
   "target_sha256sums": "anneal-hard-lj-6fb8179.SHA256SUMS",
   "frozen_base_archive": "anneal-molslab-4e11d29.tar.zst",
-  "frozen_base_archive_sha256": "d0d1f502ec4b84fb7dd473357c70bcd6008cd70ea2910eaa42df32b1e18f8d1f"
+  "frozen_base_archive_sha256": "d0d1f502ec4b84fb7dd473357c70bcd6008cd70ea2910eaa42df32b1e18f8d1f",
+  "ensemble_script": "scripts/elja_jcc_lj_ensemble.sh in the vendored tree no longer matches 4e11d29; the HOME fallbacks were removed in this port and both manifests record that file"
 }

@@ -1,0 +1,6 @@
+pyproject.toml
+snakemake_executor_plugin_slurm/__init__.py
+snakemake_executor_plugin_slurm.egg-info/PKG-INFO
+snakemake_executor_plugin_slurm.egg-info/SOURCES.txt
+snakemake_executor_plugin_slurm.egg-info/dependency_links.txt
+snakemake_executor_plugin_slurm.egg-info/top_level.txt

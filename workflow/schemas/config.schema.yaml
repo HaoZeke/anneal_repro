@@ -7,6 +7,9 @@ required:
   - schema_version
   - anneal_dir
   - anneal_commit
+  - anneal_source_url
+  - anneal_source_commit
+  - repro_inputs_ready
   - results_dir
   - out_root
   - source_tree
@@ -34,6 +37,12 @@ properties:
   anneal_commit:
     type: string
     pattern: "^[0-9a-f]{40}$"
+  anneal_source_url:
+    const: https://github.com/HaoZeke/anneal
+  anneal_source_commit:
+    const: 3381f5763f54a2eba142ac5d7eeed261bae57b28
+  repro_inputs_ready:
+    type: boolean
   results_dir:
     type: string
     minLength: 1

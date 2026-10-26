@@ -110,6 +110,7 @@ include: "rules/molecular.smk"
 include: "rules/competitors.smk"
 include: "rules/ablations.smk"
 include: "rules/paper.smk"
+include: "rules/anneal_source.smk"
 
 
 module repro:

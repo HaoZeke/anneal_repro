@@ -115,6 +115,15 @@ def command_entropy(args) -> int:
     if not isinstance(records, list) or not records:
         print("entropy summary is empty", file=sys.stderr)
         return 2
+    per_seed = "absent"
+    if args.per_seed_status is not None:
+        per_seed_payload = json.loads(args.per_seed_status.read_text(encoding="utf-8"))
+        if per_seed_payload.get("status") == "reproduced" and per_seed_payload.get(
+            "measurement"
+        ):
+            per_seed = "reproduced"
+        else:
+            per_seed = str(per_seed_payload.get("status", "absent"))
     args.small_dir.mkdir(parents=True, exist_ok=True)
     (args.small_dir / "summary.json").write_text(
         json.dumps(records, indent=2, sort_keys=True) + "\n",
@@ -125,7 +134,7 @@ def command_entropy(args) -> int:
         "launched": False,
         "measurement": True,
         "n_rows": len(records),
-        "per_seed_csv": "absent",
+        "per_seed_csv": per_seed,
         "status": "committed_aggregate",
     }
     _seal_dir(args.small_dir, status, args, "entropy", "summary", 0)
@@ -392,6 +401,7 @@ def main() -> int:
     entropy = sub.add_parser("entropy")
     entropy.add_argument("--summary", type=Path, required=True)
     entropy.add_argument("--small-dir", type=Path, required=True)
+    entropy.add_argument("--per-seed-status", type=Path)
 
     family = sub.add_parser("family")
     family.add_argument("--small-dir", type=Path, required=True)

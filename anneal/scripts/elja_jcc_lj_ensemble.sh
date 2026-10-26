@@ -4,7 +4,7 @@ set -euo pipefail
 
 if [[ -z ${SLURM_JOB_ID:-} ]]; then
   echo "elja_jcc_lj_ensemble.sh requires a Slurm allocation" >&2
-  exit 1
+  exit 2
 fi
 
 N=${1:?LJ site count}
@@ -24,17 +24,33 @@ case "$ARM" in
     ;;
 esac
 
-ROOT=${LJ_ROOT:-$HOME/anneal-build}
-REPRO_ROOT=${ANNEAL_REPRO_ROOT:-$HOME/anneal_repro}
-BIN=${LJ_BIN:-$ROOT/target/release/examples/lj_cluster_search}
-SERVER=${CATALOG_SERVER_BIN:-$ROOT/target/release/examples/catalog_server}
-QUALIFIER=${JCC_QUALIFIER:-$REPRO_ROOT/workflow/jcc/validate_hard_lj_qualification.py}
-QUALIFIER_PYTHON=${JCC_QUALIFIER_PYTHON:-$REPRO_ROOT/.pixi/envs/default/bin/python}
-SOURCE_COMMIT_FILE=${JCC_SOURCE_COMMIT_FILE:-$ROOT/SOURCE_COMMIT}
+require_env() {
+  local name=$1
+  if [[ -z ${!name:-} ]]; then
+    echo "$name is required" >&2
+    exit 2
+  fi
+}
+require_env LJ_ROOT
+require_env ANNEAL_REPRO_ROOT
+require_env LJ_BIN
+require_env CATALOG_SERVER_BIN
+require_env JCC_QUALIFIER
+require_env JCC_QUALIFIER_PYTHON
+require_env JCC_SOURCE_COMMIT_FILE
+require_env LJ_OUT
+require_env IRA_LIB_DIR
+ROOT=$LJ_ROOT
+REPRO_ROOT=$ANNEAL_REPRO_ROOT
+BIN=$LJ_BIN
+SERVER=$CATALOG_SERVER_BIN
+QUALIFIER=$JCC_QUALIFIER
+QUALIFIER_PYTHON=$JCC_QUALIFIER_PYTHON
+SOURCE_COMMIT_FILE=$JCC_SOURCE_COMMIT_FILE
 CALIBRATION=$REPRO_ROOT/results_jcc/calibration/lj${N}.json
 CAMPAIGN=${CATALOG_CAMPAIGN:-jcc-2026-development}
 ENSEMBLE="lj${N}-${ARM}-$(printf '%04d' "$ENSEMBLE_INDEX")"
-OUT_ROOT=${LJ_OUT:-$HOME/ljwork/jcc}
+OUT_ROOT=$LJ_OUT
 OUT="$OUT_ROOT/$CAMPAIGN/lj${N}/$ARM/$ENSEMBLE"
 CAPACITY=${CATALOG_CAPACITY:-30}
 SLICE=${CATALOG_SLICE:-500}
@@ -55,7 +71,7 @@ if [[ -e $OUT ]]; then
 fi
 mkdir -p "$OUT" "$OUT/traces" "$OUT/workers" "$OUT/state"
 
-export IRA_LIB_DIR=${IRA_LIB_DIR:-$HOME/ira/lib}
+export IRA_LIB_DIR
 GCCLIB=${GCCLIB:-/opt/ohpc/pub/compiler/gcc/12.4.0/lib64}
 export LD_LIBRARY_PATH="${IRA_LIB_DIR}:${GCCLIB}:${LD_LIBRARY_PATH:-}"
 

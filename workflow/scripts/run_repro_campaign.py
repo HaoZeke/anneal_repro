@@ -1,8 +1,9 @@
 """One campaign execution from a repro.yaml handoff.
 
-A committed CSV is verified and sealed. A missing CSV is sealed as absent
-when searches are not being launched. An analysis execution recomputes the
-published summary. Nothing here invents a wall or an energy.
+A committed CSV is verified and sealed. When the campaign locks hits, PAR-2,
+and medians, those are recomputed from the CSV. A missing CSV is sealed as
+absent when searches are not being launched. An analysis execution recomputes
+the published summary. Nothing here invents a wall or an energy.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from pathlib import Path
 
 import yaml
 
+from workflow.scripts.board_stats import assert_board
 from workflow.scripts.seal_job import job_fields, seal
 from workflow.scripts.water_v7_summary import assert_matches_repro, summarize
 
@@ -30,11 +32,13 @@ def _sha256(path: Path) -> str:
 
 def _sums(handoff: Path) -> dict[str, str]:
     text = (handoff / "SHA256SUMS").read_text(encoding="utf-8")
-    return {
-        line.split(maxsplit=1)[1]: line.split(maxsplit=1)[0]
-        for line in text.splitlines()
-        if line.strip()
-    }
+    found = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        digest, name = line.split(maxsplit=1)
+        found[name] = digest
+    return found
 
 
 def _collect_csvs(node, found: list[tuple[str, str | None]]) -> None:
@@ -65,6 +69,16 @@ def _resolve(handoff: Path, raw: str) -> Path | None:
         if candidate.is_file():
             return candidate
     return None
+
+
+def _recorded(sums: dict[str, str], handoff: Path, raw: str, path: Path):
+    rel = path.relative_to(handoff).as_posix()
+    for key in (raw, rel):
+        if key in sums:
+            return key, sums[key]
+    if "/" not in raw and path.name in sums:
+        return path.name, sums[path.name]
+    return None, None
 
 
 def _jsonable(value):
@@ -99,6 +113,15 @@ def _seal(small_dir: Path, args, system: str, method: str) -> None:
         runtime_min=args.runtime_min,
     )
     seal(small_dir, None, None, fields)
+
+
+def _board_specs(campaign: dict) -> list[dict]:
+    specs = [dict(item) for item in campaign.get("boards") or []]
+    expect = campaign.get("expect")
+    handoff_csv = campaign.get("handoff_csv")
+    if isinstance(expect, dict) and isinstance(handoff_csv, str):
+        specs.append({**expect, "csv": handoff_csv})
+    return specs
 
 
 def main() -> int:
@@ -148,6 +171,9 @@ def main() -> int:
     sums = _sums(args.handoff)
     declared: list[tuple[str, str | None]] = []
     _collect_csvs(campaign, declared)
+    for item in campaign.get("files") or []:
+        declared.append((item["path"], item.get("sha256")))
+    digest_map = campaign.get("digests") or {}
     seen: set[str] = set()
     rows = []
     missing = False
@@ -155,20 +181,40 @@ def main() -> int:
         if raw in seen:
             continue
         seen.add(raw)
+        if expected is None:
+            expected = digest_map.get(raw) or digest_map.get(Path(raw).name)
         path = _resolve(args.handoff, raw)
         if path is None:
             missing = True
             rows.append({"path": raw, "present": False})
             continue
         digest = _sha256(path)
-        recorded = sums.get(path.name)
-        if recorded is None or recorded != digest:
-            print(f"checksum mismatch for {path.name}", file=sys.stderr)
+        _key, recorded = _recorded(sums, args.handoff, raw, path)
+        covered = False
+        if recorded is not None:
+            if recorded != digest:
+                print(f"checksum mismatch for {raw}", file=sys.stderr)
+                return 2
+            covered = True
+        if expected is not None:
+            if expected != digest:
+                print(f"declared sha256 mismatch for {raw}", file=sys.stderr)
+                return 2
+            covered = True
+        if not covered:
+            print(
+                f"neither SHA256SUMS nor a declared sha256 covers {raw}",
+                file=sys.stderr,
+            )
             return 2
-        if expected is not None and expected != digest:
-            print(f"csv_sha256 mismatch for {path.name}", file=sys.stderr)
-            return 2
-        rows.append({"path": path.name, "present": True, "sha256": digest})
+        rows.append(
+            {
+                "covered_by": "SHA256SUMS" if recorded is not None else "declared sha256",
+                "path": path.relative_to(args.handoff).as_posix(),
+                "present": True,
+                "sha256": digest,
+            }
+        )
 
     if missing and args.launch_searches == "true":
         print(
@@ -176,28 +222,55 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
-    (small_dir / "summary.json").write_text(
-        json.dumps({"csvs": rows}, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    if rows and not missing:
+
+    specs = _board_specs(campaign)
+    board_rows = []
+    if specs and not missing:
+        for spec in specs:
+            raw = spec["csv"]
+            path = _resolve(args.handoff, raw)
+            if path is None:
+                print(f"board CSV is missing: {raw}", file=sys.stderr)
+                return 2
+            board_rows.append({"csv": raw, "summary": assert_board(path, spec)})
+
+    present = [row for row in rows if row["present"]]
+    if specs and not missing:
+        status = "reproduced"
+        measurement = True
+    elif campaign.get("cli") and not any(row["path"].endswith(".csv") for row in present):
+        status = "cli_recorded"
+        measurement = False
+    elif present and not missing:
         status = "committed_csv_verified"
-    elif not rows and not missing:
-        status = "absent_from_handoff"
-        missing = True
+        measurement = False
     else:
         status = "absent_from_handoff"
-    _write_status(
-        small_dir,
-        {
-            "best_energy": None,
-            "csvs": rows,
-            "execution": args.execution,
-            "launched": False,
-            "measurement": False,
-            "status": status,
-        },
+        measurement = False
+        missing = True
+
+    summary_payload = {"boards": _jsonable(board_rows), "csvs": rows}
+    (small_dir / "summary.json").write_text(
+        json.dumps(summary_payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
     )
+    payload = {
+        "best_energy": None,
+        "csvs": rows,
+        "execution": args.execution,
+        "launched": False,
+        "measurement": measurement,
+        "status": status,
+    }
+    if board_rows:
+        payload["boards"] = _jsonable(board_rows)
+    if campaign.get("cli"):
+        payload["cli"] = _jsonable(campaign["cli"])
+    if any(row.get("covered_by") == "declared sha256" for row in present):
+        payload["manifest_note"] = (
+            "handoff SHA256SUMS does not list every file; the declared sha256 covers the rest"
+        )
+    _write_status(small_dir, payload)
     _seal(small_dir, args, args.execution, "campaign")
     return 0
 

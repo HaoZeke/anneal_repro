@@ -1,8 +1,10 @@
 # Running the reproduction
 
-The workflow is Snakemake 9.20 or newer, and older than 10. Install it with
-Pixi. The default environment lints and runs local jobs. Cluster submission
-uses the `cluster` environment, which is the one that carries the Slurm plugin.
+The default environment is Snakemake 9.22.0. The cluster environment is
+Snakemake 9.27.1. Those are the versions `pixi.lock` resolves. Install them
+with Pixi. The default environment lints and runs local jobs. Cluster
+submission uses the `cluster` environment, which carries Slurm plugin 2.8. A Slurm profile in the default environment stops with that instruction
+instead of submitting.
 
 ```bash
 pixi install
@@ -26,8 +28,15 @@ under `results/`, which is gitignored. The committed record is the checksum
 and the manifest.
 
 `launch_searches` stays false until a campaign binary is actually configured.
-Committed CSVs are verified. Missing CSVs are sealed as absent. They are not
-measurements.
+`repro_inputs_ready` stays false until `handoff/anneal-repro-inputs/` is in
+the tree. Search cells exit 2 while that flag is false. Committed CSVs are
+verified. A board whose hits and PAR-2 match the lock is sealed as
+reproduced. Missing CSVs are sealed as absent. They are not measurements.
+
+The public anneal runner is pinned to `https://github.com/HaoZeke/anneal` at
+`3381f5763f54a2eba142ac5d7eeed261bae57b28`. `anneal_runner` clones that commit
+and builds `lj_cluster_search`. It does not build `water_hexamer` (that
+example needs `IRA_LIB_DIR`). Search rules do not call the built binary.
 
 LJ systems, presets, and seed counts live in `config/benchmarks.yaml`. Adding
 a system there extends the LJ family without editing the rule. Potentials are

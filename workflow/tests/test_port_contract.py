@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -34,6 +37,80 @@ def test_campaign_entry_points_are_gone():
 def test_vendor_pin_reads_the_subrepo_commit():
     commit = commit_from_gitrepo((ROOT / "anneal" / ".gitrepo").read_text())
     assert commit == "4e11d29b375fb31bbd50f9c396e9e3124e6075b2"
+
+
+def test_closed_inputs_stop_before_the_binary_check():
+    reason = block_reason(
+        {
+            "inputs_ready": False,
+            "potential": "rgpot",
+            "binary": "/usr/bin/python3",
+            "budget": 10,
+            "out_root": "results/raw",
+        }
+    )
+    assert reason == "handoff/anneal-repro-inputs is not in this tree"
+
+
+def test_v4_board_recomputes_and_v5_records_the_wrapper(tmp_path: Path):
+    from workflow.scripts.board_stats import assert_board
+
+    handoff = ROOT / "resources" / "campaigns" / "lj-v4"
+    document = yaml.safe_load((handoff / "repro.yaml").read_text(encoding="utf-8"))
+    board = next(item for item in document["campaigns"] if item["id"] == "v4_lj38_recommended")
+    assert_board(handoff / board["handoff_csv"], board["expect"])
+
+    def run(campaign: str, execution: str) -> dict:
+        small = tmp_path / campaign / execution
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "workflow.scripts.run_repro_campaign",
+                "--repro",
+                f"resources/campaigns/{campaign}/repro.yaml",
+                "--handoff",
+                f"resources/campaigns/{campaign}",
+                "--execution",
+                execution,
+                "--small-dir",
+                str(small),
+                "--anneal-commit",
+                "4e11d29b375fb31bbd50f9c396e9e3124e6075b2",
+                "--launch-searches",
+                "false",
+                "--mem-mb",
+                "16000",
+                "--runtime-min",
+                "2880",
+            ],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        return json.loads((small / "status.json").read_text(encoding="utf-8"))
+
+    reproduced = run("lj-v4", "v4_lj38_recommended")
+    assert reproduced["status"] == "reproduced"
+    assert reproduced["measurement"] is True
+    assert reproduced["launched"] is False
+    assert reproduced["best_energy"] is None
+    recorded = run("lj-v5", "v5_gmin_wrapper")
+    assert recorded["status"] == "cli_recorded"
+    assert recorded["measurement"] is False
+    assert recorded["cli"]["wrapper"] == "gmin_run_one.py"
+    assert "declared sha256" in recorded["manifest_note"]
+
+
+def test_slurm_guard_rejects_the_stub_version():
+    from workflow.scripts.require_slurm_plugin import version_ok
+
+    assert version_ok("2.8.0")
+    assert version_ok("2.8")
+    assert not version_ok("0.0.0")
+    assert not version_ok(None)
 
 
 def test_search_cell_without_a_binary_exits_closed():

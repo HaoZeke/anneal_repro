@@ -1,0 +1,242 @@
+schema: 1
+target_repository: HaoZeke/anneal_repro
+note: v4 CSVs match SHA256SUMS. README and REPORT are not part of this handoff. The
+  GMIN binary is not launched.
+campaigns:
+- id: v4_lj38_recommended
+  kind: board
+  launches_searches: false
+  handoff_csv: lj38-recommended-seeds-2000-2071.csv
+  csv_sha256: 6761126b99f339c66484fa71f2c71cdbf1e64a9c3bca7180d48ab1ff912e51ef
+  expect:
+    calls: hits
+    hits: 72
+    n: 72
+    par2: '805.597'
+    median_wall: '0.005281'
+    median_wall_print: '0.005281'
+    median_calls: '726.0'
+- id: v4_lj38_derived
+  kind: board
+  launches_searches: false
+  handoff_csv: lj38-derived-seeds-2000-2071.csv
+  csv_sha256: 8369cb502ed02c4cadc23f1a6add5454d9e93672a103df426ea8cdf3984234d7
+  expect:
+    calls: hits
+    hits: 72
+    n: 72
+    par2: '813.375'
+    median_wall: '0.004803'
+    median_wall_print: '0.004803'
+    median_calls: '694.5'
+- id: v4_lj55_recommended
+  kind: board
+  launches_searches: false
+  handoff_csv: lj55-recommended-seeds-2000-2047.csv
+  csv_sha256: 089318be125ae5139ce004e7c9536273f8bb39f45581512be12d406d1f944b61
+  expect:
+    calls: hits
+    hits: 48
+    n: 48
+    par2: '17128.583'
+    median_wall: '0.4116075'
+    median_wall_print: '0.411608'
+    median_calls: '13051.0'
+- id: v4_lj55_derived
+  kind: board
+  launches_searches: false
+  handoff_csv: lj55-derived-seeds-2000-2047.csv
+  csv_sha256: 7b0c82f633f1fb442179e5a47cb2f5188cca2d2f4f59714340656fd2967451de
+  expect:
+    calls: hits
+    hits: 48
+    n: 48
+    par2: '21955.083'
+    median_wall: '0.5128225'
+    median_wall_print: '0.512822'
+    median_calls: '18779.0'
+- id: v4_lj75_recommended
+  kind: board
+  launches_searches: false
+  handoff_csv: lj75-recommended-seeds-2000-2199.csv
+  csv_sha256: f3572e4159b76b8b1046c149dc9cf4e24e998a309c3a1bd9cb0ee93baa16d91a
+  expect:
+    calls: hits
+    hits: 200
+    n: 200
+    par2: '32363.980'
+    median_wall: '1.425179'
+    median_wall_print: '1.425179'
+    median_calls: '28593.5'
+- id: v4_lj75_derived
+  kind: board
+  launches_searches: false
+  handoff_csv: lj75-derived-seeds-2000-2199.csv
+  csv_sha256: c673ca23c492241279b147387331c7e2ca024279593ce01708c4cd9eaa758862
+  expect:
+    calls: hits
+    hits: 200
+    n: 200
+    par2: '27107.045'
+    median_wall: '1.0734905'
+    median_wall_print: '1.073491'
+    median_calls: '19974.0'
+- id: v4_lj98_recommended
+  kind: board
+  launches_searches: false
+  handoff_csv: lj98-recommended-seeds-2000-2047.csv
+  csv_sha256: 02fc5de805354adde56410ffa3f8e1e9dfbfe466cc7bbd50ea58e236864597e7
+  expect:
+    calls: hits
+    hits: 47
+    n: 48
+    par2: '928259.958'
+    median_wall: '98.1270535'
+    median_wall_print: '98.127054'
+    median_calls: '450877.0'
+- id: v4_lj98_derived
+  kind: board
+  launches_searches: false
+  handoff_csv: lj98-derived-seeds-2000-2047.csv
+  csv_sha256: fe2dc74a5a10bee3e372bf400d2d9e1ede429d5f6f1e521be9ff03e05415a6a2
+  expect:
+    calls: hits
+    hits: 47
+    n: 48
+    par2: '1313909.104'
+    median_wall: '207.5482845'
+    median_wall_print: '207.548284'
+    median_calls: '1004317.0'
+- id: v4_lj150_recommended
+  kind: board
+  launches_searches: false
+  handoff_csv: lj150-recommended-seeds-2000-2015.csv
+  csv_sha256: 206f2c02462cd67cd03bca859774430a2b4a4ba50b377190b0f99339a776406f
+  expect:
+    calls: hits
+    hits: 10
+    n: 16
+    par2: '3335967.938'
+    median_wall: '535.652188'
+    median_wall_print: '535.652188'
+    median_calls: '219501.5'
+- id: v4_lj150_derived
+  kind: board
+  launches_searches: false
+  handoff_csv: lj150-derived-seeds-2000-2015.csv
+  csv_sha256: c2ef5b28980ce5afc182779ac80c62a4f4c05ebf7fe9363dccad946b8be5590a
+  expect:
+    calls: hits
+    hits: 15
+    n: 16
+    par2: '1786191.062'
+    median_wall: '626.7371745'
+    median_wall_print: '626.737175'
+    median_calls: '844239.0'
+- id: v4_gmin_lj38_csm
+  kind: board
+  launches_searches: false
+  handoff_csv: gmin-lj38-csm-starts-0-99.csv
+  csv_sha256: c96c03708511fb31944b391ce17728b4be1cf7d0541b162d80d52e3c6cadf8b0
+  expect:
+    calls: hits
+    hits: 100
+    n: 100
+    par2: '6888.150'
+    median_wall: '0.040518'
+    median_wall_print: '0.040518'
+    median_calls: '4351'
+  cli: &id001
+    wrapper: gmin_run_one.py
+    argv:
+    - python
+    - gmin_run_one.py
+    - '{tag}'
+    - '{n}'
+    - '{index}'
+    - '{budget}'
+    - '{datafile}'
+    - '{coordspec}'
+    binary: /tmp/gmin-2014/wales/GMIN/bin/GMIN
+    work_root: /tmp/gmin-work
+    env:
+      OMP_NUM_THREADS: '1'
+- id: v4_gmin_lj38_sym
+  kind: board
+  launches_searches: false
+  handoff_csv: gmin-lj38-sym-starts-0-99.csv
+  csv_sha256: 55c22b8d93add4291f668d20862cc59b6b8aead03978fe09c7d4eb883f626510
+  expect:
+    calls: hits
+    hits: 100
+    n: 100
+    par2: '22554.760'
+    median_wall: '0.078226'
+    median_wall_print: '0.078226'
+    median_calls: '16597'
+  cli: *id001
+- id: v4_gmin_lj75_sym
+  kind: board
+  launches_searches: false
+  handoff_csv: gmin-lj75-sym-starts-1-200.csv
+  csv_sha256: 42bd0aa163290e2b7599814c90e52583804f3a796f98775a03fe9c549a8cf9eb
+  expect:
+    calls: hits
+    hits: 200
+    n: 200
+    par2: '58029.630'
+    median_wall: '1.028523'
+    median_wall_print: '1.028523'
+    median_calls: '33122'
+  cli: *id001
+- id: v4_gmin_lj98_sym
+  kind: board
+  launches_searches: false
+  handoff_csv: gmin-lj98-sym-starts-1-100.csv
+  csv_sha256: 791a7396d40ceaaf9a83558cb4bcb2f0652d6e685a12b867a0144feb01ef6b07
+  expect:
+    calls: hits
+    hits: 100
+    n: 100
+    par2: '241942.250'
+    median_wall: '4.179239'
+    median_wall_print: '4.179239'
+    median_calls: '175260'
+  cli: *id001
+- id: v4_gmin_lj150_sym
+  kind: board
+  launches_searches: false
+  handoff_csv: gmin-lj150-sym-starts-1-100.csv
+  csv_sha256: 7272b137780826edfdd41a532a2d8ba4aa7baf17618987111603959aaa700db6
+  expect:
+    calls: hits
+    hits: 100
+    n: 100
+    par2: '181008.770'
+    median_wall: '5.6784285'
+    median_wall_print: '5.678428'
+    median_calls: '112051'
+  cli: *id001
+- id: v4_gmin_sources
+  kind: files
+  launches_searches: false
+  files:
+  - path: gmin_run_one.py
+    sha256: b45bd4c7d9b5719c60eb855685f917901cac358bfe85699e974ddf2ef5707b2d
+  - path: gmin-data/data150
+    sha256: 5ad9f2859e77216ab6555cd2973271f56bceca4d583041b799ff6e4e167fb68b
+  - path: gmin-data/data38csm
+    sha256: c695ef5b38529a4e1786676621d3731613a366ef9a8957dbbd07a8c20087b728
+  - path: gmin-data/data38sym
+    sha256: 005492f5e1c8948b27f216cad5dd02a115620a98a1461389fdff00d098b689b6
+  - path: gmin-data/data75
+    sha256: c995a3fb2bb9fbb00432213c47580dc5539b76c53da8c1e76daadf59e327ab60
+  - path: gmin-data/data98
+    sha256: bdb67bb7455038d28a7fe21bc986d3f9c3f656183aa91e668678ca03dd0de0be
+  - path: lj_board.rs
+    sha256: 29453d972ce4f8f46a7efbbc8fd0a581b5d0b737366673f50013152cfee65d32
+  - path: lj_gate.rs
+    sha256: 86741939e8ba7846b87b27a178bdaf0c027bd19e78912c3102773cd3cf3250a1
+  - path: CHAIN.md
+    sha256: 2c010827ed14fc592f2dd73fa8ec3de1089d827bc4937ee203c727cbf5978257
+  cli: *id001

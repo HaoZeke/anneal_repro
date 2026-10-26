@@ -22,4 +22,9 @@ The elja account stays in `default-resources`. terra has no account. Do not
 add one.
 
 Submit cluster jobs from the `cluster` Pixi environment, which carries the
-Slurm plugin. The default environment is the local solver and does not.
+Slurm plugin. The default environment registers the name and then refuses
+the job, with a message that points at `pixi run -e cluster`.
+
+Profiles do not group rules and do not request a stats file. Resources use
+`mem_mb` and do not also set `mem`. A local run and a cluster run both
+execute each rule on its own. There is no pipe or service job.

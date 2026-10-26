@@ -67,6 +67,7 @@ rule entropy_summary:
     input:
         code="workflow/scripts/paper_products.py",
         summary="resources/entropy/summary.json",
+        per_seed=f"{RESULTS}/campaigns/entropy-T-v2/per_seed/status.json",
     output:
         sha256=f"{RESULTS}/entropy/summary/SHA256SUMS",
         terminal=f"{RESULTS}/entropy/summary/TERMINAL_OK",
@@ -91,6 +92,7 @@ rule entropy_summary:
             " --anneal-commit {params.commit} {params.configs}"
             " --mem-mb {resources.mem_mb} --runtime-min {resources.runtime}"
             " entropy --summary {input.summary}"
+            " --per-seed-status {input.per_seed}"
             " --small-dir $(dirname {output.sha256})"
             " > {log} 2>&1"
         )

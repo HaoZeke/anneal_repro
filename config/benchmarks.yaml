@@ -6,6 +6,15 @@ repro_campaigns:
   - name: water-v7
     path: resources/campaigns/water-v7/repro.yaml
     handoff: resources/campaigns/water-v7
+  - name: lj-v4
+    path: resources/campaigns/lj-v4/repro.yaml
+    handoff: resources/campaigns/lj-v4
+  - name: lj-v5
+    path: resources/campaigns/lj-v5/repro.yaml
+    handoff: resources/campaigns/lj-v5
+  - name: entropy-T-v2
+    path: resources/campaigns/entropy-T-v2/repro.yaml
+    handoff: resources/campaigns/entropy-T-v2
 
 lj:
   potential: rgpot
@@ -208,7 +217,7 @@ competitors:
   methods:
     - name: gmin
       binary: ""
-      note: "External binary. No rgpot stand-in."
+      note: "gmin_run_one.py is the ledger wrapper recorded on the lj-v4 and lj-v5 campaign seals. The GMIN binary is not in this tree, so competitor_cell stays closed."
     - name: csa
       binary: ""
       note: "anneal exposes csa_cluster from the LJ examples. No built CLI is in this tree."

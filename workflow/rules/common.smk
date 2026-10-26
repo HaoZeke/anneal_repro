@@ -3,9 +3,17 @@
 # (snakemake issue 3915). Running steps use a short run block so lint can
 # see the software boundary without a second solver.
 
+import sys
+from pathlib import Path
+
+_workdir = Path.cwd()
+if str(_workdir) not in sys.path:
+    sys.path.insert(0, str(_workdir))
+
 import yaml
 from jsonschema import Draft202012Validator
-from pathlib import Path
+
+from workflow.scripts.require_slurm_plugin import require_slurm_plugin
 
 
 def _relative(value, label):
@@ -37,6 +45,21 @@ for _entry in config["repro_campaigns"]:
             }
         )
 config["campaign_pairs"] = _pairs
+
+
+def _requested_profile():
+    args = sys.argv
+    for index, arg in enumerate(args):
+        if arg == "--profile" and index + 1 < len(args):
+            return args[index + 1]
+        if arg.startswith("--profile="):
+            return arg.split("=", 1)[1]
+    return ""
+
+
+_profile = _requested_profile().rstrip("/")
+if _profile.endswith("profiles/elja") or _profile.endswith("profiles/terra"):
+    require_slurm_plugin()
 
 RESULTS = config["results_dir"]
 ANNEAL = config["anneal_dir"]

@@ -7,14 +7,20 @@ _CAMPAIGNS = sorted({item["campaign"] for item in config["campaign_pairs"]})
 _EXECUTIONS = sorted({item["execution"] for item in config["campaign_pairs"]})
 CAMPAIGN_CONSTRAINT = "|".join(_CAMPAIGNS)
 EXECUTION_CONSTRAINT = "|".join(_EXECUTIONS)
-_BY_EXECUTION = {item["execution"]: item for item in config["campaign_pairs"]}
+_BY_PAIR = {
+    (item["campaign"], item["execution"]): item for item in config["campaign_pairs"]
+}
 
 
 rule campaign_execution:
     input:
         code="workflow/scripts/run_repro_campaign.py",
-        repro=lambda wildcards: _BY_EXECUTION[wildcards.execution]["path"],
-        handoff=lambda wildcards: _BY_EXECUTION[wildcards.execution]["handoff"],
+        repro=lambda wildcards: _BY_PAIR[(wildcards.campaign, wildcards.execution)][
+            "path"
+        ],
+        handoff=lambda wildcards: _BY_PAIR[(wildcards.campaign, wildcards.execution)][
+            "handoff"
+        ],
     output:
         sha256=f"{RESULTS}/campaigns/{{campaign}}/{{execution}}/SHA256SUMS",
         terminal=f"{RESULTS}/campaigns/{{campaign}}/{{execution}}/TERMINAL_OK",

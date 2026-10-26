@@ -34,9 +34,10 @@ mpmath = "<=1.3"
 botorch = "==0.18.1"
 pytest = ">=7"
 pyyaml = ">=6,<7"
-# Snakemake 8 and 9 disagree on profile names, runtime units, and metadata.
-# Stay on 9.20+ (metadata format 7, minute-based runtime) and below 10.
-snakemake-minimal = ">=9.20,<10"
+# The default lock resolves snakemake-minimal 9.22.0.
+snakemake-minimal = "==9.22.0"
+# Issue 4308: sqlmodel 0.0.38 breaks the Snakemake 9 line.
+sqlmodel = ">=0.0.37,<0.0.38"
 # The Slurm plugin 2.8 line depends on numpy>=2.4. The default environment
 # also solves the pdfo feature, which pins numpy<2, so the plugin lives in
 # the cluster environment below. Snakemake itself stays here for lint,
@@ -51,7 +52,8 @@ pip = "*"
 python = ">=3.11,<3.13"
 numpy = ">=2.4.5,<3"
 pyyaml = ">=6,<7"
-snakemake-minimal = ">=9.20,<10"
+snakemake-minimal = "==9.27.1"
+sqlmodel = ">=0.0.37,<0.0.38"
 snakemake-executor-plugin-slurm = ">=2.8,<3"
 zstd = ">=1.5"
 
@@ -61,6 +63,9 @@ zstd = ">=1.5"
 qcg-pilotjob = "*"
 
 [feature.verify.pypi-dependencies]
+# Names the slurm executor in the default env and then refuses to run it.
+# The cluster environment installs the real 2.8 plugin instead of this path.
+snakemake-executor-plugin-slurm = { path = "tools/slurm_profile_guard", editable = false }
 pycutest = "*"
 snakefmt = ">=0.10"
 chemparseplot = ">=1.7"
