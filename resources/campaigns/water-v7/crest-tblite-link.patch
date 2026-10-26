@@ -1,0 +1,327 @@
+crest benchmark harness for stock CREST v3.0.2 (af7eb992).
+
+This file is not a fork. Apply it to a clean v3.0.2 tree. It contains
+the gas-phase tblite 0.7.0 caller (1b358862) and the CREST_ENGRAD_CAP
+guard used for the equal 4000-call ceiling, so nothing else has to be
+cherry-picked.
+
+  git apply --include='src/*' crest-tblite-link.patch
+
+The build.ninja hunk is the scored link line. meson 1.12.1 writes
+subprojects/toml-f/libtoml-f.a and -static onto libcrest.so and crest.
+CREST's toml-f wrap is 0.4.2. tblite 0.7.0 exports toml-f 0.5.1. After
+meson setup, and before ninja, apply that hunk from the build directory:
+
+  patch -p1 --forward < crest-tblite-link.patch
+
+or, if the source hunks are already applied, ignore their rejects.
+Running meson setup again regenerates build.ninja and drops the edit.
+The live crest-build tree was not reconfigured.
+
+Generated against meson setup --wrap-mode=nodownload with
+-Dla_backend=openblas -Ddefault_library=shared -Dopenmp=true
+-DWITH_TBLITE=true and PKG_CONFIG_PATH pointed at the tblite 0.7.0
+prefix. LIBRARY_PATH must not inject another lib directory.
+
+diff --git a/src/calculator/calc_type.f90 b/src/calculator/calc_type.f90
+index d87074e..90e9dae 100644
+--- a/src/calculator/calc_type.f90
++++ b/src/calculator/calc_type.f90
+@@ -132,7 +132,7 @@ module calc_type
+ !>--- API constructs
+     integer  :: tblitelvl = 2
+     real(wp) :: etemp = 300.0_wp
+-    real(wp) :: accuracy = 1.0_wp
++    real(wp) :: accuracy = 0.01_wp
+     logical  :: apiclean = .true.
+     integer  :: maxscc = 500
+     logical  :: saveint = .false.
+@@ -925,7 +925,7 @@ contains  !>--- Module routines start here
+ 
+     self%tblitelvl = 2
+     self%etemp = 300.0_wp
+-    self%accuracy = 1.0_wp
++    self%accuracy = 0.01_wp
+     self%apiclean = .false.
+     self%maxscc = 500
+     self%saveint = .false.
+diff --git a/src/calculator/calculator.F90 b/src/calculator/calculator.F90
+index 66157a1..075c836 100644
+--- a/src/calculator/calculator.F90
++++ b/src/calculator/calculator.F90
+@@ -52,6 +52,13 @@ module crest_calculator
+ 
+ !>--- global engrad call counter
+   integer(int64),public :: engrad_total = 0
++!>--- optional search-wide cap. Zero means unlimited.
++!>--- Read once from CREST_ENGRAD_CAP. A positive value refuses further
++!>--- potential evaluations and returns iostatus 2 so MD and optimization
++!>--- leave the step. -len and maxcycle are not this cap.
++  integer(int64),public :: engrad_cap = 0
++  logical,private :: engrad_cap_ready = .false.
++  logical,private :: engrad_cap_announced = .false.
+ 
+ !>--- public module routines
+   public :: potential_core
+@@ -75,6 +82,22 @@ contains  !> MODULE PROCEDURES START HERE
+ !========================================================================================!
+ !========================================================================================!
+ 
++!> Read CREST_ENGRAD_CAP once. A non-positive or absent value leaves the cap at zero.
++  subroutine load_engrad_cap()
++    implicit none
++    character(len=64) :: text
++    integer :: stat,ios
++    integer(int64) :: parsed
++    if (engrad_cap_ready) return
++    engrad_cap_ready = .true.
++    call get_environment_variable('CREST_ENGRAD_CAP',text,status=stat)
++    if (stat /= 0) return
++    read (text,*,iostat=ios) parsed
++    if (ios == 0.and.parsed > 0_int64) then
++      engrad_cap = parsed
++    end if
++  end subroutine load_engrad_cap
++
+   subroutine engrad_mol(mol,calc,energy,gradient,iostatus)
+ !***************************************************************
+ !* subroutine engrad
+@@ -97,11 +120,15 @@ contains  !> MODULE PROCEDURES START HERE
+     type(coord),pointer :: molptr
+     integer :: pnat
+     logical :: useONIOM
++    logical :: hit_cap
++    logical :: announce_cap
+ 
+ !>--- reset
+     call initsignal()
+     energy = 0.0_wp
+     gradient(:,:) = 0.0_wp
++    hit_cap = .false.
++    announce_cap = .false.
+ 
+ !**********************************
+ !>--- check for sane input
+@@ -125,8 +152,17 @@ contains  !> MODULE PROCEDURES START HERE
+           calc%eweight(i) = calc%calcs(i)%weight
+         end do
+       end if
+-      !>--- count the engrad call
+-      engrad_total = engrad_total+1
++      !>--- count the engrad call, unless the search-wide cap is already spent
++      call load_engrad_cap()
++      if (engrad_cap > 0_int64.and.engrad_total >= engrad_cap) then
++        hit_cap = .true.
++        if (.not.engrad_cap_announced) then
++          engrad_cap_announced = .true.
++          announce_cap = .true.
++        end if
++      else
++        engrad_total = engrad_total+1
++      end if
+     end if
+ 
+ !>--- update ONIOM geometries
+@@ -147,6 +183,15 @@ contains  !> MODULE PROCEDURES START HERE
+     end if
+     !$omp end critical
+ 
++    if (hit_cap) then
++      iostatus = 2
++      if (announce_cap) then
++        write (stdout,'(1x,a,i0)') &
++        & 'CREST_ENGRAD_CAP reached, energy+gradient calls ',engrad_total
++      end if
++      return
++    end if
++
+ !**************************************
+ !>--- Calculation of potentials
+ !**************************************
+diff --git a/src/calculator/tblite_api.F90 b/src/calculator/tblite_api.F90
+index d16e5c5..1219048 100644
+--- a/src/calculator/tblite_api.F90
++++ b/src/calculator/tblite_api.F90
+@@ -186,13 +186,6 @@ contains  !> MODULE PROCEDURES START HERE
+ !***********************************************************************
+ !* This subroutine sets up the implicit solvation container for tblite
+ !***********************************************************************
+-#ifdef WITH_TBLITE
+-    use tblite_container,only:container_type
+-    use tblite_solvation,only:new_solvation,tblite_solvation_type => solvation_type, &
+-    &                         solvent_data,get_solvent_data,solvation_input,  &
+-    &                         cpcm_input,alpb_input,alpb_solvation, &
+-    &                         cds_input,new_solvation_cds,shift_input,new_solvation_shift
+-#endif
+     implicit none
+     type(coord),intent(in)  :: mol
+     integer,intent(in)      :: chrg
+@@ -201,129 +194,15 @@ contains  !> MODULE PROCEDURES START HERE
+     character(len=:),allocatable,intent(in) :: smodel
+     character(len=:),allocatable,intent(in) :: solvent
+ #ifdef WITH_TBLITE
+-    type(structure_type) :: mctcmol
+-    type(error_type),allocatable :: error
+-
+-    class(container_type),allocatable :: cont
+-    class(tblite_solvation_type),allocatable :: solv
+-    type(solvation_input),allocatable :: solv_inp
+-    type(solvent_data) :: solv_data
+-    type(alpb_input)  :: alpb_tmp
+-    type(cds_input)   :: cds_tmp
+-    type(shift_input) :: shift_tmp
+-    character(len=:),allocatable :: str,solvdum,method
+-    logical :: pr
+-
++    !> tblite 0.7.0 dropped cpcm_input and the method/xtb fields this
++    !> routine used to fill. Gas-phase GFN2 does not enter here. A solvent
++    !> request stops instead of calling a solvation model this binary does
++    !> not construct.
+     if (.not.allocated(smodel).or..not.allocated(solvent)) then
+       return
+     end if
+-    pr = (tblite%ctx%verbosity > 0)
+-
+-!>--- some tblite calculators have nothing to do with implicit solvation
+-    if (tblite%lvl > 3.and.tblite%lvl .ne. xtblvl%param) then
+-      if (pr) call tblite%ctx%message("tblite> skipping implicit solvation setup for this potential")
+-      return
+-    end if
+-    select case (tblite%lvl)
+-    case (xtblvl%gfn1)
+-      method = 'gfn1'
+-    case (xtblvl%gfn2)
+-      method = 'gfn2'
+-    end select
+-
+-!>--- make an mctcmol object from mol
+-    call tblite_mol2mol(mol,chrg,uhf,mctcmol)
+-
+-    if (pr) call tblite%ctx%message("tblite> setting up tblite implicit solvation")
+-!>--- generat solvation parametrization
+-    if (solvent == 'h2o') then !> special case: tblite doesn't know 'h2o', only 'water' ...
+-      solvdum = 'water'
+-    else
+-      solvdum = solvent
+-    end if
+-    solv_data = get_solvent_data(solvdum)
+-    if (solv_data%eps <= 0.0_wp) then
+-      if (pr) call tblite%ctx%message("tblite> Unknown solvent!")
+-      return
+-    end if
+-    allocate (solv_inp)
+-    select case (trim(smodel))
+-    case ('gbsa')
+-      if (pr) call tblite%ctx%message("tblite> using GBSA/"//solvdum)
+-      alpb_tmp%dielectric_const = solv_data%eps
+-      alpb_tmp%alpb=.false.
+-      alpb_tmp%method=method
+-      alpb_tmp%solvent=solv_data%solvent
+-      alpb_tmp%xtb=.true.
+-      allocate (solv_inp%alpb, source=alpb_tmp)
+-      cds_tmp%alpb=.false.
+-      cds_tmp%solvent=solv_data%solvent
+-      cds_tmp%method=method 
+-      allocate (solv_inp%cds, source=cds_tmp)
+-      shift_tmp%alpb=.false.
+-      shift_tmp%solvent=solv_data%solvent
+-      shift_tmp%method=method
+-      allocate (solv_inp%shift, source=shift_tmp)
+-    case ('cpcm')
+-      if (pr) call tblite%ctx%message("tblite> using CPCM/"//solvdum)
+-      allocate (solv_inp%cpcm)
+-      solv_inp%cpcm = cpcm_input(solv_data%eps)
+-    case ('alpb')
+-      if (pr) call tblite%ctx%message("tblite> using ALPB/"//solvdum)
+-      alpb_tmp%dielectric_const = solv_data%eps
+-      alpb_tmp%alpb=.true.
+-      alpb_tmp%method=method
+-      alpb_tmp%solvent=solv_data%solvent
+-      alpb_tmp%xtb=.true.
+-      allocate (solv_inp%alpb, source=alpb_tmp)
+-      cds_tmp%alpb=.true.
+-      cds_tmp%solvent=solv_data%solvent
+-      cds_tmp%method=method 
+-      allocate (solv_inp%cds, source=cds_tmp)
+-      shift_tmp%alpb=.true.
+-      shift_tmp%solvent=solv_data%solvent
+-      shift_tmp%method=method
+-      allocate (solv_inp%shift, source=shift_tmp)
+-    case default
+-      if (pr) call tblite%ctx%message("tblite> Unknown tblite implicit solvation model!")
+-      return
+-    end select
+-
+-    str = 'tblite> WARNING: implicit solvation energies are not entirely '// &
+-    &'consistent with the xtb implementation.'
+-    if (pr) call tblite%ctx%message(str)
+-
+-!>--- add electrostatic (Born part) to calculator
+-    call new_solvation(solv,mctcmol,solv_inp,error,method)
+-    if (allocated(error)) then
+-      if (pr) call tblite%ctx%message("tblite> failed to set up tblite implicit solvation!")
+-      return
+-    end if
+-    call move_alloc(solv,cont)
+-    call tblite%calc%push_back(cont)
+-!>--- add hbond and dispersion pert to calculator
+-    if (allocated(solv_inp%cds)) then
+-      block
+-        class(tblite_solvation_type),allocatable :: cds
+-        call new_solvation_cds(cds,mctcmol,solv_inp,error,method)
+-        if (allocated(error)) return
+-        call move_alloc(cds,cont)
+-        call tblite%calc%push_back(cont)
+-      end block
+-    end if
+-!>--- add gsolv shift to calculator
+-    if (allocated(solv_inp%shift)) then
+-      block
+-        class(tblite_solvation_type),allocatable :: shift
+-        call new_solvation_shift(shift,solv_inp,error,method)
+-        if (allocated(error)) return
+-        call move_alloc(shift,cont)
+-        call tblite%calc%push_back(cont)
+-      end block
+-    end if
+-
+-    deallocate (solv_inp)
+-
++    write (stdout,*) 'tblite 0.7.0 gas-phase build: implicit solvation is not wired'
++    error stop
+ #else /* WITH_TBLITE */
+     write (stdout,*) 'Error: Compiled without tblite support!'
+     write (stdout,*) 'Use -DWITH_TBLITE=true in the setup to enable this function'
+@@ -376,7 +255,7 @@ contains  !> MODULE PROCEDURES START HERE
+       call ceh_singlepoint(tblite%ctx,tblite%calc,mctcmol,tblite%wfn, &
+       &              tblite%accuracy,verbosity)
+     case (xtblvl%eeq)
+-      call eeq_guess(mctcmol,tblite%calc,tblite%wfn)
++      call eeq_guess(mctcmol,tblite%calc,tblite%wfn,error)
+     end select
+ 
+     if (tblite%ctx%failed()) then
+--- a/build.ninja	2026-10-26 13:20:55.868714310 +0000
++++ b/build.ninja	2026-10-26 13:23:06.667646657 +0000
+@@ -1969,8 +1969,8 @@
+ build libcrest.so.p/libcrest.so.symbols: SHSYM libcrest.so
+  IMPLIB = libcrest.so
+ 
+-build libcrest.so: c_LINKER libcrest.so.p/src_qcg_solvtool.f90.o libcrest.so.p/src_qcg_solvtool_misc.f90.o libcrest.so.p/src_qcg_volume.f90.o libcrest.so.p/src_dynamics_dynamics_module.f90.o libcrest.so.p/src_dynamics_metadynamics_module.f90.o libcrest.so.p/src_dynamics_shake_module.f90.o libcrest.so.p/src_calculator_calculator.F90.o libcrest.so.p/src_calculator_calc_type.f90.o libcrest.so.p/src_calculator_printouts.F90.o libcrest.so.p/src_calculator_constraints.f90.o libcrest.so.p/src_calculator_gfn0_api.F90.o libcrest.so.p/src_calculator_gfnff_api.F90.o libcrest.so.p/src_calculator_lj.f90.o libcrest.so.p/src_calculator_lwoniom.F90.o libcrest.so.p/src_calculator_oniom_hessian.F90.o libcrest.so.p/src_calculator_nonadiabatic.f90.o libcrest.so.p/src_calculator_tblite_api.F90.o libcrest.so.p/src_calculator_api_helpers.F90.o libcrest.so.p/src_calculator_api_engrad.f90.o libcrest.so.p/src_calculator_gradreader.f90.o libcrest.so.p/src_calculator_xhcff.F90.o libcrest.so.p/src_calculator_xtb_sc.f90.o libcrest.so.p/src_calculator_subprocess_types.f90.o libcrest.so.p/src_calculator_orca_sc.f90.o libcrest.so.p/src_calculator_generic_sc.f90.o libcrest.so.p/src_calculator_turbom_sc.f90.o libcrest.so.p/src_calculator_subprocess_engrad.f90.o libcrest.so.p/src_optimize_ancopt.f90.o libcrest.so.p/src_optimize_gd.f90.o libcrest.so.p/src_optimize_rfo.f90.o libcrest.so.p/src_optimize_hessupdate.f90.o libcrest.so.p/src_optimize_modelhessian.f90.o libcrest.so.p/src_optimize_optimize_maths.f90.o libcrest.so.p/src_optimize_optimize_module.f90.o libcrest.so.p/src_optimize_optimize_type.f90.o libcrest.so.p/src_optimize_optutils.f90.o libcrest.so.p/src_algos_singlepoint.f90.o libcrest.so.p/src_algos_dynamics.f90.o libcrest.so.p/src_algos_numhess.f90.o libcrest.so.p/src_algos_optimization.f90.o libcrest.so.p/src_algos_playground.f90.o libcrest.so.p/src_algos_crossing.f90.o libcrest.so.p/src_algos_refine.f90.o libcrest.so.p/src_algos_scan.f90.o libcrest.so.p/src_algos_search_1.f90.o libcrest.so.p/src_algos_search_mecp.f90.o libcrest.so.p/src_algos_setuptest.f90.o libcrest.so.p/src_algos_protonate.f90.o libcrest.so.p/src_algos_hessian_tools.f90.o libcrest.so.p/src_algos_ConfSolv.F90.o libcrest.so.p/src_algos_search_conformers.f90.o libcrest.so.p/src_algos_search_entropy.f90.o libcrest.so.p/src_algos_parallel.f90.o libcrest.so.p/src_parsing_confparse2.f90.o libcrest.so.p/src_parsing_constraining.f90.o libcrest.so.p/src_parsing_parse_block.f90.o libcrest.so.p/src_parsing_parse_calcdata.f90.o libcrest.so.p/src_parsing_parse_datastruct.f90.o libcrest.so.p/src_parsing_parse_maindata.f90.o libcrest.so.p/src_parsing_parse_xtbinput.f90.o libcrest.so.p/src_parsing_parse_csv.f90.o libcrest.so.p/src_parsing_parse_toml.F90.o libcrest.so.p/src_parsing_parse_inputfile.F90.o libcrest.so.p/src_parsing_parse_keyvalue.f90.o libcrest.so.p/src_qmhelpers_wiberg_mayer.f90.o libcrest.so.p/src_qmhelpers_intpack.f90.o libcrest.so.p/src_qmhelpers_lopt.f90.o libcrest.so.p/src_qmhelpers_local.f90.o libcrest.so.p/src_graphs_adjacency.f90.o libcrest.so.p/src_graphs_dijkstra.f90.o libcrest.so.p/src_graphs_floydwarshall.f90.o libcrest.so.p/src_graphs_shortpath.f90.o libcrest.so.p/src_rigidconf_rigidconf.f90.o libcrest.so.p/src_rigidconf_tree.f90.o libcrest.so.p/src_rigidconf_analyze.f90.o libcrest.so.p/src_rigidconf_reconstruct.f90.o libcrest.so.p/src_discretize_bessel.f90.o libcrest.so.p/src_discretize_probability.f90.o libcrest.so.p/src_discretize_discretize_module.f90.o libcrest.so.p/src_discretize_discretize.f90.o libcrest.so.p/src_entropy_thermocalc.f90.o libcrest.so.p/src_entropy_thermo.f90.o libcrest.so.p/src_entropy_mie.f90.o libcrest.so.p/src_entropy_entropic.f90.o libcrest.so.p/src_entropy_entropy.f90.o libcrest.so.p/src_legacy_algos_acidbase.f90.o libcrest.so.p/src_legacy_algos_confscript2_main.f90.o libcrest.so.p/src_legacy_algos_confscript2_misc.f90.o libcrest.so.p/src_legacy_algos_confscript3.f90.o libcrest.so.p/src_legacy_algos_confopt.f90.o libcrest.so.p/src_legacy_algos_cregen_old.f90.o libcrest.so.p/src_legacy_algos_deprotonate.f90.o libcrest.so.p/src_legacy_algos_flexi.f90.o libcrest.so.p/src_legacy_algos_ligands.f90.o libcrest.so.p/src_legacy_algos_normmd.f90.o libcrest.so.p/src_legacy_algos_pka.f90.o libcrest.so.p/src_legacy_algos_protonate.f90.o libcrest.so.p/src_legacy_algos_reactor.f90.o libcrest.so.p/src_legacy_algos_relaxensemble.f90.o libcrest.so.p/src_legacy_algos_stereoisomers.f90.o libcrest.so.p/src_legacy_algos_tautomerize.f90.o libcrest.so.p/src_legacy_algos_trialmd_legacy.f90.o libcrest.so.p/src_legacy_algos_zsort.f90.o libcrest.so.p/src_msreact_msreact.f90.o libcrest.so.p/src_msreact_msmod.f90.o libcrest.so.p/src_atmasses.f90.o libcrest.so.p/src_axis_module.f90.o libcrest.so.p/src_biasmerge.f90.o libcrest.so.p/src_bondconstraint.f90.o libcrest.so.p/src_canonical.f90.o libcrest.so.p/src_ccegen.f90.o libcrest.so.p/src_choose_settings.f90.o libcrest.so.p/src_classes.f90.o libcrest.so.p/src_cleanup.f90.o libcrest.so.p/src_cn.f90.o libcrest.so.p/src_compress.f90.o libcrest.so.p/src_confparse.f90.o libcrest.so.p/src_cregen.f90.o libcrest.so.p/src_crest_pars.f90.o libcrest.so.p/src_ensemblecomp.f90.o libcrest.so.p/src_eval_timer.f90.o libcrest.so.p/src_filemod.f90.o libcrest.so.p/src_flexi.F90.o libcrest.so.p/src_freqmasses.f90.o libcrest.so.p/src_geo.f90.o libcrest.so.p/src_identifiers.f90.o libcrest.so.p/src_internals.f90.o libcrest.so.p/src_internals2.f90.o libcrest.so.p/src_iomod.F90.o libcrest.so.p/src_legacy_wrappers.f90.o libcrest.so.p/src_ls_rmsd.f90.o libcrest.so.p/src_marqfit.f90.o libcrest.so.p/src_minitools.f90.o libcrest.so.p/src_miscdata.f90.o libcrest.so.p/src_ncigeo.f90.o libcrest.so.p/src_ompmklset.F90.o libcrest.so.p/src_printouts.f90.o libcrest.so.p/src_prmat.f90.o libcrest.so.p/src_propcalc.f90.o libcrest.so.p/src_quicksort.f90.o libcrest.so.p/src_readl.f90.o libcrest.so.p/src_restartlog.f90.o libcrest.so.p/src_rotcompare.f90.o libcrest.so.p/src_scratch.f90.o libcrest.so.p/src_sdfio.f90.o libcrest.so.p/src_select.f90.o libcrest.so.p/src_signal.c.o libcrest.so.p/src_sigterm.f90.o libcrest.so.p/src_sortens.f90.o libcrest.so.p/src_strucreader.f90.o libcrest.so.p/src_symmetry2.f90.o libcrest.so.p/src_symmetry_i.c.o libcrest.so.p/src_timer.f90.o libcrest.so.p/src_trackorigin.f90.o libcrest.so.p/src_utilmod.f90.o libcrest.so.p/src_wallsetup.f90.o libcrest.so.p/src_zdata.f90.o libcrest.so.p/src_ztopology.f90.o | /tmp/h2h/tblite-prefix/lib/libtblite.so /usr/lib/x86_64-linux-gnu/openblas-pthread/liblapack.so /usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblas.so subprojects/gfn0/libgfn0.a subprojects/gfnff/libgfnff.a subprojects/lwoniom/liblwoniom.a subprojects/toml-f/libtoml-f.a
+- LINK_ARGS = -L/usr/lib/gcc/x86_64-linux-gnu/13 -L/usr/lib/x86_64-linux-gnu -L/usr/lib/gcc/x86_64-linux-gnu/13/../../../x86_64-linux-gnu -L/usr/lib -L/usr/lib/gcc/x86_64-linux-gnu/13/../../../../lib -L/lib/x86_64-linux-gnu -L/lib/../lib -L/usr/lib/../lib -L/usr/lib/gcc/x86_64-linux-gnu/13/../../.. -L/lib -Wl,--as-needed -Wl,--no-undefined -shared -fPIC -Wl,-soname,libcrest.so -static -Wl,-rpath,/usr/lib/x86_64-linux-gnu/openblas-pthread:/tmp/h2h/tblite-prefix/lib -Wl,--start-group subprojects/toml-f/libtoml-f.a subprojects/gfn0/libgfn0.a subprojects/gfnff/libgfnff.a subprojects/lwoniom/liblwoniom.a -fopenmp /usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblas.so /usr/lib/x86_64-linux-gnu/openblas-pthread/liblapack.so /tmp/h2h/tblite-prefix/lib/libtblite.so -fopenmp -fopenmp -fopenmp -lgfortran -lm -Wl,--end-group
++build libcrest.so: c_LINKER libcrest.so.p/src_qcg_solvtool.f90.o libcrest.so.p/src_qcg_solvtool_misc.f90.o libcrest.so.p/src_qcg_volume.f90.o libcrest.so.p/src_dynamics_dynamics_module.f90.o libcrest.so.p/src_dynamics_metadynamics_module.f90.o libcrest.so.p/src_dynamics_shake_module.f90.o libcrest.so.p/src_calculator_calculator.F90.o libcrest.so.p/src_calculator_calc_type.f90.o libcrest.so.p/src_calculator_printouts.F90.o libcrest.so.p/src_calculator_constraints.f90.o libcrest.so.p/src_calculator_gfn0_api.F90.o libcrest.so.p/src_calculator_gfnff_api.F90.o libcrest.so.p/src_calculator_lj.f90.o libcrest.so.p/src_calculator_lwoniom.F90.o libcrest.so.p/src_calculator_oniom_hessian.F90.o libcrest.so.p/src_calculator_nonadiabatic.f90.o libcrest.so.p/src_calculator_tblite_api.F90.o libcrest.so.p/src_calculator_api_helpers.F90.o libcrest.so.p/src_calculator_api_engrad.f90.o libcrest.so.p/src_calculator_gradreader.f90.o libcrest.so.p/src_calculator_xhcff.F90.o libcrest.so.p/src_calculator_xtb_sc.f90.o libcrest.so.p/src_calculator_subprocess_types.f90.o libcrest.so.p/src_calculator_orca_sc.f90.o libcrest.so.p/src_calculator_generic_sc.f90.o libcrest.so.p/src_calculator_turbom_sc.f90.o libcrest.so.p/src_calculator_subprocess_engrad.f90.o libcrest.so.p/src_optimize_ancopt.f90.o libcrest.so.p/src_optimize_gd.f90.o libcrest.so.p/src_optimize_rfo.f90.o libcrest.so.p/src_optimize_hessupdate.f90.o libcrest.so.p/src_optimize_modelhessian.f90.o libcrest.so.p/src_optimize_optimize_maths.f90.o libcrest.so.p/src_optimize_optimize_module.f90.o libcrest.so.p/src_optimize_optimize_type.f90.o libcrest.so.p/src_optimize_optutils.f90.o libcrest.so.p/src_algos_singlepoint.f90.o libcrest.so.p/src_algos_dynamics.f90.o libcrest.so.p/src_algos_numhess.f90.o libcrest.so.p/src_algos_optimization.f90.o libcrest.so.p/src_algos_playground.f90.o libcrest.so.p/src_algos_crossing.f90.o libcrest.so.p/src_algos_refine.f90.o libcrest.so.p/src_algos_scan.f90.o libcrest.so.p/src_algos_search_1.f90.o libcrest.so.p/src_algos_search_mecp.f90.o libcrest.so.p/src_algos_setuptest.f90.o libcrest.so.p/src_algos_protonate.f90.o libcrest.so.p/src_algos_hessian_tools.f90.o libcrest.so.p/src_algos_ConfSolv.F90.o libcrest.so.p/src_algos_search_conformers.f90.o libcrest.so.p/src_algos_search_entropy.f90.o libcrest.so.p/src_algos_parallel.f90.o libcrest.so.p/src_parsing_confparse2.f90.o libcrest.so.p/src_parsing_constraining.f90.o libcrest.so.p/src_parsing_parse_block.f90.o libcrest.so.p/src_parsing_parse_calcdata.f90.o libcrest.so.p/src_parsing_parse_datastruct.f90.o libcrest.so.p/src_parsing_parse_maindata.f90.o libcrest.so.p/src_parsing_parse_xtbinput.f90.o libcrest.so.p/src_parsing_parse_csv.f90.o libcrest.so.p/src_parsing_parse_toml.F90.o libcrest.so.p/src_parsing_parse_inputfile.F90.o libcrest.so.p/src_parsing_parse_keyvalue.f90.o libcrest.so.p/src_qmhelpers_wiberg_mayer.f90.o libcrest.so.p/src_qmhelpers_intpack.f90.o libcrest.so.p/src_qmhelpers_lopt.f90.o libcrest.so.p/src_qmhelpers_local.f90.o libcrest.so.p/src_graphs_adjacency.f90.o libcrest.so.p/src_graphs_dijkstra.f90.o libcrest.so.p/src_graphs_floydwarshall.f90.o libcrest.so.p/src_graphs_shortpath.f90.o libcrest.so.p/src_rigidconf_rigidconf.f90.o libcrest.so.p/src_rigidconf_tree.f90.o libcrest.so.p/src_rigidconf_analyze.f90.o libcrest.so.p/src_rigidconf_reconstruct.f90.o libcrest.so.p/src_discretize_bessel.f90.o libcrest.so.p/src_discretize_probability.f90.o libcrest.so.p/src_discretize_discretize_module.f90.o libcrest.so.p/src_discretize_discretize.f90.o libcrest.so.p/src_entropy_thermocalc.f90.o libcrest.so.p/src_entropy_thermo.f90.o libcrest.so.p/src_entropy_mie.f90.o libcrest.so.p/src_entropy_entropic.f90.o libcrest.so.p/src_entropy_entropy.f90.o libcrest.so.p/src_legacy_algos_acidbase.f90.o libcrest.so.p/src_legacy_algos_confscript2_main.f90.o libcrest.so.p/src_legacy_algos_confscript2_misc.f90.o libcrest.so.p/src_legacy_algos_confscript3.f90.o libcrest.so.p/src_legacy_algos_confopt.f90.o libcrest.so.p/src_legacy_algos_cregen_old.f90.o libcrest.so.p/src_legacy_algos_deprotonate.f90.o libcrest.so.p/src_legacy_algos_flexi.f90.o libcrest.so.p/src_legacy_algos_ligands.f90.o libcrest.so.p/src_legacy_algos_normmd.f90.o libcrest.so.p/src_legacy_algos_pka.f90.o libcrest.so.p/src_legacy_algos_protonate.f90.o libcrest.so.p/src_legacy_algos_reactor.f90.o libcrest.so.p/src_legacy_algos_relaxensemble.f90.o libcrest.so.p/src_legacy_algos_stereoisomers.f90.o libcrest.so.p/src_legacy_algos_tautomerize.f90.o libcrest.so.p/src_legacy_algos_trialmd_legacy.f90.o libcrest.so.p/src_legacy_algos_zsort.f90.o libcrest.so.p/src_msreact_msreact.f90.o libcrest.so.p/src_msreact_msmod.f90.o libcrest.so.p/src_atmasses.f90.o libcrest.so.p/src_axis_module.f90.o libcrest.so.p/src_biasmerge.f90.o libcrest.so.p/src_bondconstraint.f90.o libcrest.so.p/src_canonical.f90.o libcrest.so.p/src_ccegen.f90.o libcrest.so.p/src_choose_settings.f90.o libcrest.so.p/src_classes.f90.o libcrest.so.p/src_cleanup.f90.o libcrest.so.p/src_cn.f90.o libcrest.so.p/src_compress.f90.o libcrest.so.p/src_confparse.f90.o libcrest.so.p/src_cregen.f90.o libcrest.so.p/src_crest_pars.f90.o libcrest.so.p/src_ensemblecomp.f90.o libcrest.so.p/src_eval_timer.f90.o libcrest.so.p/src_filemod.f90.o libcrest.so.p/src_flexi.F90.o libcrest.so.p/src_freqmasses.f90.o libcrest.so.p/src_geo.f90.o libcrest.so.p/src_identifiers.f90.o libcrest.so.p/src_internals.f90.o libcrest.so.p/src_internals2.f90.o libcrest.so.p/src_iomod.F90.o libcrest.so.p/src_legacy_wrappers.f90.o libcrest.so.p/src_ls_rmsd.f90.o libcrest.so.p/src_marqfit.f90.o libcrest.so.p/src_minitools.f90.o libcrest.so.p/src_miscdata.f90.o libcrest.so.p/src_ncigeo.f90.o libcrest.so.p/src_ompmklset.F90.o libcrest.so.p/src_printouts.f90.o libcrest.so.p/src_prmat.f90.o libcrest.so.p/src_propcalc.f90.o libcrest.so.p/src_quicksort.f90.o libcrest.so.p/src_readl.f90.o libcrest.so.p/src_restartlog.f90.o libcrest.so.p/src_rotcompare.f90.o libcrest.so.p/src_scratch.f90.o libcrest.so.p/src_sdfio.f90.o libcrest.so.p/src_select.f90.o libcrest.so.p/src_signal.c.o libcrest.so.p/src_sigterm.f90.o libcrest.so.p/src_sortens.f90.o libcrest.so.p/src_strucreader.f90.o libcrest.so.p/src_symmetry2.f90.o libcrest.so.p/src_symmetry_i.c.o libcrest.so.p/src_timer.f90.o libcrest.so.p/src_trackorigin.f90.o libcrest.so.p/src_utilmod.f90.o libcrest.so.p/src_wallsetup.f90.o libcrest.so.p/src_zdata.f90.o libcrest.so.p/src_ztopology.f90.o | /tmp/h2h/tblite-prefix/lib/libtblite.so /usr/lib/x86_64-linux-gnu/openblas-pthread/liblapack.so /usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblas.so subprojects/gfn0/libgfn0.a subprojects/gfnff/libgfnff.a subprojects/lwoniom/liblwoniom.a
++ LINK_ARGS = -L/usr/lib/gcc/x86_64-linux-gnu/13 -L/usr/lib/x86_64-linux-gnu -L/usr/lib/gcc/x86_64-linux-gnu/13/../../../x86_64-linux-gnu -L/usr/lib -L/usr/lib/gcc/x86_64-linux-gnu/13/../../../../lib -L/lib/x86_64-linux-gnu -L/lib/../lib -L/usr/lib/../lib -L/usr/lib/gcc/x86_64-linux-gnu/13/../../.. -L/lib -Wl,--as-needed -Wl,--no-undefined -shared -fPIC -Wl,-soname,libcrest.so -Wl,-rpath,/usr/lib/x86_64-linux-gnu/openblas-pthread:/tmp/h2h/tblite-prefix/lib -Wl,--start-group subprojects/gfn0/libgfn0.a subprojects/gfnff/libgfnff.a subprojects/lwoniom/liblwoniom.a -fopenmp /usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblas.so /usr/lib/x86_64-linux-gnu/openblas-pthread/liblapack.so /tmp/h2h/tblite-prefix/lib/libtblite.so -fopenmp -fopenmp -fopenmp -lgfortran -lm -Wl,--end-group
+ 
+ build crest.p/src_crest_main.f90.o: fortran_COMPILER ../../src/crest/src/crest_main.f90 || crest.p/depscan.dd
+  DEPFILE = crest.p/src_crest_main.f90.o.d
+@@ -1984,8 +1984,8 @@
+ build crest.p/depscan.dd: depaccumulate crest.p/depscan.json libcrest.so.p/depscan.json subprojects/gfn0/libgfn0.a.p/depscan.json subprojects/gfnff/libgfnff.a.p/depscan.json subprojects/lwoniom/liblwoniom.a.p/depscan.json subprojects/toml-f/libtoml-f.a.p/depscan.json
+  name = crest
+ 
+-build crest: fortran_LINKER crest.p/src_crest_main.f90.o | /tmp/h2h/tblite-prefix/lib/libtblite.so /usr/lib/x86_64-linux-gnu/openblas-pthread/liblapack.so /usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblas.so libcrest.so.p/libcrest.so.symbols subprojects/gfn0/libgfn0.a subprojects/gfnff/libgfnff.a subprojects/lwoniom/liblwoniom.a subprojects/toml-f/libtoml-f.a
+- LINK_ARGS = -L/usr/lib/gcc/x86_64-linux-gnu/13 -L/usr/lib/x86_64-linux-gnu -L/usr/lib/gcc/x86_64-linux-gnu/13/../../../x86_64-linux-gnu -L/usr/lib -L/usr/lib/gcc/x86_64-linux-gnu/13/../../../../lib -L/lib/x86_64-linux-gnu -L/lib/../lib -L/usr/lib/../lib -L/usr/lib/gcc/x86_64-linux-gnu/13/../../.. -L/lib -Wl,--as-needed -Wl,--no-undefined -static '-Wl,-rpath,$$ORIGIN/:/usr/lib/x86_64-linux-gnu/openblas-pthread:/tmp/h2h/tblite-prefix/lib' -Wl,--start-group libcrest.so subprojects/toml-f/libtoml-f.a subprojects/gfn0/libgfn0.a subprojects/gfnff/libgfnff.a subprojects/lwoniom/liblwoniom.a -fopenmp /usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblas.so /usr/lib/x86_64-linux-gnu/openblas-pthread/liblapack.so /tmp/h2h/tblite-prefix/lib/libtblite.so -fopenmp -fopenmp -fopenmp -lgfortran -lm -Wl,--end-group
++build crest: fortran_LINKER crest.p/src_crest_main.f90.o | /tmp/h2h/tblite-prefix/lib/libtblite.so /usr/lib/x86_64-linux-gnu/openblas-pthread/liblapack.so /usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblas.so libcrest.so.p/libcrest.so.symbols subprojects/gfn0/libgfn0.a subprojects/gfnff/libgfnff.a subprojects/lwoniom/liblwoniom.a
++ LINK_ARGS = -L/usr/lib/gcc/x86_64-linux-gnu/13 -L/usr/lib/x86_64-linux-gnu -L/usr/lib/gcc/x86_64-linux-gnu/13/../../../x86_64-linux-gnu -L/usr/lib -L/usr/lib/gcc/x86_64-linux-gnu/13/../../../../lib -L/lib/x86_64-linux-gnu -L/lib/../lib -L/usr/lib/../lib -L/usr/lib/gcc/x86_64-linux-gnu/13/../../.. -L/lib -Wl,--as-needed -Wl,--no-undefined '-Wl,-rpath,$$ORIGIN/:/usr/lib/x86_64-linux-gnu/openblas-pthread:/tmp/h2h/tblite-prefix/lib' -Wl,--start-group libcrest.so subprojects/gfn0/libgfn0.a subprojects/gfnff/libgfnff.a subprojects/lwoniom/liblwoniom.a -fopenmp /usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblas.so /usr/lib/x86_64-linux-gnu/openblas-pthread/liblapack.so /tmp/h2h/tblite-prefix/lib/libtblite.so -fopenmp -fopenmp -fopenmp -lgfortran -lm -Wl,--end-group
+ 
+ # Test rules
+ 

@@ -1,0 +1,410 @@
+"""Tables and figures that read sealed or committed products only."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
+from pathlib import Path
+
+from workflow.scripts.config_stack import load_stack
+from workflow.scripts.seal_job import job_fields, seal
+
+
+def _write(path: Path, payload: dict) -> None:
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _even_median(values: list[float]) -> float:
+    ordered = sorted(values)
+    count = len(ordered)
+    if count == 0:
+        raise SystemExit("median of an empty sample")
+    if count % 2 == 1:
+        return ordered[count // 2]
+    return (ordered[count // 2 - 1] + ordered[count // 2]) / 2.0
+
+
+def _seal_dir(small_dir: Path, status: dict, args, system: str, method: str, budget: int) -> None:
+    _write(small_dir / "status.json", status)
+    fields = job_fields(
+        anneal_commit=args.anneal_commit,
+        config_path=Path(args.configfile[-1]),
+        seed=0,
+        budget=budget,
+        system=system,
+        method=method,
+        mechanism="paper",
+        mem_mb=args.mem_mb,
+        runtime_min=args.runtime_min,
+    )
+    seal(small_dir, None, None, fields)
+
+
+def _config(args) -> dict:
+    return load_stack([Path(path) for path in args.configfile])
+
+
+def command_gofee(args) -> int:
+    rows = list(csv.DictReader(args.competitors.open(encoding="utf-8")))
+    grouped: dict[tuple[str, str], list[dict]] = {}
+    for row in rows:
+        grouped.setdefault((row["system"], row["code"]), []).append(row)
+    competitors = []
+    caps = {}
+    for system in sorted({row["system"] for row in rows}):
+        codes = []
+        for (row_system, code), group in grouped.items():
+            if row_system != system:
+                continue
+            energies = [float(item["energy"]) for item in group if item["energy"]]
+            walls = [float(item["wall_s"]) for item in group if item["wall_s"]]
+            codes.append(
+                {
+                    "code": code,
+                    "median_energy": _even_median(energies),
+                    "median_wall_s": _even_median(walls),
+                    "n": len(group),
+                    "successes": sum(item["success"] == "1" for item in group),
+                }
+            )
+        if not codes:
+            continue
+        strongest = min(codes, key=lambda item: item["median_energy"])
+        caps[system] = {
+            "code": strongest["code"],
+            "median_wall_s": strongest["median_wall_s"],
+            "median_energy": strongest["median_energy"],
+        }
+        competitors.extend({"system": system, **item} for item in codes)
+    status = {
+        "anneal_budget": int(args.budget),
+        "best_energy": None,
+        "competitors": competitors,
+        "cost_breakdown": "absent",
+        "gofee_rows": "absent",
+        "launched": False,
+        "measurement": False,
+        "status": "competitors_only",
+        "wall_cap": caps,
+        "wall_cap_meaning": "median wall of the competitor with the lowest median energy",
+    }
+    args.small_dir.mkdir(parents=True, exist_ok=True)
+    (args.small_dir / "competitors.json").write_text(
+        json.dumps(competitors, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    _seal_dir(args.small_dir, status, args, "gofee", "summary", int(args.budget))
+    return 0
+
+
+def command_entropy(args) -> int:
+    records = json.loads(args.summary.read_text(encoding="utf-8"))
+    if not isinstance(records, list) or not records:
+        print("entropy summary is empty", file=sys.stderr)
+        return 2
+    args.small_dir.mkdir(parents=True, exist_ok=True)
+    (args.small_dir / "summary.json").write_text(
+        json.dumps(records, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    status = {
+        "best_energy": None,
+        "launched": False,
+        "measurement": True,
+        "n_rows": len(records),
+        "per_seed_csv": "absent",
+        "status": "committed_aggregate",
+    }
+    _seal_dir(args.small_dir, status, args, "entropy", "summary", 0)
+    return 0
+
+
+def _active_count(config: dict, count: int) -> int:
+    if config.get("campaign_smoke"):
+        return 1
+    return int(count)
+
+
+def command_family(args) -> int:
+    config = _config(args)
+    rows = []
+
+    def add(family, system, method, reference, expected, budget, status="not_run"):
+        rows.append(
+            {
+                "best_energy": None,
+                "budget": budget,
+                "dag_seeds": _active_count(config, expected),
+                "expected_seeds": expected,
+                "family": family,
+                "method": method,
+                "reference": reference,
+                "status": status,
+            }
+        )
+
+    for system, block in config["lj"]["systems"].items():
+        for preset in config["lj"]["presets"]:
+            add("lj", system, preset, block["energy"], block["seed_count"], block["budget"])
+    for rho, sizes in config["morse"]["energies"].items():
+        for size, energy in sizes.items():
+            add(
+                "morse",
+                f"n{size}",
+                f"rho-{rho}",
+                energy,
+                config["morse"]["seed_count"],
+                config["morse"]["budget"],
+            )
+    for system, block in config["metals"]["systems"].items():
+        add(
+            "metals",
+            system,
+            block["potential_name"],
+            block["energy"],
+            config["metals"]["seed_count"],
+            config["metals"]["budget"],
+        )
+    for cell in config["surfaces"]["cells"]:
+        add(
+            "surfaces",
+            cell["slab"],
+            cell["adsorbate"],
+            config["surfaces"]["cuh2_energy"] if cell["slab"].startswith("cuh2") else None,
+            config["surfaces"]["seed_count"],
+            config["surfaces"]["budget"],
+        )
+    for system, block in config["molecular"]["systems"].items():
+        add("molecular", system, "anneal", block["energy"], config["molecular"]["ensemble_count"], config["molecular"]["budget"])
+        add("molecular", system, "crest", block["energy"], config["molecular"]["ensemble_count"], config["molecular"]["budget"])
+    for system in config["gofee"]["systems"]:
+        add("gofee", system, "gofee", config["lj"]["systems"][system]["energy"], config["gofee"]["seed_count"], config["gofee"]["budget"], "absent")
+    for system, block in config["entropy"]["systems"].items():
+        for preset in config["entropy"]["presets"]:
+            for arm in config["entropy"]["arms"]:
+                add("entropy", system, f"{preset}/{arm}", block["energy"], block["seed_count"], block["budget"])
+    for mechanism in config["ablations"]["mechanisms"]:
+        for arm in config["ablations"]["arms"]:
+            for system in config["ablations"]["systems"]:
+                add("ablation", system, f"{mechanism}/{arm}", config["lj"]["systems"][system]["energy"], config["ablations"]["index_count"], config["ablations"]["budget"])
+    for method in config["competitors"]["methods"]:
+        for system in config["competitors"]["systems"]:
+            add("competitors", system, method["name"], config["lj"]["systems"][system]["energy"], config["competitors"]["seed_count"], config["competitors"]["budget"], "absent")
+    for system in config["ensemble"]["systems"]:
+        for arm in config["ensemble"]["arms"]:
+            add("ensemble", system, arm, config["lj"]["systems"][system]["energy"], config["ensemble"]["index_count"], config["ensemble"]["budget"])
+    for system in config["occupancy"]["systems"]:
+        add("occupancy", system, "shared", config["lj"]["systems"][system]["energy"], config["occupancy"]["index_count"], config["occupancy"]["budgets"][system])
+    add("occupancy", "lj38", "shared", config["lj"]["systems"]["lj38"]["energy"], 1, 400000, "calibration_absent")
+    args.small_dir.mkdir(parents=True, exist_ok=True)
+    (args.small_dir / "families.json").write_text(
+        json.dumps(rows, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    _seal_dir(
+        args.small_dir,
+        {
+            "best_energy": None,
+            "launched": False,
+            "measurement": False,
+            "n_rows": len(rows),
+            "status": "not_run",
+        },
+        args,
+        "families",
+        "status",
+        0,
+    )
+    return 0
+
+
+def _read_status(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _csv(path: Path, rows: list[dict]) -> None:
+    fieldnames = list(rows[0]) if rows else ["status"]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _tex(path: Path, caption: str, rows: list[dict]) -> None:
+    columns = list(rows[0]) if rows else ["status"]
+    lines = [
+        "% generated from sealed status files",
+        "\\begin{table}",
+        "\\centering",
+        "\\caption{" + caption + "}",
+        "\\begin{tabular}{" + ("l" * len(columns)) + "}",
+        " & ".join(column.replace("_", "\\_") for column in columns) + " \\\\",
+        "\\hline",
+    ]
+    for row in rows:
+        cells = [str(row[column]).replace("_", "\\_") for column in columns]
+        lines.append(" & ".join(cells) + " \\\\")
+    lines.extend(["\\end{tabular}", "\\end{table}", ""])
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _svg_text(path: Path, title: str, lines: list[str]) -> None:
+    height = 40 + 22 * len(lines)
+    body = [f'<text x="20" y="{36 + 22 * index}" font-size="14">{line}</text>' for index, line in enumerate(lines)]
+    path.write_text(
+        "\n".join(
+            [
+                '<?xml version="1.0" encoding="UTF-8"?>',
+                f'<svg xmlns="http://www.w3.org/2000/svg" width="720" height="{height}">',
+                f'<text x="20" y="24" font-size="16">{title}</text>',
+                *body,
+                "</svg>",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+
+def command_tables(args) -> int:
+    family = _read_status(args.family_status)
+    gofee = _read_status(args.gofee_status)
+    entropy = _read_status(args.entropy_status)
+    water = _read_status(args.water_status)
+    if water.get("status") != "reproduced" or not water.get("measurement"):
+        print("water table requires a reproduced measurement", file=sys.stderr)
+        return 2
+    out = args.out_dir
+    out.mkdir(parents=True, exist_ok=True)
+    families = json.loads(args.families_json.read_text(encoding="utf-8"))
+    _csv(out / "families.csv", families)
+    _tex(out / "families.tex", "Search families. Blank energies are not runs.", families)
+    water_rows = [
+        {
+            "quantity": "paired_median_s",
+            "value": water["median_s"],
+        },
+        {
+            "quantity": "status",
+            "value": water["status"],
+        },
+    ]
+    _csv(out / "water.csv", water_rows)
+    _tex(out / "water.tex", "Water hexamer paired median from the sealed bootstrap.", water_rows)
+    gofee_rows = []
+    for item in gofee["competitors"]:
+        gofee_rows.append(
+            {
+                "median_energy": item["median_energy"],
+                "median_wall_s": item["median_wall_s"],
+                "n": item["n"],
+                "status": "committed_competitor",
+                "system": item["system"],
+                "method": item["code"],
+            }
+        )
+    for system, cap in gofee["wall_cap"].items():
+        gofee_rows.append(
+            {
+                "median_energy": "",
+                "median_wall_s": cap["median_wall_s"],
+                "n": 0,
+                "status": "absent",
+                "system": system,
+                "method": "gofee",
+            }
+        )
+    _csv(out / "gofee.csv", gofee_rows)
+    _tex(out / "gofee.tex", "Equal-wall competitors. GOFEE rows are absent.", gofee_rows)
+    entropy_records = json.loads(args.entropy_summary.read_text(encoding="utf-8"))
+    entropy_rows = [
+        {
+            "arm": item["arm"],
+            "hits": item["hits"],
+            "n": item["n"],
+            "n_seeds": item["n_seeds"],
+            "par2": item["par2"],
+            "preset": item["preset"],
+            "reference": item["reference"],
+        }
+        for item in entropy_records
+    ]
+    _csv(out / "entropy.csv", entropy_rows)
+    _tex(out / "entropy.tex", "Entropy-temperature aggregate from the committed summary.", entropy_rows)
+    _svg_text(
+        out / "water_gap.svg",
+        "Water v7 paired median (anneal minus CREST)",
+        [f"median {water['median_s']} s", "status reproduced", "launched false"],
+    )
+    entropy_lines = [
+        f"LJ{item['n']} {item['preset']} {item['arm']} par2 {item['par2']}"
+        for item in entropy_records
+    ]
+    _svg_text(out / "entropy_par2.svg", "Entropy-temperature PAR2", entropy_lines)
+    manifest_lines = []
+    for path in sorted(out.iterdir(), key=lambda item: item.name):
+        if path.name in {"SHA256SUMS", "MANIFEST.txt", "TERMINAL_OK", "hw.json", "archive.sha256", "status.json"}:
+            continue
+        if path.is_file():
+            manifest_lines.append(path.name)
+    (out / "MANIFEST.txt").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+    status = {
+        "best_energy": None,
+        "entropy_status": entropy["status"],
+        "family_rows": family["n_rows"],
+        "gofee_status": gofee["status"],
+        "launched": False,
+        "measurement": True,
+        "status": "sealed",
+        "water_median_s": water["median_s"],
+        "water_status": water["status"],
+    }
+    _seal_dir(out, status, args, "paper", "tables", 0)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--anneal-commit", required=True)
+    parser.add_argument("--configfile", action="append", required=True)
+    parser.add_argument("--mem-mb", type=int, required=True)
+    parser.add_argument("--runtime-min", type=int, required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    gofee = sub.add_parser("gofee")
+    gofee.add_argument("--competitors", type=Path, required=True)
+    gofee.add_argument("--small-dir", type=Path, required=True)
+    gofee.add_argument("--budget", type=int, required=True)
+
+    entropy = sub.add_parser("entropy")
+    entropy.add_argument("--summary", type=Path, required=True)
+    entropy.add_argument("--small-dir", type=Path, required=True)
+
+    family = sub.add_parser("family")
+    family.add_argument("--small-dir", type=Path, required=True)
+
+    tables = sub.add_parser("tables")
+    tables.add_argument("--family-status", type=Path, required=True)
+    tables.add_argument("--families-json", type=Path, required=True)
+    tables.add_argument("--gofee-status", type=Path, required=True)
+    tables.add_argument("--entropy-status", type=Path, required=True)
+    tables.add_argument("--entropy-summary", type=Path, required=True)
+    tables.add_argument("--water-status", type=Path, required=True)
+    tables.add_argument("--out-dir", type=Path, required=True)
+
+    args = parser.parse_args()
+    if args.command == "gofee":
+        return command_gofee(args)
+    if args.command == "entropy":
+        return command_entropy(args)
+    if args.command == "family":
+        return command_family(args)
+    if args.command == "tables":
+        return command_tables(args)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.metadata
-import platform
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -38,6 +38,9 @@ PINNED_FILES = (
     Path("anneal/.gitrepo"),
     Path("config/toms_cutest_manifest.csv"),
     Path("config/toms_cutest_census.csv"),
+    Path("config/benchmarks.yaml"),
+    Path("workflow/schemas/config.schema.yaml"),
+    Path("results_jcc/calibration/SHA256SUMS"),
 )
 PACKAGES = (
     "anneal",
@@ -109,14 +112,17 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--extra", type=Path, nargs="*", default=[])
     args = parser.parse_args()
     root = args.root.resolve()
     config = args.config if args.config.is_absolute() else root / args.config
     source_digest, source_files = source_tree_digest(root, SOURCE_ROOTS)
+    uname = os.uname()
 
     lines = [
-        "anneal-repro-provenance-v1",
-        f"platform={platform.platform()}",
+        "anneal-repro-provenance-v2",
+        f"kernel={uname.release}",
+        f"machine={uname.machine}",
         f"python={sys.version.splitlines()[0]}",
         f"rustc={command_version(['rustc', '--version'])}",
         f"cargo={command_version(['cargo', '--version'])}",
@@ -132,6 +138,14 @@ def main() -> int:
         lines.append(f"file_sha256[{relative.as_posix()}]={value}")
     for package in PACKAGES:
         lines.append(f"package[{package}]={package_version(package)}")
+    for extra in args.extra:
+        path = extra if extra.is_absolute() else root / extra
+        if not path.is_file():
+            raise SystemExit(f"provenance input is missing: {extra}")
+        relative = path.resolve().relative_to(root)
+        if ".." in relative.parts:
+            raise SystemExit(f"provenance input escapes the work tree: {extra}")
+        lines.append(f"file_sha256[{relative.as_posix()}]={file_digest(path)}")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text("\n".join(lines) + "\n")

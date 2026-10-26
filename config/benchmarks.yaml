@@ -1,0 +1,266 @@
+# Paper benchmark matrix. Integer lists live here, not on the command line.
+# Another LJ campaign can add a system under lj.systems without editing a rule.
+# Every potential is rgpot. anneal does not bind one of its own.
+
+repro_campaigns:
+  - name: water-v7
+    path: resources/campaigns/water-v7/repro.yaml
+    handoff: resources/campaigns/water-v7
+
+lj:
+  potential: rgpot
+  binary: ""
+  tolerance: 0.001
+  presets: [recommended, derived]
+  systems:
+    lj13:
+      n: 13
+      energy: -44.326801
+      seed_first: 0
+      seed_count: 8
+      budget: 400000
+    lj38:
+      n: 38
+      energy: -173.928427
+      seed_first: 2000
+      seed_count: 72
+      budget: 400000
+    lj55:
+      n: 55
+      energy: -279.248470
+      seed_first: 2000
+      seed_count: 48
+      budget: 1000000
+    lj75:
+      n: 75
+      energy: -397.492331
+      seed_first: 2000
+      seed_count: 48
+      budget: 4000000
+    lj98:
+      n: 98
+      energy: -543.665361
+      seed_first: 2000
+      seed_count: 48
+      budget: 4000000
+    lj102:
+      n: 102
+      energy: -569.363652
+      seed_first: 0
+      seed_count: 8
+      budget: 4000000
+    lj104:
+      n: 104
+      energy: -582.086642
+      seed_first: 0
+      seed_count: 8
+      budget: 4000000
+    lj150:
+      n: 150
+      energy: -893.310258
+      seed_first: 0
+      seed_count: 8
+      budget: 0
+      budget_status: unset_in_handoff
+
+morse:
+  potential: rgpot
+  binary: ""
+  tolerance: 0.001
+  seed_first: 0
+  seed_count: 8
+  budget: 400000
+  rhos: [6, 10, 14]
+  sizes: [38, 55, 75]
+  energies:
+    "6":
+      "38": -157.477108
+      "55": -250.286609
+      "75": -351.472365
+    "10":
+      "38": -145.849817
+      "55": -225.814286
+      "75": -322.643558
+    "14":
+      "38": -144.321054
+      "55": -220.646208
+      "75": -318.407330
+
+metals:
+  potential: rgpot
+  binary: ""
+  seed_first: 0
+  seed_count: 8
+  budget: 400000
+  systems:
+    si_sw:
+      potential_name: stillinger_weber
+      reference: ""
+      energy: null
+    si_tersoff:
+      potential_name: tersoff
+      reference: ""
+      energy: null
+    pt_sc:
+      potential_name: sutton_chen
+      reference: ""
+      energy: null
+    au_sc:
+      potential_name: sutton_chen
+      reference: ""
+      energy: null
+
+surfaces:
+  potential: rgpot
+  binary: ""
+  seed_first: 0
+  seed_count: 8
+  budget: 400000
+  cuh2_energy: -415.971529
+  cells:
+    - slab: cuh2_slab
+      adsorbate: h2
+      con: anneal/examples/fixtures/cuh2_slab.con
+    - slab: cuh2_fcc_slab
+      adsorbate: h2
+      con: anneal/examples/fixtures/cuh2_fcc_slab.con
+    - slab: cuh2_tiny
+      adsorbate: h2
+      con: anneal/examples/fixtures/cuh2_tiny.con
+    - slab: augxy
+      adsorbate: au
+      con: anneal/examples/fixtures/augxy.con
+    - slab: augxy_a408
+      adsorbate: au
+      con: anneal/examples/fixtures/augxy_a408.con
+
+molecular:
+  potential: rgpot
+  anneal_binary: ""
+  crest_binary: ""
+  seed_first: 0
+  ensemble_count: 24
+  budget: 400000
+  systems:
+    h2o2: {energy: -276.168547}
+    h2o4: {energy: -553.064301}
+    h2o6: {energy: -829.846965}
+
+gofee:
+  potential: rgpot
+  binary: ""
+  budget: 400000
+  seed_first: 2000
+  seed_count: 8
+  systems: [lj38, lj75]
+  competitors_csv: resources/gofee/competitors.csv
+  hardware: resources/gofee/hardware.json
+
+entropy:
+  potential: rgpot
+  binary: ""
+  tolerance: 0.001
+  presets: [recommended, derived]
+  arms: [fixed, entropy]
+  summary: resources/entropy/summary.json
+  systems:
+    lj38:
+      n: 38
+      energy: -173.928427
+      seed_first: 2000
+      seed_count: 72
+      budget: 400000
+    lj55:
+      n: 55
+      energy: -279.248470
+      seed_first: 2000
+      seed_count: 48
+      budget: 1000000
+    lj75:
+      n: 75
+      energy: -397.492331
+      seed_first: 2000
+      seed_count: 48
+      budget: 4000000
+    lj98:
+      n: 98
+      energy: -543.665361
+      seed_first: 2000
+      seed_count: 48
+      budget: 4000000
+
+ablations:
+  potential: rgpot
+  mechanisms: [CATALOG_HISTO_SCREEN]
+  arms: ["on", "off"]
+  systems: [lj75]
+  index_count: 4
+  budget: 4000000
+  calibration:
+    lj75: results_jcc/calibration/lj75.json
+
+competitors:
+  potential: rgpot
+  seed_first: 2000
+  seed_count: 8
+  budget: 400000
+  systems: [lj38, lj75]
+  methods:
+    - name: gmin
+      binary: ""
+      note: "External binary. No rgpot stand-in."
+    - name: csa
+      binary: ""
+      note: "anneal exposes csa_cluster from the LJ examples. No built CLI is in this tree."
+    - name: bcga
+      binary: ""
+      note: "External binary. No rgpot stand-in."
+    - name: deaven_ho
+      binary: ""
+      note: "External binary. No rgpot stand-in."
+    - name: pt
+      binary: ""
+      note: "parallel_tempering is a library. A CLI that prints the ledger is required before a row can be present."
+    - name: pa
+      binary: ""
+      note: "External binary. No rgpot stand-in."
+    - name: minima_hopping
+      binary: ""
+      note: "minima_hopping is a library. A CLI that prints the ledger is required before a row can be present."
+
+ensemble:
+  potential: rgpot
+  systems: [lj75, lj98, lj102, lj104]
+  arms: [shared, control]
+  index_count: 4
+  budget: 4000000
+  runner: anneal/scripts/elja_jcc_lj_ensemble.sh
+  source_tree: ""
+  qualifier_python: ""
+  ira_lib_dir: ""
+  binary: ""
+  server_binary: ""
+  calibration:
+    lj75: results_jcc/calibration/lj75.json
+    lj98: results_jcc/calibration/lj98.json
+    lj102: results_jcc/calibration/lj102.json
+    lj104: results_jcc/calibration/lj104.json
+
+occupancy:
+  potential: rgpot
+  # lj38 is omitted: its calibration JSON is not in this tree.
+  systems: [lj75, lj98]
+  index_count: 1
+  mem_mb: 0
+  budgets:
+    lj75: 4000000
+    lj98: 4000000
+  seed_bases:
+    lj75: 2100000
+    lj98: 2200000
+  calibration:
+    lj75: results_jcc/calibration/lj75.json
+    lj98: results_jcc/calibration/lj98.json
+  source_tree: ""
+  binary: ""
+  server_binary: ""

@@ -1,0 +1,48 @@
+Bundles for the v7 water hexamer comparison. Nothing in this directory was pushed. IRA and anneal were not pushed. CREST was not forked, so there is no CREST bundle. The v1, v2, v3, v4, v5, and v6 handoffs were left in place. The two windows added here did not change any commit.
+
+anneal-3381f576.bundle
+  bytes: 6704
+  sha256: 85eed2fcfede71522df1291a3ecfc480ebf5f65c6bf9587f7473546c63749eaf
+  This is the v6 bundle, byte for byte.
+  requires: 33d553a50a6cdb4dbd7681ecb64528001e904b43
+  contains: 3381f5763f54a2eba142ac5d7eeed261bae57b28 HEAD
+  also contains:
+    1332397be31a6c3590f1ad80030b1d0c7a5de1b7 fix(soap): reuse an unchanged neighbourhood power spectrum
+  tree: 6a04394260ce3a593b1927efda8b0f708c6d1375
+  33d553a5 is 1d445380dd74d70008813e4e79aab1eff7411deb plus the two accepted v5 commits:
+    01c9d10f9c829e23167d498f71d5fb8b72cf3357 fix(cover): store the 96 by 54 Thomson cover
+    33d553a50a6cdb4dbd7681ecb64528001e904b43 fix(soap): read the closed-shell power spectrum before its gradients
+  The history through 33d553a5 is anneal-33d553a5.bundle in ../h2h-water-v5, which requires 1d445380dd74d70008813e4e79aab1eff7411deb.
+  author and committer: Rohit Goswami <rgoswami@ieee.org>
+  signature: none
+  message trailers: none
+  The branch has no upstream and was not pushed.
+  Cargo.toml, Cargo.lock, .github/workflows/ci.yml, and CHANGELOG are unchanged by these two commits.
+  what else a build needs: IRA_LIB_DIR pointing at a libira built from the IRA commits below, and RGPOT_XTB_ENGINE pointed at libxtb_engine.so built from rgpot_tblite.c in this directory. The loader is not inside this bundle. ASE_PYTHON stays unset. The scored default command is `gfn2 good_turing` with WATER_FORCE_BUDGET unset and WATER_WITNESS_TRIPLETON unset, so the ceiling is 4000 and the unseen-mass ceiling is one fifth. The opt-in command is the same with WATER_WITNESS_TRIPLETON=1. That opt-in ceiling is post-hoc. PAPER_SMOKE stays unset. The scored features are rgpot-ex,featomic,bank-rpc,ira. Without IRA_LIB_DIR the ira build script exits 101.
+
+crest-tblite-link.patch
+  bytes: 29455
+  sha256: e7db353dc479b43f36b6ee7cbeee0f3049c49c72e28b7cbb3f30198cee7dbc07
+  This is the v4 patch, byte for byte. The apply notes are in ../h2h-water-v4/BUNDLES.txt. There is no CREST bundle.
+
+ira-82f278c6.bundle
+  bytes: 10616
+  sha256: 13377cba03343de57093252a2addea50692243c493c5d954f8f9a8f6e158467b
+  This is the v4 bundle, byte for byte. It requires 4bb1319042d22181a7d86e342f809c055122865f and contains 82f278c6cdf8abfafc7d2db85266207661ddaaa1. No IRA commit was added for this row. The scored /tmp/h2h/ira/lib/libira.so was not rebuilt. Its sha256 is 2924205efff3133bb28e44e682740597916a371b0c1982da44aef024352bc929.
+
+rgpot_tblite.c
+  sha256: f354ce8aa2f1e6babda5f7c28eafa600b7ece4aecd4b75d6d444e02a1a7aaa82
+  bytes: 13587
+  This is the v4 loader, byte for byte. It is not an anneal commit. The scored library was left in place: libxtb_engine.so sha256 750f755b32fc73f37c0eaff5fa6b1f7aea69b330893f5b93ebf7910a2b70fd63. That .so is not copied here. The installed libtblite.so.0.7.0 is sha256 75ae1d12707103da5f4af620156435fbd7c0b0adb105bab29d156e13ab9b6845 and was not replaced.
+
+Scored binaries, not copied into this directory:
+  /tmp/anneal-target/release/examples/water_hexamer sha256 963822955120cdf10df179450d4f79cbcb7d33319a02625a9663c1d1412fdb88
+  /tmp/h2h/crest-build/crest sha256 40713e2d961d13fd58a23bb5995f3677b4c274f51ce6860ab38ddf730198121f
+  /tmp/h2h/crest-build/libcrest.so sha256 0781808e15a83a8a3495ad870652e4ac91f9879ae4b99edde2dc0ce001994366
+  /tmp/h2h/tblite-prefix/lib/libxtb_engine.so sha256 750f755b32fc73f37c0eaff5fa6b1f7aea69b330893f5b93ebf7910a2b70fd63
+  /tmp/h2h/tblite-prefix/lib/libtblite.so.0.7.0 sha256 75ae1d12707103da5f4af620156435fbd7c0b0adb105bab29d156e13ab9b6845
+  /tmp/h2h/ira/lib/libira.so sha256 2924205efff3133bb28e44e682740597916a371b0c1982da44aef024352bc929
+
+The CREST frame classifier is the anneal binary above. It prints "full_runs: crate 0.11.1".
+
+window1-anneal-gfn2-good-turing.csv, window1-anneal-witness-tripleton.csv, and window1-crest-cap4000.csv are the v6 CSVs, byte for byte. Window 1 was not rerun. window2- and window3- files are the two new windows. The witness CSVs are the post-hoc one-third arm. lj38-recommended.csv and lj75-recommended.csv are the v4 files, byte for byte. The narrative is RESULTS.md.

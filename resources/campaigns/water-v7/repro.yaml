@@ -1,0 +1,551 @@
+# Rule specification for HaoZeke/anneal_repro.
+# Written from the launchers and the v4-v7 handoffs. No search was started
+# to produce this file. A paper number from these rows comes from one of the
+# campaign rules below, then from the analysis rule that reads that output.
+# v7 window 1 is the v6 execution. It is not a second run.
+
+schema: 1
+target_repository: HaoZeke/anneal_repro
+snakemake:
+  granularity: one_rule_per_campaign_execution
+  reason: >
+    The reported walls were measured while up to eight jobs shared CPUs 0-7.
+    A rule that runs one seed on an idle machine does not reproduce a wall.
+    v6 and each v7 window are one execution with three arms. v4 and v5 keep
+    anneal and CREST as two executions, anneal first.
+
+hardware:
+  cpu_model: Intel Xeon
+  family: 6
+  model: 207
+  cores: 8
+  threads_per_core: 1
+  sockets: 1
+  mhz: 2400
+  hypervisor: KVM
+  cpus: [0, 1, 2, 3, 4, 5, 6, 7]
+  pinning:
+    tool: taskset -c
+    policy: first free CPU in 0-7
+    not: seed modulo 8
+    overlap: >
+      A conflict is a later start on the same CPU strictly earlier than the
+      previous end. Equal timestamps are disjoint.
+  openblas: /usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblasp-r0.3.26.so
+  compilers:
+    gcc: 13.3.0
+    gfortran: 13.3.0
+    meson: 1.12.1
+    rustc: 1.99.1
+    cargo: 1.99.1
+  perf: /usr/lib/linux-tools-6.8.0-147/perf
+  perf_version: 6.8.12
+  time_binary: absent
+
+software:
+  anneal:
+    crate: 0.11.1
+    features: [rgpot-ex, featomic, bank-rpc, ira]
+    build: >
+      IRA_LIB_DIR=/tmp/h2h/ira/lib CARGO_TARGET_DIR=/tmp/anneal-target
+      cargo build --release --offline --example water_hexamer
+      --features rgpot-ex,featomic,bank-rpc,ira
+    command: gfn2 good_turing
+    config_file: none
+    rgpot: {version: 3.0.2, commit: 386c0342e008903472925ad78f8f32a91db51e14}
+    eindir: {version: 0.6.0, commit: f3c42130bb389ba6cd6e4cfdc8b2e182f4a764e9}
+  tblite:
+    version: 0.7.0
+    tag: v0.7.0
+    commit: fa8a4416e8fe093d0075bc10ac875494c2a449a9
+    api_version_printed: 700
+    library: /tmp/h2h/tblite-prefix/lib/libtblite.so.0.7.0
+    bytes: 7588192
+    sha256: 75ae1d12707103da5f4af620156435fbd7c0b0adb105bab29d156e13ab9b6845
+  xtb:
+    standalone_binary: none
+    level: GFN2-xTB
+    method_number: 3
+    implementation: tblite 0.7.0
+    crest_banner: "xTB calculation via tblite lib, GFN2-xTB level"
+    accuracy: 0.01
+    etemp_K: 300
+    maxiter: 500
+    charge: 0
+    uhf: 0
+    gas_phase: 1
+    mixer_memory: 250
+    warm_scc_cap: 100
+    hartree_eV: 27.211386245988
+    bohr_A: 0.529177210903
+  loader:
+    source: rgpot_tblite.c
+    source_sha256: f354ce8aa2f1e6babda5f7c28eafa600b7ece4aecd4b75d6d444e02a1a7aaa82
+    source_bytes: 13587
+    library: /tmp/h2h/tblite-prefix/lib/libxtb_engine.so
+    library_bytes: 26488
+    library_sha256: 750f755b32fc73f37c0eaff5fa6b1f7aea69b330893f5b93ebf7910a2b70fd63
+  crest:
+    version: 3.0.2
+    commit: af7eb9927e2b36e24b14055f9eba3bea5be0014e
+    banner_commit: af7eb99
+    forked: false
+    binary: /tmp/h2h/crest-build/crest
+    binary_bytes: 109464
+    binary_sha256: 40713e2d961d13fd58a23bb5995f3677b4c274f51ce6860ab38ddf730198121f
+    library: /tmp/h2h/crest-build/libcrest.so
+    library_bytes: 21715360
+    library_sha256: 0781808e15a83a8a3495ad870652e4ac91f9879ae4b99edde2dc0ce001994366
+    patch: crest-tblite-link.patch
+    patch_bytes: 29455
+    patch_sha256: e7db353dc479b43f36b6ee7cbeee0f3049c49c72e28b7cbb3f30198cee7dbc07
+    patch_apply: "git apply --include='src/*' on af7eb9927e2b36e24b14055f9eba3bea5be0014e"
+    tblite_caller_folded_into_patch: 1b35886239c0ab2a68d0d680c12a60b7c13d9f10
+    calculator_sources_match: 6b9ba0c6383ef919bd089c78ef931816262b1b0a
+    flags_absent: ["-samerand", "--input toml"]
+    flags_present: ["-T 1"]
+    engrad_cap: 4000
+  ira:
+    commit: 82f278c6cdf8abfafc7d2db85266207661ddaaa1
+    requires: 4bb1319042d22181a7d86e342f809c055122865f
+    library: /tmp/h2h/ira/lib/libira.so
+    bytes: 162208
+    sha256: 2924205efff3133bb28e44e682740597916a371b0c1982da44aef024352bc929
+    bundle_sha256: 13377cba03343de57093252a2addea50692243c493c5d954f8f9a8f6e158467b
+
+inputs:
+  start_geometry:
+    path: /tmp/h2h/crest/water-gfn2-shared/water.xyz
+    bytes: 563
+    sha256: e03358ddb1c1f063a7f659ca78cbe62150775442aae2c5de2e757fdb41dcd647
+    note: Copied into each CREST run directory as water.xyz. Anneal does not read this file; it builds the hexamer in the example.
+  isomer_directory: /tmp/h2h/isomers/gfn2
+  isomer_gate_A: 0.784715
+  isomer_gate_reason: half the minimum inter-reference IRA RMSD
+  oh_wall_onset_A: 1.15
+  oh_wall_eV_per_A2: 200
+  isomers:
+    - name: prism
+      path: /tmp/h2h/isomers/gfn2/prism.xyz
+      bytes: 1218
+      sha256: 841cc5f8eb0a1648bde552996312586d5b80e7a84ad71763ceecee6176deffce
+      crest_total_energy_Eh: -30.4965068660
+      rgpot_reference_energy_eV: -829.852227565236
+    - name: cage
+      path: /tmp/h2h/isomers/gfn2/cage.xyz
+      bytes: 1218
+      sha256: 79e72ba784ba0b979701a188e13c253c5ee34442c2988df48b3178248a9edd2c
+      crest_total_energy_Eh: -30.4963532466
+      rgpot_reference_energy_eV: -829.848047690514
+    - name: book
+      path: /tmp/h2h/isomers/gfn2/book.xyz
+      bytes: 1218
+      sha256: 2347249ce3cee5fe497a846157eda8b55dcc9e58885cd922563c3348baf38bc0
+      crest_total_energy_Eh: -30.4939273972
+      rgpot_reference_energy_eV: -829.782037108920
+    - name: cyclic-chair
+      path: /tmp/h2h/isomers/gfn2/cyclic-chair.xyz
+      bytes: 1218
+      sha256: 1f836ceee2e5ce3c1c72449a9d295419c8da79a7fce35e48d57dd659cbc62976
+      crest_total_energy_Eh: -30.4903855812
+      rgpot_reference_energy_eV: -829.685659003916
+
+environment:
+  set:
+    OMP_NUM_THREADS: "1"
+    OPENBLAS_NUM_THREADS: "1"
+    MKL_NUM_THREADS: "1"
+    NUMEXPR_NUM_THREADS: "1"
+    RAYON_NUM_THREADS: "1"
+    RGPOT_XTB_ENGINE: /tmp/h2h/tblite-prefix/lib/libxtb_engine.so
+    WATER_ISOMER_DIR: /tmp/h2h/isomers/gfn2
+    TBLITE_BUILD: fa8a4416e8fe093d0075bc10ac875494c2a449a9
+  unset:
+    - PAPER_SMOKE
+    - ASE_PYTHON
+    - WATER_FORCE_BUDGET
+  ld_library_path:
+    anneal: /tmp/h2h/tblite-prefix/lib:/tmp/h2h/ira/lib
+    crest: /tmp/h2h/tblite-prefix/lib:/tmp/h2h/ira/lib:/tmp/h2h/crest-build
+  per_seed:
+    WATER_SEED_COUNT: "1"
+    WATER_SEED_FIRST: the seed or, for the CREST classifier, 0
+
+budgets:
+  water_force_ceiling: 4000
+  water_force_ceiling_how: WATER_FORCE_BUDGET unset, so the example uses full_budget 4000
+  default_unseen_mass_ceiling: 0.2
+  default_unseen_mass_fraction: 1/5
+  esty_z95: 1.6448536269514722
+  esty_comparison: strict
+  hatch: "(n1 + 1) / (n + 1) strictly below the ceiling"
+  optin_unseen_mass_ceiling: 0.3333333333333333
+  optin_fraction: 1/3
+  optin_switch: WATER_WITNESS_TRIPLETON=1
+  optin_status: post-hoc
+  crest_engrad_cap: 4000
+  classifier_force_budget: 1
+
+seeds:
+  water: {first: 0, last: 31, count: 32, inclusive: true}
+  crest_runs: {first: 0, last: 31, count: 32, note: run index, not a CREST RNG seed}
+
+analysis:
+  score_script: /tmp/h2h/water/score_v4.py
+  score_script_sha256: f232b390af5d5af712bab120d7cda4a9d920f9b09fe5a37bd46ba3d596ef2910
+  split_script: /tmp/h2h/water/split_trj.py
+  split_script_sha256: 72ec4aa96455ae053dbd263048fcfaabd7ebc32257f2cf2f820a97fb11c43c31
+  commands:
+    - python3 /tmp/h2h/water/score_v4.py anneal ROOT CSV
+    - python3 /tmp/h2h/water/score_v4.py crest ROOT CSV
+  wilson_z: 1.959963984540054
+  median: average of the two central sorted values when the count is even
+  iqr:
+    n: 32
+    q1: average of sorted positions 8 and 9, counting from 1
+    q3: average of sorted positions 24 and 25, counting from 1
+  anneal_hit: isomer_reason equals "inside gate" on the final geometry
+  anneal_ms_per_call: median of (wall / calls) * 1000
+  crest_hit: at least one MD frame with a named isomer
+  crest_ms_per_call: median wall divided by 4000
+  crest_frame_count:
+    required: count every gofee_geometry line
+    ira_fail: isomer_reason contains "species-aware IRA match failed"
+    score_v4_gap: >
+      parse_crest keeps only lines that contain isomer_rmsd_A, so an
+      IRA-failed line is omitted. The published CSVs put those lines back.
+      frames_scored is 180. ira_match_failed is the count of that reason,
+      not the count of "ERROR in libira_match" on stderr.
+  bootstrap:
+    applies_to: v7 pooled default-anneal minus CREST
+    script: /tmp/h2h/water/v7/analyze_v7.py
+    script_sha256: 52a1255d88e3578fce28f8821ce02894a4a8dfa1bd92b994540ad543ad87fc3a
+    does_not_launch_searches: true
+    pair: default anneal wall_seconds minus CREST wall.txt, same seed, same window
+    order: [window 1 seeds 0 through 31, window 2 seeds 0 through 31, window 3 seeds 0 through 31]
+    replicates: 100000
+    generator: Python random.Random
+    draw: randrange on the index
+    statistic: even-count median
+    interval: Hyndman-Fan type 7 at 0.025 and 0.975
+    primary:
+      seed: 20261026
+      n: 96
+      result_s: [-0.419388, -0.115226]
+      nonnegative_replicates: 0
+      counts_as_win: true
+    clustered:
+      seed: 20261027
+      unit: resample 32 seeds and keep all three window differences
+      result_s: [-1.3702875, -0.110777]
+      nonnegative_replicates: 16
+    per_seed_median:
+      seed: 20261028
+      unit: middle of each seed's three differences, then the median of those 32
+      median_s: -0.201908
+      result_s: [-1.336706, -0.090014]
+      nonnegative_replicates: 73
+    full_budget_only:
+      seed: 20261026
+      filter: force_calls equals 4000
+      order: window then seed, retired seeds omitted
+      n: 60
+      median_s: -0.0711585
+      median_parts: [-0.073066, -0.069251]
+      result_s: [-0.114874, 0.012552]
+      nonnegative_replicates: 3535
+      counts_as_win: false
+      note: Same rule as the primary interval. This subset's interval contains zero.
+
+campaigns:
+  - id: water_v4_anneal
+    rule: water_v4_anneal
+    handoff: h2h-water-v4
+    launcher: /tmp/h2h/water/run-v4.sh
+    launcher_sha256: d3dbefa7f28a68baac0b086ce467aa026c1baf2f758ed945189d624f39d55074
+    invoke: bash /tmp/h2h/water/run-v4.sh
+    arm: default
+    witness_tripleton: absent
+    schedule: seeds 0 through 31, first free CPU, this campaign alone
+    follows: nothing
+    window: {start: 2026-10-26T18:05:44Z, end: 2026-10-26T18:06:51Z}
+    meta_clock: second resolution, date -u +%Y-%m-%dT%H:%M:%SZ
+    output_root: /tmp/h2h/water/v4/anneal
+    anneal:
+      commit: 1d445380dd74d70008813e4e79aab1eff7411deb
+      tree: 23eaa8da66192449d0b451e33c4ad5f58c1c457f
+      bundle_sha256: 9b48b5d67e097b22b9daf130fb3dd99525d9a77a28d0f1e78297c4f8c40c8e1d
+      binary: /tmp/anneal-target/release/examples/water_hexamer
+      binary_bytes: 7273208
+      binary_sha256: 4dfba591fcc375e0892b226b1760e37221d694050cb2063a1f9cdc649223568c
+      binary_mtime: 2026-10-26 18:01:11Z
+    command: >
+      taskset -c $CPU /tmp/anneal-target/release/examples/water_hexamer
+      gfn2 good_turing
+    command_env:
+      WATER_SEED_FIRST: "$SEED"
+      WATER_SEED_COUNT: "1"
+      PAPER_OUT: /tmp/h2h/water/v4/anneal/seed-$SEED.txt
+      WATER_GEOM_DIR: /tmp/h2h/water/v4/anneal/geom
+      LD_LIBRARY_PATH: /tmp/h2h/tblite-prefix/lib:/tmp/h2h/ira/lib
+    stdout: /tmp/h2h/water/v4/anneal/logs/seed-$SEED.log
+    stderr: /tmp/h2h/water/v4/anneal/logs/seed-$SEED.err
+    csv: h2h-water-v4/anneal-gfn2-good-turing.csv
+
+  - id: water_v4_crest
+    rule: water_v4_crest
+    handoff: h2h-water-v4
+    launcher: /tmp/h2h/water/run-crest-v4.sh
+    launcher_sha256: 6d5bf9852ffef0f677c2b441a3e52d477230b1811e4ac9e670e90ac6dbb405d1
+    invoke: bash /tmp/h2h/water/run-crest-v4.sh
+    arm: crest
+    schedule: runs 0 through 31, first free CPU, this campaign alone
+    follows: water_v4_anneal
+    window: {start: 2026-10-26T18:06:51Z, end: 2026-10-26T18:07:48Z}
+    note: The anneal end stamp and the CREST start stamp share a second. The anneal script waits for every pid before writing end.txt.
+    output_root: /tmp/h2h/water/v4/crest
+    crest_binary_sha256: 40713e2d961d13fd58a23bb5995f3677b4c274f51ce6860ab38ddf730198121f
+    classifier_binary_sha256: 4dfba591fcc375e0892b226b1760e37221d694050cb2063a1f9cdc649223568c
+    command: taskset -c $CPU /tmp/h2h/crest-build/crest water.xyz -T 1
+    wall: date +%s.%N around the crest process only
+    wall_awk: awk -v a="$t0" -v b="$t1" 'BEGIN { printf "WALL %.6f\n", b - a }'
+    then:
+      - python3 /tmp/h2h/water/split_trj.py crest_dynamics.trj frames nframes.txt
+      - classifier below, same CPU, not included in wall.txt
+    classifier_command: >
+      taskset -c $CPU /tmp/anneal-target/release/examples/water_hexamer
+      gfn2 good_turing
+    classifier_env:
+      CREST_ENGRAD_CAP: "4000"
+      LD_LIBRARY_PATH: /tmp/h2h/tblite-prefix/lib:/tmp/h2h/ira/lib:/tmp/h2h/crest-build
+      WATER_GOFEE_DIR: frames
+      WATER_FORCE_BUDGET: "1"
+      WATER_SEED_FIRST: "0"
+      WATER_SEED_COUNT: "1"
+      PAPER_OUT: score.txt
+      WATER_GEOM_DIR: unset
+    csv: h2h-water-v4/crest-cap4000.csv
+
+  - id: water_v5_anneal
+    rule: water_v5_anneal
+    handoff: h2h-water-v5
+    launcher: /tmp/h2h/water/run-v5.sh
+    launcher_sha256: 5dbe94114850635e29f51993c4ec5303376cfb37c5e2e0721b4eb91a6e96d780
+    wrapper: /tmp/h2h/water/run-both-v5.sh
+    wrapper_sha256: ed0c27b9550cf4c7f459db479777f23aa32136fb6fbbd2dccff05f1350dedc24
+    invoke: bash /tmp/h2h/water/run-both-v5.sh
+    arm: default
+    witness_tripleton: absent
+    schedule: seeds 0 through 31, first free CPU, this campaign alone
+    precedes: water_v5_crest
+    window: {start: 2026-10-26T19:41:26Z, end: 2026-10-26T19:42:32Z}
+    meta_clock: second resolution, date -u +%Y-%m-%dT%H:%M:%SZ
+    output_root: /tmp/h2h/water/v5/anneal
+    probe_before_campaign:
+      scored: false
+      command: taskset -c 0 /tmp/h2h/water/profile/v5/phase loader 1 0.02
+      recorded: threads 1 and blas 1
+    anneal:
+      commit: 33d553a50a6cdb4dbd7681ecb64528001e904b43
+      parent_of_first_new_commit: 1d445380dd74d70008813e4e79aab1eff7411deb
+      also_contains: 01c9d10f9c829e23167d498f71d5fb8b72cf3357
+      tree: acbb112c40213e4c3bb7356a64f2a4344c7d53b4
+      bundle_sha256: 4af69b94d1c82e02d8a0e15a8c748c82cae9ff828cc3cbc9171e55eb394b52aa
+      binary: /tmp/anneal-target/release/examples/water_hexamer
+      binary_bytes: 7330184
+      binary_sha256: f7003f85830df6e3d063fb70dd88d60994ff91b3fdb7f7f0307f99e68f2d1bb8
+      binary_mtime: 2026-10-26 19:09:39Z
+    command: >
+      taskset -c $CPU /tmp/anneal-target/release/examples/water_hexamer
+      gfn2 good_turing
+    command_env:
+      WATER_SEED_FIRST: "$SEED"
+      WATER_SEED_COUNT: "1"
+      PAPER_OUT: /tmp/h2h/water/v5/anneal/seed-$SEED.txt
+      WATER_GEOM_DIR: /tmp/h2h/water/v5/anneal/geom
+      LD_LIBRARY_PATH: /tmp/h2h/tblite-prefix/lib:/tmp/h2h/ira/lib
+    csv: h2h-water-v5/anneal-gfn2-good-turing.csv
+
+  - id: water_v5_crest
+    rule: water_v5_crest
+    handoff: h2h-water-v5
+    launcher: /tmp/h2h/water/run-crest-v5.sh
+    launcher_sha256: c748db854fc40e199a3c590b4398b50a71ca65d707e499b210414d93ef0c9241
+    invoke: called by bash /tmp/h2h/water/run-both-v5.sh after run-v5.sh returns
+    arm: crest
+    schedule: runs 0 through 31, first free CPU, this campaign alone
+    follows: water_v5_anneal
+    window: {start: 2026-10-26T19:42:32Z, end: 2026-10-26T19:43:29Z}
+    output_root: /tmp/h2h/water/v5/crest
+    crest_binary_sha256: 40713e2d961d13fd58a23bb5995f3677b4c274f51ce6860ab38ddf730198121f
+    classifier_binary_sha256: f7003f85830df6e3d063fb70dd88d60994ff91b3fdb7f7f0307f99e68f2d1bb8
+    command: taskset -c $CPU /tmp/h2h/crest-build/crest water.xyz -T 1
+    wall: date +%s.%N around the crest process only
+    then:
+      - python3 /tmp/h2h/water/split_trj.py crest_dynamics.trj frames nframes.txt
+      - classifier on the same CPU, excluded from wall.txt
+    classifier_command: >
+      taskset -c $CPU /tmp/anneal-target/release/examples/water_hexamer
+      gfn2 good_turing
+    classifier_env:
+      CREST_ENGRAD_CAP: "4000"
+      LD_LIBRARY_PATH: /tmp/h2h/tblite-prefix/lib:/tmp/h2h/ira/lib:/tmp/h2h/crest-build
+      WATER_GOFEE_DIR: frames
+      WATER_FORCE_BUDGET: "1"
+      WATER_SEED_FIRST: "0"
+      WATER_SEED_COUNT: "1"
+      PAPER_OUT: score.txt
+      WATER_GEOM_DIR: unset
+    csv: h2h-water-v5/crest-cap4000.csv
+
+  - id: water_v6_window
+    rule: water_v6_window
+    also_serves: water_v7_window1
+    handoff: [h2h-water-v6, h2h-water-v7]
+    launcher: /tmp/h2h/water/run-v6.sh
+    launcher_sha256: 7b44bb36c1a193cc0e8e21e21f3b3f79bf51f0af8c09c4b1760b3a5f9d35fde6
+    invoke: bash /tmp/h2h/water/run-v6.sh
+    schedule: one queue, first free CPU
+    queue: for seed in 0..31, enqueue anneal, then crest, then opt-in
+    jobs: 96
+    window: {start: 2026-10-26T20:33:42Z, end: 2026-10-26T20:36:16Z}
+    job_span: {start: 2026-10-26T20:33:42.339643076Z, end: 2026-10-26T20:36:15.441296452Z}
+    meta_clock: date -u +%Y-%m-%dT%H:%M:%S.%NZ
+    output_root: /tmp/h2h/water/v6
+    also_unset:
+      - WATER_WITNESS_TRIPLETON
+      - WATER_GOFEE_DIR
+      - SOAP_CACHE_STATS
+    anneal:
+      commit: 3381f5763f54a2eba142ac5d7eeed261bae57b28
+      parent: 1332397be31a6c3590f1ad80030b1d0c7a5de1b7
+      requires: 33d553a50a6cdb4dbd7681ecb64528001e904b43
+      tree: 6a04394260ce3a593b1927efda8b0f708c6d1375
+      bundle_sha256: 85eed2fcfede71522df1291a3ecfc480ebf5f65c6bf9587f7473546c63749eaf
+      binary: /tmp/anneal-target/release/examples/water_hexamer
+      binary_bytes: 7344648
+      binary_sha256: 963822955120cdf10df179450d4f79cbcb7d33319a02625a9663c1d1412fdb88
+      binary_mtime: 2026-10-26 20:32:24Z
+    arms:
+      - name: default
+        witness_tripleton: unset
+        ceiling: 0.2
+        output: /tmp/h2h/water/v6/anneal
+        csv_v6: h2h-water-v6/anneal-gfn2-good-turing.csv
+        csv_v7: h2h-water-v7/window1-anneal-gfn2-good-turing.csv
+        csvs_byte_identical: true
+      - name: crest
+        command: taskset -c $CPU /tmp/h2h/crest-build/crest water.xyz -T 1
+        crest_engrad_cap: 4000
+        wall: date +%s.%N around the crest process only
+        output: /tmp/h2h/water/v6/crest
+        csv_v6: h2h-water-v6/crest-cap4000.csv
+        csv_v7: h2h-water-v7/window1-crest-cap4000.csv
+        csvs_byte_identical: true
+      - name: optin
+        status: post-hoc
+        env_add: {WATER_WITNESS_TRIPLETON: "1"}
+        ceiling: 0.3333333333333333
+        output: /tmp/h2h/water/v6/anneal-tripleton
+        csv_v6: h2h-water-v6/anneal-witness-tripleton.csv
+        csv_v7: h2h-water-v7/window1-anneal-witness-tripleton.csv
+        csvs_byte_identical: true
+    anneal_command: >
+      taskset -c $CPU /tmp/anneal-target/release/examples/water_hexamer
+      gfn2 good_turing
+    crest_then:
+      - python3 /tmp/h2h/water/split_trj.py crest_dynamics.trj frames nframes.txt
+      - classifier on the same CPU with WATER_FORCE_BUDGET=1, excluded from wall.txt
+
+  - id: water_v7_window2
+    rule: water_v7_window2
+    handoff: h2h-water-v7
+    launcher: /tmp/h2h/water/run-v7-window.sh
+    launcher_sha256: daf862671210fdb3bbe8c6e8f6c1693bc28af6cb32a2490069eb725976c2739d
+    launcher_delta: run-v6.sh with the root taken from the first argument
+    invoke: bash /tmp/h2h/water/run-v7-window.sh /tmp/h2h/water/v7/w2
+    same_pins_and_binaries_as: water_v6_window
+    schedule: the v6 queue
+    jobs: 96
+    window: {start: 2026-10-26T20:51:24Z, end: 2026-10-26T20:53:56Z}
+    job_span: {start: 2026-10-26T20:51:24.331708532Z, end: 2026-10-26T20:53:56.750795279Z}
+    output_root: /tmp/h2h/water/v7/w2
+    csvs:
+      default: h2h-water-v7/window2-anneal-gfn2-good-turing.csv
+      optin: h2h-water-v7/window2-anneal-witness-tripleton.csv
+      crest: h2h-water-v7/window2-crest-cap4000.csv
+
+  - id: water_v7_window3
+    rule: water_v7_window3
+    handoff: h2h-water-v7
+    launcher: /tmp/h2h/water/run-v7-window.sh
+    invoke: bash /tmp/h2h/water/run-v7-window.sh /tmp/h2h/water/v7/w3
+    same_pins_and_binaries_as: water_v6_window
+    follows: water_v7_window2
+    schedule: the v6 queue
+    jobs: 96
+    window: {start: 2026-10-26T20:53:56Z, end: 2026-10-26T20:56:29Z}
+    job_span: {start: 2026-10-26T20:53:56.922759599Z, end: 2026-10-26T20:56:29.127007341Z}
+    note: The campaign stamps share the second 20:53:56. The jobs do not overlap.
+    output_root: /tmp/h2h/water/v7/w3
+    csvs:
+      default: h2h-water-v7/window3-anneal-gfn2-good-turing.csv
+      optin: h2h-water-v7/window3-anneal-witness-tripleton.csv
+      crest: h2h-water-v7/window3-crest-cap4000.csv
+
+  - id: water_v7_bootstrap
+    rule: water_v7_paired_bootstrap
+    kind: analysis
+    launches_searches: false
+    reads:
+      - water_v6_window
+      - water_v7_window2
+      - water_v7_window3
+    script: /tmp/h2h/water/v7/analyze_v7.py
+    script_sha256: 52a1255d88e3578fce28f8821ce02894a4a8dfa1bd92b994540ad543ad87fc3a
+    settings_key: analysis.bootstrap
+
+cited_by_the_water_rows:
+  - id: lj38_recommended
+    rule: lj38_recommended
+    rerun_in_v5_v6_v7: false
+    handoff_csv: lj38-recommended.csv
+    csv_sha256: 43cdf6f829e371b8d91872c5a92aff2ba79a25c96f73a2081cfd438d3e5f9852
+    window: {start: 2026-10-26T16:21:55Z, end: 2026-10-26T16:33:20Z}
+    launcher_remaining: /tmp/h2h/water/run-lj-v4.py
+    launcher_sha256: 4396ea6d0a475b180ebee8eb94c626914ef1c935915f843a8c1196769ced5cef
+    binary: /tmp/h2h/ljrunner-target/release/ljrunner
+    binary_bytes: 3482856
+    binary_sha256: d112768a8ea681abe4f381cfda5fff07f35fd3b1cbe7c2eddd45ed0347ef73fa
+    binary_mtime: 2026-10-26 16:21:32.430653205Z
+    binary_sha_note: Not written by the campaign sha256.txt. Hash of the file still at that path. Its mtime is before the window.
+    tree: 23eaa8da66192449d0b451e33c4ad5f58c1c457f
+    commit_named_in_the_row: 1d445380dd74d70008813e4e79aab1eff7411deb
+    n: 38
+    seeds: {first: 2000, last: 2071, count: 72}
+    budget: 400000
+    reference: -173.928427
+    tolerance: 0.001
+    preset: recommended
+    config_digest: c1641fc1630d4d99d0d2d348a79c36ac67dcaaf495836a83c9c5a36dd2727782
+    command: taskset -c $CPU /tmp/h2h/ljrunner-target/release/ljrunner 38 $SEED 400000 -173.928427 0.001 recommended
+    threads: {RAYON_NUM_THREADS: "1", OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", MKL_NUM_THREADS: "1", NUMEXPR_NUM_THREADS: "1"}
+    pinning_in_RESULTS: seed modulo 8
+    pinning_in_remaining_launcher: batch index modulo 8, LJ38 batch then LJ75 batch, eight workers
+    walls_scored: false
+  - id: lj75_recommended
+    rule: lj75_recommended
+    rerun_in_v5_v6_v7: false
+    handoff_csv: lj75-recommended.csv
+    csv_sha256: 99c618767b378c80d4b8de64aeb3e29746ff59e4a95a522e04516ece00446289
+    window: {start: 2026-10-26T16:21:55Z, end: 2026-10-26T16:33:20Z}
+    n: 75
+    seeds: {first: 2000, last: 2047, count: 48}
+    budget: 4000000
+    reference: -397.492331
+    tolerance: 0.001
+    preset: recommended
+    config_digest: 0e0217eefd28d081a16e8769ae79d3ad577e05a28dae2c5ee0bee8b66d9b2fce
+    command: taskset -c $CPU /tmp/h2h/ljrunner-target/release/ljrunner 75 $SEED 4000000 -397.492331 0.001 recommended
+    same_binary_and_pin_note_as: lj38_recommended
+    walls_scored: false

@@ -1,0 +1,26 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+$id: "https://github.com/HaoZeke/anneal_repro/workflow/schemas/repro.schema.yaml"
+title: repro.yaml campaign handoff
+type: object
+additionalProperties: true
+required: [schema, campaigns]
+properties:
+  schema:
+    const: 1
+  target_repository:
+    type: string
+  campaigns:
+    type: array
+    minItems: 1
+    items:
+      type: object
+      additionalProperties: true
+      required: [id]
+      properties:
+        id:
+          type: string
+          pattern: "^[A-Za-z0-9_-]+$"
+        kind:
+          type: string
+        launches_searches:
+          type: boolean

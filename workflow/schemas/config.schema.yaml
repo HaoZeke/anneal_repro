@@ -1,0 +1,172 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+$id: "https://github.com/HaoZeke/anneal_repro/workflow/schemas/config.schema.yaml"
+title: anneal_repro campaign config
+type: object
+additionalProperties: true
+required:
+  - schema_version
+  - anneal_dir
+  - anneal_commit
+  - results_dir
+  - out_root
+  - source_tree
+  - campaign_smoke
+  - launch_searches
+  - occupancy_allowed
+  - repro_campaigns
+  - lj
+  - morse
+  - metals
+  - surfaces
+  - molecular
+  - gofee
+  - entropy
+  - ablations
+  - competitors
+  - ensemble
+  - occupancy
+properties:
+  schema_version:
+    const: 1
+  anneal_dir:
+    type: string
+    minLength: 1
+  anneal_commit:
+    type: string
+    pattern: "^[0-9a-f]{40}$"
+  results_dir:
+    type: string
+    minLength: 1
+  out_root:
+    type: string
+  source_tree:
+    type: string
+    minLength: 1
+  campaign_smoke:
+    type: boolean
+  launch_searches:
+    type: boolean
+  occupancy_allowed:
+    type: boolean
+  repro_campaigns:
+    type: array
+    minItems: 1
+    items:
+      type: object
+      additionalProperties: false
+      required: [name, path, handoff]
+      properties:
+        name:
+          type: string
+          pattern: "^[A-Za-z0-9_-]+$"
+        path:
+          type: string
+          minLength: 1
+        handoff:
+          type: string
+          minLength: 1
+  lj:
+    $ref: "#/$defs/search_family"
+  morse:
+    type: object
+    additionalProperties: true
+    required: [potential, binary, rhos, sizes, seed_first, seed_count, budget, tolerance]
+    properties:
+      potential:
+        const: rgpot
+      binary:
+        type: string
+  metals:
+    type: object
+    additionalProperties: true
+    required: [potential, binary, seed_first, seed_count, budget, systems]
+    properties:
+      potential:
+        const: rgpot
+      binary:
+        type: string
+  surfaces:
+    type: object
+    additionalProperties: true
+    required: [potential, binary, seed_first, seed_count, budget, cuh2_energy, cells]
+    properties:
+      potential:
+        const: rgpot
+      binary:
+        type: string
+  molecular:
+    type: object
+    additionalProperties: true
+    required: [potential, anneal_binary, crest_binary, seed_first, ensemble_count, budget, systems]
+    properties:
+      potential:
+        const: rgpot
+  gofee:
+    type: object
+    additionalProperties: true
+    required: [potential, binary, budget, systems, competitors_csv]
+    properties:
+      potential:
+        const: rgpot
+      binary:
+        type: string
+      budget:
+        type: integer
+        minimum: 1
+  entropy:
+    $ref: "#/$defs/search_family"
+  ablations:
+    type: object
+    additionalProperties: true
+    required: [potential, mechanisms, arms, systems, index_count, budget]
+    properties:
+      potential:
+        const: rgpot
+      arms:
+        type: array
+        items:
+          enum: ["on", "off"]
+  competitors:
+    type: object
+    additionalProperties: true
+    required: [potential, seed_first, seed_count, budget, systems, methods]
+    properties:
+      potential:
+        const: rgpot
+  ensemble:
+    type: object
+    additionalProperties: true
+    required: [potential, systems, arms, index_count, budget, runner]
+    properties:
+      potential:
+        const: rgpot
+      arms:
+        type: array
+        items:
+          enum: [shared, control]
+  occupancy:
+    type: object
+    additionalProperties: true
+    required: [potential, systems, index_count, mem_mb]
+    properties:
+      potential:
+        const: rgpot
+      mem_mb:
+        const: 0
+$defs:
+  search_family:
+    type: object
+    additionalProperties: true
+    required: [potential, binary, presets, systems]
+    properties:
+      potential:
+        const: rgpot
+      binary:
+        type: string
+      presets:
+        type: array
+        items:
+          enum: [recommended, derived]
+      systems:
+        type: object
+        minProperties: 1

@@ -6,9 +6,17 @@
 # (surrogate_dim_threshold: 0). The dimension-collapse + Chebyshev surrogate is
 # an optional accelerator for objectives with low-rank active structure; set
 # surrogate_dim_threshold > 0 to run that study.
+schema_version: 1
 anneal_dir: anneal
+anneal_commit: 4e11d29b375fb31bbd50f9c396e9e3124e6075b2
 results_dir: results
 campaign_config: config/config.yaml
+# Empty out_root fails closed. A cluster profile supplies a path outside the work tree.
+out_root: ""
+source_tree: anneal
+campaign_smoke: false
+launch_searches: false
+occupancy_allowed: false
 
 # CUTEst benchmark
 cutest_seeds: 3

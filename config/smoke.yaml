@@ -1,8 +1,16 @@
 # Small smoke run: validates the graph with a handful of CUTEst problems, a
 # low-dimensional surrogate threshold, and reduced experiment budgets.
+schema_version: 1
 anneal_dir: anneal
+anneal_commit: 4e11d29b375fb31bbd50f9c396e9e3124e6075b2
 results_dir: results
 campaign_config: config/smoke.yaml
+# Smoke archives stay under results/, which is gitignored.
+out_root: results/raw
+source_tree: anneal
+campaign_smoke: true
+launch_searches: false
+occupancy_allowed: false
 
 cutest_seeds: 1
 cutest_shards: 2
