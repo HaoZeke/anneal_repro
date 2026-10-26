@@ -1,0 +1,343 @@
+# Helpers and validation. This file defines no rules.
+# Conda is intentionally absent. The Pixi lock is the environment
+# (snakemake issue 3915). Running steps use a short run block so lint can
+# see the software boundary without a second solver.
+
+import yaml
+from jsonschema import Draft202012Validator
+from pathlib import Path
+
+
+def _relative(value, label):
+    path = Path(value)
+    if path.is_absolute() or ".." in path.parts:
+        raise SystemExit(f"{label} must be a relative path inside the work tree")
+    return path.as_posix()
+
+
+for _label in ("results_dir", "anneal_dir", "source_tree"):
+    _relative(config[_label], _label)
+
+_schema = yaml.safe_load(Path("workflow/schemas/config.schema.yaml").read_text())
+Draft202012Validator(_schema).validate(config)
+_repro_schema = yaml.safe_load(Path("workflow/schemas/repro.schema.yaml").read_text())
+_pairs = []
+for _entry in config["repro_campaigns"]:
+    _document = yaml.safe_load(Path(_entry["path"]).read_text())
+    Draft202012Validator(_repro_schema).validate(_document)
+    _executions = list(_document["campaigns"])
+    _executions.extend(_document.get("cited_by_the_water_rows") or [])
+    for _item in _executions:
+        _pairs.append(
+            {
+                "campaign": _entry["name"],
+                "execution": _item["id"],
+                "handoff": _entry["handoff"],
+                "path": _entry["path"],
+            }
+        )
+config["campaign_pairs"] = _pairs
+
+RESULTS = config["results_dir"]
+ANNEAL = config["anneal_dir"]
+FIG = f"{RESULTS}/figures"
+EXP = f"{ANNEAL}/experiments"
+
+SEEDS = int(config.get("cutest_seeds", 3))
+SHARDS = int(config.get("cutest_shards", 1))
+DIM_CAP = int(config.get("cutest_dim_cap", 50))
+MAX_PROBLEMS = config.get("cutest_max_problems", None)
+PER_PROBLEM_TIMEOUT = int(config.get("cutest_per_problem_timeout", 180))
+MAX_TIMEOUTS_PER_TARGET = int(config.get("cutest_max_timeouts_per_target", 0))
+N_EPOCHS = int(config.get("cutest_n_epochs", 30))
+K_FIXED = int(config.get("cutest_k_fixed", 200))
+FIGURE_DRIVERS = config.get(
+    "cutest_figure_drivers",
+    "classical,bayesian_mixing_sa,mcmc_sa_budgeted,mcmc_sa_sparse_budgeted,"
+    "pt_sa_budgeted,bgsa,bgsa_auto",
+)
+SURROGATE_DIM = int(config.get("surrogate_dim_threshold", 0))
+SURROGATE_K = int(config.get("surrogate_k", 4))
+SURROGATE_DEGREE = int(config.get("surrogate_degree", 6))
+SOTA_MANIFEST = config.get("sota_manifest", "config/toms_cutest_manifest.csv")
+SOTA_SEEDS = int(config.get("sota_seeds", 3))
+SOTA_SHARDS = int(config.get("sota_shards", 1))
+SOTA_DIM_CAP = int(config.get("sota_dim_cap", 30))
+SOTA_MAX_PROBLEMS = int(config.get("sota_max_problems", 60))
+SOTA_BUDGET = int(config.get("sota_budget", 8000))
+SOTA_METHODS = str(config.get("sota_methods", "portfolio,cma_es,classical"))
+EXP_SAMPLES = int(config.get("exp_samples", 200_000))
+EXP_SEEDS = int(config.get("exp_trajectory_seeds", 32))
+TRAJ_CHECK = "--check" if config.get("trajectory_check", True) else ""
+PY = f"PYTHONPATH={ANNEAL} python"
+
+
+def _maybe(flag, value):
+    return f"{flag} {value}" if value not in (None, "") else ""
+
+
+def surface_con(wildcards):
+    for cell in config["surfaces"]["cells"]:
+        if cell["slab"] == wildcards.slab and cell["adsorbate"] == wildcards.adsorbate:
+            return cell["con"]
+    raise ValueError(f"no surface fixture for {wildcards.slab} {wildcards.adsorbate}")
+
+
+def _config_path(path):
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        return candidate.as_posix()
+    return candidate.resolve().relative_to(Path.cwd().resolve()).as_posix()
+
+
+CONFIG_FILES = [_config_path(path) for path in workflow.configfiles]
+CONFIG_ARGS = " ".join(f"--configfile {path}" for path in CONFIG_FILES)
+
+
+def active_count(count):
+    if config.get("campaign_smoke"):
+        return 1
+    return int(count)
+
+
+def seed_values(first, count):
+    start = int(first)
+    return [str(start + offset) for offset in range(active_count(count))]
+
+
+def index_values(count):
+    return [f"{offset:04d}" for offset in range(active_count(count))]
+
+
+def _alternation(values):
+    return "|".join(str(value) for value in values)
+
+
+LJ_SYSTEM_RE = _alternation(sorted(config["lj"]["systems"]))
+LJ_PRESET_RE = _alternation(config["lj"]["presets"])
+MORSE_RHO_RE = _alternation(config["morse"]["rhos"])
+MORSE_SIZE_RE = _alternation(config["morse"]["sizes"])
+METAL_RE = _alternation(sorted(config["metals"]["systems"]))
+SURFACE_SLAB_RE = _alternation(
+    sorted({cell["slab"] for cell in config["surfaces"]["cells"]})
+)
+SURFACE_ADSORBATE_RE = _alternation(
+    sorted({cell["adsorbate"] for cell in config["surfaces"]["cells"]})
+)
+MOLECULAR_RE = _alternation(sorted(config["molecular"]["systems"]))
+COMPETITOR_RE = _alternation(item["name"] for item in config["competitors"]["methods"])
+COMPETITOR_SYSTEM_RE = _alternation(config["competitors"]["systems"])
+GOFEE_RE = _alternation(config["gofee"]["systems"])
+ENTROPY_SYSTEM_RE = _alternation(sorted(config["entropy"]["systems"]))
+ENTROPY_ARM_RE = _alternation(config["entropy"]["arms"])
+ABLATION_MECHANISM_RE = _alternation(config["ablations"]["mechanisms"])
+ABLATION_ARM_RE = _alternation(config["ablations"]["arms"])
+ABLATION_SYSTEM_RE = _alternation(config["ablations"]["systems"])
+ENSEMBLE_SYSTEM_RE = _alternation(config["ensemble"]["systems"])
+ENSEMBLE_ARM_RE = _alternation(config["ensemble"]["arms"])
+OCCUPANCY_RE = _alternation(config["occupancy"]["systems"])
+
+
+def campaign_seal_paths():
+    return [
+        f"{RESULTS}/campaigns/{item['campaign']}/{item['execution']}/SHA256SUMS"
+        for item in config["campaign_pairs"]
+    ]
+
+
+def lj_seal_paths():
+    paths = []
+    for system, block in config["lj"]["systems"].items():
+        for preset in config["lj"]["presets"]:
+            for seed in seed_values(block["seed_first"], block["seed_count"]):
+                paths.append(f"{RESULTS}/lj/{system}/{preset}/seed-{seed}/SHA256SUMS")
+    return paths
+
+
+def morse_seal_paths():
+    paths = []
+    first = config["morse"]["seed_first"]
+    count = config["morse"]["seed_count"]
+    for rho in config["morse"]["rhos"]:
+        for size in config["morse"]["sizes"]:
+            for seed in seed_values(first, count):
+                paths.append(
+                    f"{RESULTS}/morse/rho-{rho}/n{size}/seed-{seed}/SHA256SUMS"
+                )
+    return paths
+
+
+def metal_seal_paths():
+    paths = []
+    first = config["metals"]["seed_first"]
+    count = config["metals"]["seed_count"]
+    for system in config["metals"]["systems"]:
+        for seed in seed_values(first, count):
+            paths.append(f"{RESULTS}/metals/{system}/seed-{seed}/SHA256SUMS")
+    return paths
+
+
+def surface_seal_paths():
+    paths = []
+    first = config["surfaces"]["seed_first"]
+    count = config["surfaces"]["seed_count"]
+    for cell in config["surfaces"]["cells"]:
+        for seed in seed_values(first, count):
+            paths.append(
+                f"{RESULTS}/surfaces/{cell['slab']}/{cell['adsorbate']}/seed-{seed}/SHA256SUMS"
+            )
+    return paths
+
+
+def molecular_seal_paths():
+    paths = []
+    count = config["molecular"]["ensemble_count"]
+    for system in config["molecular"]["systems"]:
+        for kind in ("anneal", "crest"):
+            for index in index_values(count):
+                paths.append(
+                    f"{RESULTS}/molecular/{system}/{kind}/ensemble-{index}/SHA256SUMS"
+                )
+    return paths
+
+
+def competitor_seal_paths():
+    paths = []
+    first = config["competitors"]["seed_first"]
+    count = config["competitors"]["seed_count"]
+    for method in config["competitors"]["methods"]:
+        for system in config["competitors"]["systems"]:
+            for seed in seed_values(first, count):
+                paths.append(
+                    f"{RESULTS}/competitors/{method['name']}/{system}/seed-{seed}/SHA256SUMS"
+                )
+    return paths
+
+
+def gofee_seal_paths():
+    paths = []
+    for system in config["gofee"]["systems"]:
+        for seed in seed_values(
+            config["gofee"]["seed_first"], config["gofee"]["seed_count"]
+        ):
+            paths.append(f"{RESULTS}/gofee/{system}/seed-{seed}/SHA256SUMS")
+    return paths
+
+
+def entropy_seal_paths():
+    paths = []
+    for system, block in config["entropy"]["systems"].items():
+        for preset in config["entropy"]["presets"]:
+            for arm in config["entropy"]["arms"]:
+                for seed in seed_values(block["seed_first"], block["seed_count"]):
+                    paths.append(
+                        f"{RESULTS}/entropy/{system}/{preset}/{arm}/seed-{seed}/SHA256SUMS"
+                    )
+    return paths
+
+
+def ablation_seal_paths():
+    paths = []
+    for mechanism in config["ablations"]["mechanisms"]:
+        for system in config["ablations"]["systems"]:
+            for arm in config["ablations"]["arms"]:
+                for index in index_values(config["ablations"]["index_count"]):
+                    paths.append(
+                        f"{RESULTS}/ablation/{mechanism}/{system}/{arm}/index-{index}/SHA256SUMS"
+                    )
+    return paths
+
+
+def ensemble_seal_paths():
+    paths = []
+    for system in config["ensemble"]["systems"]:
+        for arm in config["ensemble"]["arms"]:
+            for index in index_values(config["ensemble"]["index_count"]):
+                paths.append(
+                    f"{RESULTS}/ensemble/{system}/{arm}/index-{index}/SHA256SUMS"
+                )
+    return paths
+
+
+def occupancy_seal_paths():
+    paths = []
+    for system in config["occupancy"]["systems"]:
+        for index in index_values(config["occupancy"]["index_count"]):
+            paths.append(f"{RESULTS}/occupancy/{system}/index-{index}/SHA256SUMS")
+    return paths
+
+
+def search_targets():
+    return (
+        lj_seal_paths()
+        + morse_seal_paths()
+        + metal_seal_paths()
+        + surface_seal_paths()
+        + molecular_seal_paths()
+        + competitor_seal_paths()
+        + gofee_seal_paths()
+        + entropy_seal_paths()
+        + ablation_seal_paths()
+        + ensemble_seal_paths()
+        + occupancy_seal_paths()
+    )
+
+
+def paper_committed_targets():
+    return campaign_seal_paths() + [
+        f"{RESULTS}/status/SHA256SUMS",
+        f"{RESULTS}/gofee/summary/SHA256SUMS",
+        f"{RESULTS}/entropy/summary/SHA256SUMS",
+        f"{RESULTS}/paper/SHA256SUMS",
+        f"{RESULTS}/paper/MANIFEST.txt",
+    ]
+
+
+def algebraic_targets():
+    return [
+        f"{RESULTS}/proofs.txt",
+        f"{RESULTS}/contracts.txt",
+        f"{RESULTS}/repro_tests.txt",
+        f"{RESULTS}/PROVENANCE.txt",
+        f"{RESULTS}/d1_d7_derivations.txt",
+        f"{RESULTS}/derivations.txt",
+        f"{RESULTS}/tla.txt",
+        f"{RESULTS}/exp1_underflow.csv",
+        f"{RESULTS}/exp2_cancellation.csv",
+        f"{RESULTS}/exp3_trajectory.csv",
+        f"{RESULTS}/exp4_compensated.csv",
+        f"{RESULTS}/trajectory_summary.txt",
+        f"{RESULTS}/cutest_summary.csv",
+        f"{RESULTS}/sota_full.csv",
+        f"{RESULTS}/sota_summary.txt",
+        f"{RESULTS}/sota_table.csv",
+        f"{RESULTS}/sota_table.org",
+        f"{RESULTS}/sota_table.tex",
+        f"{FIG}/cutest_performance_profile.png",
+        f"{FIG}/cutest_data_profile.png",
+        f"{FIG}/cutest_pareto.png",
+        f"{RESULTS}/MANIFEST.txt",
+    ]
+
+
+def manifest_inputs():
+    seals = [
+        f"{RESULTS}/status/SHA256SUMS",
+        f"{RESULTS}/gofee/summary/SHA256SUMS",
+        f"{RESULTS}/entropy/summary/SHA256SUMS",
+        f"{RESULTS}/paper/SHA256SUMS",
+        f"{RESULTS}/paper/MANIFEST.txt",
+        f"{RESULTS}/campaigns/water-v7/water_v7_bootstrap/SHA256SUMS",
+    ]
+    return [
+        path for path in algebraic_targets() if Path(path).name != "MANIFEST.txt"
+    ] + seals
+
+
+def provenance_inputs():
+    return [
+        f"{RESULTS}/campaigns/water-v7/water_v7_bootstrap/SHA256SUMS",
+        f"{RESULTS}/gofee/summary/SHA256SUMS",
+        f"{RESULTS}/entropy/summary/SHA256SUMS",
+        f"{RESULTS}/paper/SHA256SUMS",
+    ]

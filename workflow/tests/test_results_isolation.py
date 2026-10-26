@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_cutest_shard_caches_follow_configured_results_directory():
-    snakefile = (ROOT / "workflow" / "Snakefile").read_text(encoding="utf-8")
+    snakefile = (ROOT / "workflow" / "rules" / "cutest.smk").read_text(encoding="utf-8")
 
     assert 'f"{RESULTS}/shards/.cache-{w.i}"' in snakefile
     assert 'f"{RESULTS}/sota-shards/.cache-{w.i}"' in snakefile

@@ -5,7 +5,8 @@
 executor: slurm
 jobs: 7
 latency-wait: 30
-restart-times: 1
+restart-times: 0
+slurm-no-requeue: true
 rerun-incomplete: true
 printshellcmds: true
 keep-going: true
@@ -35,3 +36,52 @@ set-resources:
     mem_mb: 5000
     tasks: 1
     cpus_per_task: 4
+  lj_cell:
+    runtime: 1440
+    mem_mb: 4000
+    cpus_per_task: 1
+  morse_cell:
+    runtime: 1440
+    mem_mb: 4000
+    cpus_per_task: 1
+  metal_cell:
+    runtime: 1440
+    mem_mb: 4000
+    cpus_per_task: 1
+  surface_cell:
+    runtime: 1440
+    mem_mb: 4000
+    cpus_per_task: 1
+  competitor_cell:
+    runtime: 1440
+    mem_mb: 4000
+    cpus_per_task: 1
+  gofee_cell:
+    runtime: 1440
+    mem_mb: 4000
+    cpus_per_task: 1
+  entropy_cell:
+    runtime: 1440
+    mem_mb: 4000
+    cpus_per_task: 1
+  ablation:
+    runtime: 1440
+    mem_mb: 4000
+    cpus_per_task: 1
+  lj_ensemble:
+    slurm_partition: long
+    runtime: 2880
+    mem_mb: 16000
+    cpus_per_task: 1
+  water_anneal:
+    runtime: 1440
+    mem_mb: 4000
+    cpus_per_task: 1
+  water_crest:
+    runtime: 1440
+    mem_mb: 4000
+    cpus_per_task: 1
+  repro_campaign_execution:
+    runtime: 2880
+    mem_mb: 16000
+    cpus_per_task: 8

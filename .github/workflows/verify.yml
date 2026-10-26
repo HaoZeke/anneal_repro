@@ -25,5 +25,22 @@ jobs:
           locked: true
           environments: default
 
+      - name: Check Snakefile formatting
+        run: pixi run -e default snakefmt --check workflow
+
+      - name: Lint the workflow
+        run: pixi run -e default snakemake --lint --configfile config/smoke.yaml
+
+      - name: Validate the campaign schema
+        run: |
+          pixi run -e default python -m workflow.scripts.validate_config
+          pixi run -e default python -m workflow.scripts.validate_config --smoke
+
+      - name: Dry-run the whole DAG
+        run: pixi run -e default snakemake -n --cores 1 everything --configfile config/smoke.yaml
+
+      - name: Smoke the committed water-v7 summary
+        run: pixi run -e default snakemake --cores 1 smoke --configfile config/smoke.yaml
+
       - name: Verify workflow contracts
         run: pixi run -e default python -m pytest -q workflow/tests

@@ -29,6 +29,16 @@ def test_source_tree_digest_is_order_independent_and_content_sensitive(tmp_path)
     assert digest_c != digest_a
 
 
+def test_provenance_does_not_record_a_node_name():
+    source = Path(__file__).resolve().parents[1] / "scripts" / "write_provenance.py"
+    text = source.read_text(encoding="utf-8")
+    assert "platform.platform" not in text
+    assert "platform.node" not in text
+    assert "uname.nodename" not in text
+    assert "kernel=" in text
+    assert "machine=" in text
+
+
 def test_source_tree_digest_ignores_generated_cache_files(tmp_path):
     source = tmp_path / "anneal" / "experiments"
     source.mkdir(parents=True)

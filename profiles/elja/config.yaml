@@ -1,4 +1,4 @@
-# Snakemake profile for elja.hi.is.
+# Snakemake profile for the elja Slurm partition.
 #
 # The CUTEst shards are the expensive cells, so they go through Slurm.
 # Proofs, summaries, plots, and manifests stay local because they are short
@@ -6,7 +6,8 @@
 executor: slurm
 jobs: 16
 latency-wait: 30
-restart-times: 1
+restart-times: 0
+slurm-no-requeue: true
 rerun-incomplete: true
 printshellcmds: true
 keep-going: true
@@ -45,3 +46,52 @@ set-resources:
     cpus_per_task: 1
     mem_mb: 0
     slurm_extra: --hint=nomultithread
+  lj_cell:
+    runtime: 1440
+    mem_mb: 8000
+    cpus_per_task: 1
+  morse_cell:
+    runtime: 1440
+    mem_mb: 8000
+    cpus_per_task: 1
+  metal_cell:
+    runtime: 1440
+    mem_mb: 8000
+    cpus_per_task: 1
+  surface_cell:
+    runtime: 1440
+    mem_mb: 8000
+    cpus_per_task: 1
+  competitor_cell:
+    runtime: 1440
+    mem_mb: 8000
+    cpus_per_task: 1
+  gofee_cell:
+    runtime: 1440
+    mem_mb: 8000
+    cpus_per_task: 1
+  entropy_cell:
+    runtime: 1440
+    mem_mb: 8000
+    cpus_per_task: 1
+  ablation:
+    runtime: 2880
+    mem_mb: 16000
+    cpus_per_task: 5
+  lj_ensemble:
+    slurm_partition: s-normal
+    runtime: 2880
+    mem_mb: 16000
+    cpus_per_task: 5
+  water_anneal:
+    runtime: 2880
+    mem_mb: 16000
+    cpus_per_task: 1
+  water_crest:
+    runtime: 2880
+    mem_mb: 16000
+    cpus_per_task: 1
+  repro_campaign_execution:
+    runtime: 2880
+    mem_mb: 16000
+    cpus_per_task: 8

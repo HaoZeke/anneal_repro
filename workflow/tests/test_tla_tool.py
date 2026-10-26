@@ -14,5 +14,7 @@ def test_tla_checker_is_pinned_in_deposit():
 
 def test_workflow_does_not_fetch_mutable_tla_nightly():
     snakefile = (ROOT / "workflow" / "Snakefile").read_text()
+    rules = (ROOT / "workflow" / "rules" / "proofs.smk").read_text()
     assert "nightly.tlapl.us" not in snakefile
-    assert "tools/tla2tools-1.7.4.jar" in snakefile
+    assert "nightly.tlapl.us" not in rules
+    assert "tools/tla2tools-1.7.4.jar" in rules

@@ -48,6 +48,8 @@ seeds and failure-aware average ranks. The shard combiner rejects incomplete mat
 duplicates, and cells outside the declared manifest product. The default output
 directory is =results/=.
 
+How to lint, dry-run, and smoke the workflow is in =docs/running.md=.
+
 * Quick start (heavy builder)
 #+begin_src bash
 cd /path/to/anneal_repro

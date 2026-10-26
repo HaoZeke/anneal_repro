@@ -1,393 +1,122 @@
 # -*- mode: snakemake; -*-
-"""Reproduce proofs, contract tests, benchmarks, tables, and figures."""
+"""Reproduce the anneal JCC benchmarks from sealed rule outputs.
 
-import os
-from pathlib import Path
-
-
-ROOT = Path(os.getcwd())
-ANNEAL = Path(config.get("anneal_dir", "anneal")).resolve()
-EXP = ANNEAL / "experiments"
-RESULTS = Path(config.get("results_dir", "results"))
-FIG = RESULTS / "figures"
-CAMPAIGN_CONFIG = Path(config.get("campaign_config", "config/config.yaml"))
-
-SEEDS = int(config.get("cutest_seeds", 3))
-SHARDS = int(config.get("cutest_shards", 1))
-DIM_CAP = int(config.get("cutest_dim_cap", 50))
-MAX_PROBLEMS = config.get("cutest_max_problems", None)
-PER_PROBLEM_TIMEOUT = int(config.get("cutest_per_problem_timeout", 180))
-MAX_TIMEOUTS_PER_TARGET = int(config.get("cutest_max_timeouts_per_target", 0))
-N_EPOCHS = int(config.get("cutest_n_epochs", 30))
-K_FIXED = int(config.get("cutest_k_fixed", 200))
-FIGURE_DRIVERS = config.get(
-    "cutest_figure_drivers",
-    "classical,bayesian_mixing_sa,mcmc_sa_budgeted,mcmc_sa_sparse_budgeted,"
-    "pt_sa_budgeted,bgsa,bgsa_auto",
-)
-SURROGATE_DIM = int(config.get("surrogate_dim_threshold", 0))
-SURROGATE_K = int(config.get("surrogate_k", 4))
-SURROGATE_DEGREE = int(config.get("surrogate_degree", 6))
-
-SOTA_MANIFEST = Path(config.get("sota_manifest", "config/toms_cutest_manifest.csv"))
-SOTA_SEEDS = int(config.get("sota_seeds", 3))
-SOTA_SHARDS = int(config.get("sota_shards", 1))
-SOTA_DIM_CAP = int(config.get("sota_dim_cap", 30))
-SOTA_MAX_PROBLEMS = int(config.get("sota_max_problems", 60))
-SOTA_BUDGET = int(config.get("sota_budget", 8000))
-SOTA_METHODS = str(config.get("sota_methods", "portfolio,cma_es,classical"))
-
-EXP_SAMPLES = int(config.get("exp_samples", 200_000))
-EXP_SEEDS = int(config.get("exp_trajectory_seeds", 32))
-TRAJ_CHECK = "--check" if config.get("trajectory_check", True) else ""
-PY = f"PYTHONPATH={ANNEAL} python"
+Per-rule conda environments are not used. The Pixi lock is the environment
+(Snakemake issue 3915). A short run block keeps lint satisfied without a
+second solver.
+"""
 
 
-def _maybe(flag, value):
-    return f"{flag} {value}" if value not in (None, "") else ""
+configfile: "config/config.yaml"
+configfile: "config/benchmarks.yaml"
+
+
+include: "rules/common.smk"
 
 
 rule all:
     input:
-        RESULTS / "proofs.txt",
-        RESULTS / "contracts.txt",
-        RESULTS / "repro_tests.txt",
-        RESULTS / "PROVENANCE.txt",
-        RESULTS / "d1_d7_derivations.txt",
-        RESULTS / "derivations.txt",
-        RESULTS / "tla.txt",
-        RESULTS / "exp1_underflow.csv",
-        RESULTS / "exp2_cancellation.csv",
-        RESULTS / "exp3_trajectory.csv",
-        RESULTS / "exp4_compensated.csv",
-        RESULTS / "trajectory_summary.txt",
-        RESULTS / "cutest_summary.csv",
-        RESULTS / "sota_full.csv",
-        RESULTS / "sota_summary.txt",
-        RESULTS / "sota_table.csv",
-        RESULTS / "sota_table.org",
-        RESULTS / "sota_table.tex",
-        FIG / "cutest_performance_profile.png",
-        FIG / "cutest_data_profile.png",
-        FIG / "cutest_pareto.png",
-        RESULTS / "MANIFEST.txt",
+        algebraic_targets(),
+        paper_committed_targets(),
 
 
-localrules:
-    proofs,
-    repro_tests,
-    provenance,
-    d1_d7_derivations,
-    derivations,
-    tla,
-    exp1,
-    exp2,
-    exp3,
-    exp4,
-    trajectory_summary,
-    cutest_combine,
-    cutest_summary,
-    cutest_figures,
-    sota_combine,
-    sota_summary,
-    sota_table,
-    manifest,
-
-
-rule proofs:
-    output:
-        RESULTS / "proofs.txt",
-    shell:
-        """
-        mkdir -p {RESULTS}
-        cd {ANNEAL}
-        PYTHONPATH=. pytest proofs/tests/ -q | tee {ROOT}/{output}
-        for t in thm1_bsa_visit thm2_fsa_visit thm3_metropolis thm4_log_cool; do
-          PYTHONPATH=. python proofs/$t.py | tee -a {ROOT}/{output}
-        done
-        """
-
-
-rule contracts:
-    output:
-        RESULTS / "contracts.txt",
-    shell:
-        """
-        mkdir -p {RESULTS}
-        cd {ANNEAL}
-        cargo test --test compile_contracts --test sampler_support \
-          --test sweep_catches_buggy_accept --test variant_checked -- --nocapture \
-          | tee {ROOT}/{output}
-        """
-
-
-rule repro_tests:
-    output:
-        RESULTS / "repro_tests.txt",
-    shell:
-        "mkdir -p {RESULTS} && python -m pytest workflow/tests -q | tee {output}"
-
-
-rule provenance:
+rule smoke:
     input:
-        "pixi.toml",
-        "pixi.lock",
-        CAMPAIGN_CONFIG,
-        SOTA_MANIFEST,
-        "config/toms_cutest_census.csv",
-        "anneal/Cargo.toml",
-        "anneal/Cargo.lock",
-        "anneal/.gitrepo",
-    output:
-        RESULTS / "PROVENANCE.txt",
-    shell:
-        "python workflow/scripts/write_provenance.py --root {ROOT} "
-        "--config {CAMPAIGN_CONFIG} --out {output}"
+        paper_committed_targets(),
 
 
-rule d1_d7_derivations:
-    output:
-        RESULTS / "d1_d7_derivations.txt",
-    shell:
-        """
-        mkdir -p {RESULTS}
-        cd {ANNEAL}
-        : > {ROOT}/{output}
-        for d in d1_independence_bound d2_gle_stationarity \
-                 d3_portfolio_convergence d4_thompson_allocation \
-                 d5_endgame_switch d6_annealed_descent_scaling \
-                 d7_budgeted_escape_window; do
-          echo "=== $d ===" | tee -a {ROOT}/{output}
-          PYTHONPATH=. python proofs/$d.py | tee -a {ROOT}/{output}
-        done
-        """
-
-
-rule derivations:
-    output:
-        RESULTS / "derivations.txt",
-    shell:
-        """
-        mkdir -p {RESULTS}
-        cd {ANNEAL}
-        : > {ROOT}/{output}
-        for d in tensor_surrogate_derivation tensor_surrogate_theory colored_noise_sampling; do
-          echo "=== $d ===" | tee -a {ROOT}/{output}
-          PYTHONPATH=. python experiments/$d.py | tee -a {ROOT}/{output}
-        done
-        """
-
-
-rule tla:
+rule everything:
     input:
-        ROOT / "tools" / "tla2tools-1.7.4.jar",
-    output:
-        RESULTS / "tla.txt",
-    shell:
-        """
-        mkdir -p {RESULTS}
-        cd {ANNEAL}
-        java -cp {ROOT}/tools/tla2tools-1.7.4.jar tlc2.TLC tla/Workflow.tla \
-          -config tla/small.cfg -workers auto -depth 30 | tee {ROOT}/{output}
-        """
+        algebraic_targets(),
+        paper_committed_targets(),
+        search_targets(),
 
 
-rule exp1:
-    output:
-        RESULTS / "exp1_underflow.csv",
-    shell:
-        "mkdir -p {RESULTS} && {PY} {EXP}/exp1_underflow.py --out {output} --samples {EXP_SAMPLES} --check"
-
-
-rule exp2:
-    output:
-        RESULTS / "exp2_cancellation.csv",
-    shell:
-        "mkdir -p {RESULTS} && {PY} {EXP}/exp2_cancellation.py --out {output} --check"
-
-
-rule exp3:
-    output:
-        RESULTS / "exp3_trajectory.csv",
-    shell:
-        "mkdir -p {RESULTS} && {PY} {EXP}/exp3_trajectory_bias.py --out {output} --seeds {EXP_SEEDS}"
-
-
-rule exp4:
-    output:
-        RESULTS / "exp4_compensated.csv",
-    shell:
-        "mkdir -p {RESULTS} && {PY} {EXP}/exp4_compensated.py --out {output} --seeds {EXP_SEEDS}"
-
-
-rule trajectory_summary:
+rule campaigns:
     input:
-        RESULTS / "exp4_compensated.csv",
-    output:
-        RESULTS / "trajectory_summary.txt",
-    shell:
-        "{PY} {EXP}/scripts/exp3_summary.py {input} {TRAJ_CHECK} | tee {output}"
+        campaign_seal_paths(),
 
 
-rule cutest_shard:
-    output:
-        RESULTS / "shards" / "cutest_shard_{i}.csv",
-    params:
-        cache=lambda w: f"{RESULTS}/shards/.cache-{w.i}",
-        maxp=_maybe("--max-problems", MAX_PROBLEMS),
-        maxt=(
-            f"--max-timeouts-per-target {MAX_TIMEOUTS_PER_TARGET}"
-            if MAX_TIMEOUTS_PER_TARGET > 0 else ""
-        ),
-        surrogate=(
-            f"--reduce --surrogate-dim-threshold {SURROGATE_DIM} "
-            f"--surrogate-k {SURROGATE_K} --surrogate-degree {SURROGATE_DEGREE}"
-            if SURROGATE_DIM > 0 else ""
-        ),
-    shell:
-        """
-        mkdir -p {RESULTS}/shards {ROOT}/{params.cache}
-        cd {ANNEAL}
-        PYTHONPATH={ANNEAL} python {EXP}/scripts/run_cutest_full_suite.py \
-          --out {ROOT}/{output} --seeds {SEEDS} --dim-cap {DIM_CAP} \
-          --pycutest-cache {ROOT}/{params.cache} \
-          --per-problem-timeout {PER_PROBLEM_TIMEOUT} --n-epochs {N_EPOCHS} \
-          --k-fixed {K_FIXED} --shard-count {SHARDS} --shard-index {wildcards.i} \
-          --evict-cache {params.maxp} {params.maxt} {params.surrogate}
-        """
-
-
-rule cutest_combine:
+rule lj:
     input:
-        expand(str(RESULTS / "shards" / "cutest_shard_{i}.csv"), i=range(SHARDS)),
-    output:
-        RESULTS / "cutest_full.csv",
-    shell:
-        "PYTHONPATH={ANNEAL} python {EXP}/scripts/combine_cutest_shards.py {input} --out {output}"
+        lj_seal_paths(),
 
 
-rule cutest_summary:
+rule morse:
     input:
-        csv=RESULTS / "cutest_full.csv",
-    output:
-        summary=RESULTS / "cutest_summary.csv",
-    shell:
-        """
-        cd {ANNEAL}
-        PYTHONPATH={ANNEAL} python {EXP}/scripts/summarize_cutest_benchmarks.py \
-          {ROOT}/{input.csv} --out {ROOT}/{output.summary}
-        """
+        morse_seal_paths(),
 
 
-rule cutest_figures:
+rule metals:
     input:
-        csv=RESULTS / "cutest_full.csv",
-    output:
-        performance=FIG / "cutest_performance_profile.png",
-        data=FIG / "cutest_data_profile.png",
-        pareto=FIG / "cutest_pareto.png",
-    params:
-        scratch=str(FIG / ".cutest-render"),
-    shell:
-        """
-        mkdir -p {params.scratch}
-        cd {ANNEAL}
-        PYTHONPATH={ANNEAL} python {EXP}/scripts/render_plots.py \
-          {ROOT}/{input.csv} {ROOT}/{params.scratch} --drivers {FIGURE_DRIVERS}
-        cp {ROOT}/{params.scratch}/performance_profile.png {ROOT}/{output.performance}
-        cp {ROOT}/{params.scratch}/data_profile.png {ROOT}/{output.data}
-        cp {ROOT}/{params.scratch}/pareto.png {ROOT}/{output.pareto}
-        """
+        metal_seal_paths(),
 
 
-def anneal_vendor_pin() -> str:
-    """Vendored anneal commit from anneal/.gitrepo; shard results depend on it."""
-    gitrepo = Path(config.get("anneal_dir", "anneal")) / ".gitrepo"
-    try:
-        for line in gitrepo.read_text().splitlines():
-            line = line.strip()
-            if line.startswith("commit ="):
-                return line.split("=", 1)[1].strip()
-    except OSError:
-        pass
-    return "unpinned"
-
-
-rule sota_shard:
-    output:
-        RESULTS / "sota-shards" / "sota_shard_{i}.csv",
-    params:
-        cache=lambda w: f"{RESULTS}/sota-shards/.cache-{w.i}",
-        vendor_pin=anneal_vendor_pin(),
-    shell:
-        """
-        mkdir -p {RESULTS}/sota-shards {ROOT}/{params.cache}
-        cd {ANNEAL}
-        PYTHONPATH={ANNEAL} python {EXP}/scripts/sota_cutest.py \
-          --out {ROOT}/{output} --seeds {SOTA_SEEDS} --dim-cap {SOTA_DIM_CAP} \
-          --max-problems {SOTA_MAX_PROBLEMS} --budget {SOTA_BUDGET} \
-          --bench-root {ANNEAL} --pycutest-cache {ROOT}/{params.cache} \
-          --problem-manifest {ROOT}/{SOTA_MANIFEST} --methods {SOTA_METHODS} \
-          --shard-count {SOTA_SHARDS} --shard-index {wildcards.i}
-        """
-
-
-rule sota_combine:
+rule surfaces:
     input:
-        expand(str(RESULTS / "sota-shards" / "sota_shard_{i}.csv"), i=range(SOTA_SHARDS)),
-    output:
-        RESULTS / "sota_full.csv",
-    shell:
-        "PYTHONPATH={ANNEAL} python workflow/scripts/combine_sota_shards.py {input} "
-        "--out {output} --manifest {SOTA_MANIFEST} --methods {SOTA_METHODS} "
-        "--seeds {SOTA_SEEDS} --max-problems {SOTA_MAX_PROBLEMS}"
+        surface_seal_paths(),
 
 
-rule sota_summary:
+rule molecular:
     input:
-        RESULTS / "sota_full.csv",
-    output:
-        RESULTS / "sota_summary.txt",
-    shell:
-        "PYTHONPATH={ANNEAL} python {ANNEAL}/experiments/scripts/summarize_sota.py {input} | tee {output}"
+        molecular_seal_paths(),
 
 
-rule sota_table:
+rule competitors:
     input:
-        RESULTS / "sota_full.csv",
-    output:
-        csv=RESULTS / "sota_table.csv",
-        org=RESULTS / "sota_table.org",
-        tex=RESULTS / "sota_table.tex",
-    shell:
-        "PYTHONPATH={ANNEAL} python workflow/scripts/write_sota_table.py {input} "
-        "--out-csv {output.csv} --out-org {output.org} --out-tex {output.tex}"
+        competitor_seal_paths(),
 
 
-rule manifest:
+rule gofee:
     input:
-        RESULTS / "proofs.txt",
-        RESULTS / "contracts.txt",
-        RESULTS / "repro_tests.txt",
-        RESULTS / "PROVENANCE.txt",
-        RESULTS / "d1_d7_derivations.txt",
-        RESULTS / "derivations.txt",
-        RESULTS / "tla.txt",
-        RESULTS / "exp1_underflow.csv",
-        RESULTS / "exp2_cancellation.csv",
-        RESULTS / "exp3_trajectory.csv",
-        RESULTS / "exp4_compensated.csv",
-        RESULTS / "trajectory_summary.txt",
-        RESULTS / "cutest_summary.csv",
-        RESULTS / "sota_full.csv",
-        RESULTS / "sota_summary.txt",
-        RESULTS / "sota_table.csv",
-        RESULTS / "sota_table.org",
-        RESULTS / "sota_table.tex",
-        FIG / "cutest_performance_profile.png",
-        FIG / "cutest_data_profile.png",
-        FIG / "cutest_pareto.png",
-    output:
-        RESULTS / "MANIFEST.txt",
-    shell:
-        "cd {RESULTS} && sha256sum $(find . -type f -not -name MANIFEST.txt | sort) > MANIFEST.txt"
+        gofee_seal_paths(),
+        f"{RESULTS}/gofee/summary/SHA256SUMS",
+
+
+rule entropy:
+    input:
+        entropy_seal_paths(),
+        f"{RESULTS}/entropy/summary/SHA256SUMS",
+
+
+rule ablations:
+    input:
+        ablation_seal_paths(),
+
+
+rule ensemble:
+    input:
+        ensemble_seal_paths(),
+
+
+rule occupancy:
+    input:
+        occupancy_seal_paths(),
+
+
+rule paper:
+    input:
+        f"{RESULTS}/paper/SHA256SUMS",
+        f"{RESULTS}/paper/MANIFEST.txt",
+
+
+include: "rules/proofs.smk"
+include: "rules/cutest.smk"
+include: "rules/lj.smk"
+include: "rules/morse.smk"
+include: "rules/metals.smk"
+include: "rules/surfaces.smk"
+include: "rules/molecular.smk"
+include: "rules/competitors.smk"
+include: "rules/ablations.smk"
+include: "rules/paper.smk"
+
+
+module repro:
+    snakefile:
+        "rules/repro.smk"
+    config:
+        config
+
+
+use rule * from repro as repro_*
