@@ -2,6 +2,7 @@ rule build_water_env:
     input:
         "workflow/molecular/build_water_env.sh",
         "workflow/molecular/crest-tblite-link.patch",
+        "workflow/molecular/crest-ancopt-format.patch",
         "workflow/molecular/rgpot_tblite.c",
         "workflow/molecular/ira-82f278c6.patch",
         "workflow/molecular/water-36086.patch",

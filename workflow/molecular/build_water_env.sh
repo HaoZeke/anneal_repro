@@ -7,7 +7,8 @@
 # water.xyz bytes are not in the handoff. The script says so in
 # ENVIRONMENT.txt and does not call the result verified-from-handoff.
 set -euo pipefail
-dest=$1
+mkdir -p "$1"
+dest=$(cd "$1" && pwd)
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cache=${WATER_CACHE:-$root/results/cache/water}
 mkdir -p "$cache" "$dest/bin" "$dest/lib" "$dest/include"
@@ -18,13 +19,20 @@ anneal_commit=36086e988c5a71c156ffcbde152bf321a6f5ef25
 ira_base=4bb1319042d22181a7d86e342f809c055122865f
 ira_commit=82f278c6cdf8abfafc7d2db85266207661ddaaa1
 patch=$root/workflow/molecular/crest-tblite-link.patch
+format_patch=$root/workflow/molecular/crest-ancopt-format.patch
 ira_patch=$root/workflow/molecular/ira-82f278c6.patch
 engine_src=$root/workflow/molecular/rgpot_tblite.c
 patch_sha=e7db353dc479b43f36b6ee7cbeee0f3049c49c72e28b7cbb3f30198cee7dbc07
+format_sha=38b9c91d643c6b5336b91bbcfe374c6cfa35d0535fa280951e7e49e60cfabc71
 engine_sha=f354ce8aa2f1e6babda5f7c28eafa600b7ece4aecd4b75d6d444e02a1a7aaa82
 got=$(sha256sum "$patch" | awk '{print $1}')
 if [ "$got" != "$patch_sha" ]; then
   echo "crest patch sha256 $got" >&2
+  exit 2
+fi
+got=$(sha256sum "$format_patch" | awk '{print $1}')
+if [ "$got" != "$format_sha" ]; then
+  echo "crest format patch sha256 $got" >&2
   exit 2
 fi
 got=$(sha256sum "$engine_src" | awk '{print $1}')
@@ -117,9 +125,19 @@ fi
 find "$moddir" -name '*.mod' ! -name 'tblite_*' -delete
 find "$cache/tblite/build/subprojects/mctc-lib" -name '*.mod' -exec cp -f {} "$moddir/" \;
 
+# CREST CI at af7eb992 tests GNU Fortran 11 and 12, plus Intel oneAPI
+# 2023.1.0. It does not test 13 or 14. The ancopt and rfo progress lines
+# omit commas that those CI compilers accept and that gfortran 14 rejects
+# at run time. The format patch inserts the commas. A gfortran 13 rebuild
+# would not match that CI matrix and would keep the nonstandard format.
+format_applied=0
+if git -C "$cache/crest" apply --reverse --check --include='src/*' "$format_patch" >/dev/null 2>&1; then
+  format_applied=1
+fi
 if [ ! -x "$cache/crest/build/crest" ]; then
   git -C "$cache/crest" checkout -q --force "$crest_commit"
   git -C "$cache/crest" apply --include='src/*' "$patch"
+  git -C "$cache/crest" apply --include='src/*' "$format_patch"
   # CREST's wrap tracks toml-f at "head", which is not the toml-f tblite
   # fa8a4416 built. The two module files disagree, and gfortran stops.
   # Use tblite's toml-f so one compilation unit can use both.
@@ -143,6 +161,9 @@ if [ ! -x "$cache/crest/build/crest" ]; then
     -DWITH_TBLITE=true \
     -Dc_link_args= \
     -Dfortran_link_args=
+  ninja -j "${WATER_BUILD_JOBS:-2}" -C "$cache/crest/build"
+elif [ "$format_applied" = 0 ]; then
+  git -C "$cache/crest" apply --include='src/*' "$format_patch"
   ninja -j "${WATER_BUILD_JOBS:-2}" -C "$cache/crest/build"
 fi
 cp "$cache/crest/build/crest" "$dest/bin/crest"
@@ -222,6 +243,9 @@ chmod +x "$dest/bin/water_hexamer"
   echo "crest_commit=$crest_commit"
   echo "crest_patch_sha256=$patch_sha"
   echo "crest_patch_apply=git apply --include=src/*"
+  echo "crest_format_patch=workflow/molecular/crest-ancopt-format.patch"
+  echo "crest_format_patch_sha256=$format_sha"
+  echo "crest_format_why=commas in the ancopt and rfo progress formats; CREST CI is gfortran 11 and 12, which accept that Fortran, and gfortran 14 rejects the missing comma"
   echo "crest_toml_f=51a26158c6d52bbc59cb482bdd13f00d7fd032a3"
   echo "crest_toml_f_why=tblite fa8a4416 built this toml-f; CREST's wrap says head and that head does not match"
   echo "crest_ninja_hunk=not applied; it hard-codes the scored gcc 13 and /usr/lib/x86_64-linux-gnu/openblas-pthread link line"
