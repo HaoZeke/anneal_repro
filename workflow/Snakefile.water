@@ -1,0 +1,15 @@
+# Water hexamer head-to-head.
+# This file loads the config, validates the schema, includes the modules,
+# and defines rule all. The search rules live in rules/molecular.smk.
+
+configfile: "config/water_h2h.yaml"
+
+include: "rules/common.smk"
+include: "rules/molecular.smk"
+
+
+rule all:
+    input:
+        f"{config['results_dir']}/analysis.json",
+        f"{config['results_dir']}/hardware-start.json",
+        f"{config['results_dir']}/hardware-end.json",
