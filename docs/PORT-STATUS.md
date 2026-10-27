@@ -156,10 +156,76 @@ either grid: `paper_tables` reads the seals only when `campaign_smoke` is
 false. `entropy_t` uses 48 LJ75 seeds (2000-2047), not the 200-seed
 `lj_cell` matrix. The tolerance is 1e-4 and the ledger is not stopped
 early. `lj_trace` is LJ38 seed 2000, both presets, budget 400000, stopped
-at the deposited minimum plus 0.001.
+at the deposited minimum plus 0.001. The anneal bundle requires
+`36086e988c5a71c156ffcbde152bf321a6f5ef25` and its head is
+`a10c44018a64494f389267ebc4419f361dac970f`. `ljrunner` sha256 is
+`b76ae2e70931c362fdf50bbe42455e04dfd1a0bf5729270044cb80ceff5bc0f4`.
 
-The trace proof and the entropy comparison are filled in after the rules
-run.
+Traced and quiet runs of that binary share the best energy and the calls
+to the hit. Both presets: `best_bits` `c065bdafcfbc75a8`, best
+`-173.9277113610126`, `calls_to_hit` 478, charged 478. The sealed CSV has
+two rows, a `temperature_update` at 390 calls and the stopping `accept` at
+478. Recommended temperature is 0.8. Derived temperature is
+`4.385964912280702e-15`. The unpatched `lj_board` seals for the same two
+seeds also record `calls_to_hit` 478 and best `-173.927711`.
+
+`entropy_t` sealed 864 seeds. The diagnostic comparison has 2736
+mismatched fields against the reference run's per-seed CSVs. Each one is a bug.
+`config_digest` differs on all 864 seeds. `hops` differs on all 864.
+`force_to_hit` differs on 658. `best` differs on 271, outside `5e-13`.
+`hit` differs on 79. `wall_seconds` is not compared. LJ38 seed 2000,
+recommended, fixed: hops reference 6383, rule 4715; digest reference
+`615196dcb5d96b54eb0d4c42c71dfb373ff1ebac211537e381deac6b87aeb6df`, rule
+`da7a6e51c16dbce431d5e43d248a8da6c6ffcc8f86225dad4ff7def1e45646a7`. The
+same seed's entropy arm: hops reference 6113, rule 4715; digest reference
+`fbdeac23cbebc6a1e08110ba046eac78f20ceae3cfc95a70544e10e0e017b0c9`, rule
+`4948be0a447d09ed34e1899e1dd0f6d2f2f36ad47bfdf74fc470390d7610a6f1`. Best
+and `force_to_hit` match on that seed (248 calls).
+
+| system | preset | arm | rule hits | Reference hits | rule PAR-2 | Reference PAR-2 | bug fields |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| LJ38 | recommended | fixed | 72/72 | 72/72 | 1615.902778 | 1514.78 | 166 |
+| LJ38 | recommended | entropy | 72/72 | 72/72 | 1615.902778 | 1514.78 | 166 |
+| LJ38 | derived | fixed | 72/72 | 72/72 | 1722.166667 | 1661.42 | 169 |
+| LJ38 | derived | entropy | 72/72 | 72/72 | 1533.138889 | 1479.79 | 167 |
+| LJ55 | recommended | fixed | 48/48 | 48/48 | 21650.791667 | 25651.54 | 147 |
+| LJ55 | recommended | entropy | 48/48 | 48/48 | 21650.791667 | 24189.31 | 147 |
+| LJ55 | derived | fixed | 48/48 | 48/48 | 35480.416667 | 37398.85 | 146 |
+| LJ55 | derived | entropy | 48/48 | 48/48 | 47680.083333 | 47931.77 | 149 |
+| LJ75 | recommended | fixed | 43/48 | 39/48 | 2011196.770833 | 3158341.00 | 196 |
+| LJ75 | recommended | entropy | 44/48 | 40/48 | 1916205.229167 | 3019679.85 | 197 |
+| LJ75 | derived | fixed | 40/48 | 44/48 | 2654280.250000 | 2141186.81 | 193 |
+| LJ75 | derived | entropy | 43/48 | 41/48 | 2241069.291667 | 2600113.27 | 201 |
+| LJ98 | recommended | fixed | 43/48 | 45/48 | 1913765.958333 | 1898441.25 | 173 |
+| LJ98 | recommended | entropy | 43/48 | 45/48 | 1882446.541667 | 1898441.25 | 173 |
+| LJ98 | derived | fixed | 42/48 | 44/48 | 2483778.291667 | 1694186.21 | 168 |
+| LJ98 | derived | entropy | 39/48 | 46/48 | 2986125.416667 | 1564436.33 | 178 |
+
+Hit bugs, reference then rule: LJ75 derived entropy 2002 F/T, 2003 T/F,
+2004 F/T, 2008 T/F, 2011 T/F, 2015 F/T, 2027 F/T, 2028 F/T, 2030 F/T,
+2034 T/F, 2039 F/T, 2042 T/F. LJ75 derived fixed 2006 T/F, 2013 T/F,
+2015 T/F, 2019 F/T, 2028 F/T, 2032 T/F, 2033 T/F, 2047 T/F. LJ75
+recommended entropy 2001 F/T, 2004 F/T, 2009 T/F, 2011 T/F, 2015 F/T,
+2023 F/T, 2027 T/F, 2028 T/F, 2030 F/T, 2036 F/T, 2038 F/T, 2040 F/T.
+LJ75 recommended fixed 2001 F/T, 2004 F/T, 2009 T/F, 2011 T/F, 2013 F/T,
+2015 F/T, 2023 F/T, 2027 T/F, 2028 T/F, 2030 F/T, 2036 F/T, 2040 F/T.
+LJ98 derived entropy 2001 T/F, 2002 T/F, 2006 T/F, 2010 F/T, 2016 F/T,
+2024 T/F, 2033 T/F, 2037 T/F, 2039 T/F, 2041 T/F, 2046 T/F. LJ98 derived
+fixed 2011 F/T, 2020 F/T, 2021 T/F, 2025 T/F, 2029 T/F, 2041 T/F, 2044
+T/F, 2047 F/T. LJ98 recommended entropy 2010 F/T, 2014 F/T, 2018 T/F,
+2019 F/T, 2024 T/F, 2032 T/F, 2038 T/F, 2046 T/F. LJ98 recommended fixed
+2010 F/T, 2014 F/T, 2018 T/F, 2019 F/T, 2024 T/F, 2032 T/F, 2038 T/F,
+2046 T/F. LJ38 and LJ55 have no hit bugs.
+
+The diagnostic trajectory table counts hops where occupancy raised the
+temperature above the base. Recommended fixed stays at 0.8. Recommended
+entropy raised 573 hops on 16 LJ38 seeds (max 2.51638), 0 LJ55 hops, 68
+hops on 3 LJ75 seeds (max 0.939589), and 226 hops on 5 LJ98 seeds (max
+0.972915). Derived entropy raised 1607 hops on 31 LJ38 seeds (max
+7.97051e10), 598 hops on 14 LJ55 seeds (max 75269), 785 hops on 15 LJ75
+seeds (max 18854.4), and 326 hops on 8 LJ98 seeds (max 123252). Derived
+fixed records no raises. `entropy_t_per_seed` remains
+`verified-from-handoff`.
 
 ## Water table
 
