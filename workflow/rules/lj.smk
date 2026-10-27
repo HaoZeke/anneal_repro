@@ -1,9 +1,29 @@
 # LJ cells stay generic: systems, presets, and seed counts come from config.
+# lj_board is built from the anneal/.gitrepo pin.
+
+
+rule build_lj_board:
+    input:
+        "anneal/.gitrepo",
+        "anneal/Cargo.toml",
+        "anneal/Cargo.lock",
+        "workflow/lj_csm/lj_board.rs",
+        "workflow/lj_csm/build_lj_board.sh",
+    output:
+        f"{RESULTS}/bin/lj_board",
+    log:
+        f"{RESULTS}/logs/build/lj_board.log",
+    resources:
+        mem_mb=8000,
+        runtime=240,
+    run:
+        shell("bash workflow/lj_csm/build_lj_board.sh {output} > {log} 2>&1")
 
 
 rule lj_cell:
     input:
-        "workflow/scripts/cells.py",
+        code="workflow/scripts/cells.py",
+        binary=f"{RESULTS}/bin/lj_board",
     output:
         sha256=f"{RESULTS}/lj/{{system}}/{{preset}}/seed-{{seed}}/SHA256SUMS",
         terminal=f"{RESULTS}/lj/{{system}}/{{preset}}/seed-{{seed}}/TERMINAL_OK",
@@ -29,6 +49,7 @@ rule lj_cell:
         shell(
             "python -m workflow.scripts.cells --family lj"
             " --system {wildcards.system} --preset {wildcards.preset} --seed {wildcards.seed}"
+            " --binary {input.binary}"
             " --small-dir $(dirname {output.sha256})"
             " --mem-mb {resources.mem_mb} --runtime-min {resources.runtime}"
             " {params.configs} {params.launch} > {log} 2>&1"

@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 
 from workflow.jcc.artifact_integrity import ArtifactIntegrityError, verify_sha256s
 from workflow.jcc.finalize_production import TERMINAL_PAYLOAD
+from workflow.lj_csm.hardware import machine_record
 
 
 def _sha256_bytes(payload: bytes) -> str:
@@ -212,16 +213,24 @@ def job_fields(
 ) -> dict:
     if not config_path.is_file():
         raise SystemExit(f"config file is missing: {config_path}")
+    hardware = machine_record()
     return {
         "anneal_commit": anneal_commit,
         "budget": budget,
         "config_sha256": _sha256_file(config_path),
+        "cpu_cores": hardware["cores"],
+        "cpu_family": hardware["cpu_family"],
         "cpu_model": cpu_model(),
         "cpu_model_id": cpu_model_id(),
-        "machine": "not paper machine",
+        "cpu_stepping": hardware["cpu_stepping"],
+        "cpu_vendor": hardware["cpu_vendor"],
+        "machine": hardware["machine_class"],
+        "machine_reason": hardware["machine_reason"],
         "mem_mb": mem_mb,
+        "memory_kib": hardware["memory_kib"],
         "mechanism": mechanism,
         "method": method,
+        "paper_machine": hardware["paper_machine"],
         "runtime_min": runtime_min,
         "seed": seed,
         "slurm_job_id": os.environ.get("SLURM_JOB_ID", ""),

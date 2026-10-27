@@ -10,6 +10,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from workflow.scripts.config_stack import default_stack, load_stack
+from workflow.scripts.vendor_pin import commit_from_gitrepo
 
 
 def _schema(root: Path, name: str) -> dict:
@@ -18,6 +19,9 @@ def _schema(root: Path, name: str) -> dict:
 
 
 def validate_config(config: dict, root: Path) -> None:
+    pin = commit_from_gitrepo((root / "anneal" / ".gitrepo").read_text(encoding="utf-8"))
+    config["anneal_commit"] = pin
+    config["anneal_source_commit"] = pin
     Draft202012Validator(_schema(root, "config.schema.yaml")).validate(config)
     repro_schema = _schema(root, "repro.schema.yaml")
     for entry in config["repro_campaigns"]:

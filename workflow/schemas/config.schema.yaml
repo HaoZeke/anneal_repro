@@ -40,7 +40,8 @@ properties:
   anneal_source_url:
     const: https://github.com/HaoZeke/anneal
   anneal_source_commit:
-    const: 3381f5763f54a2eba142ac5d7eeed261bae57b28
+    type: string
+    pattern: "^[0-9a-f]{40}$"
   repro_inputs_ready:
     type: boolean
   results_dir:

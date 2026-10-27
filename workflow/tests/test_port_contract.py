@@ -36,7 +36,11 @@ def test_campaign_entry_points_are_gone():
 
 def test_vendor_pin_reads_the_subrepo_commit():
     commit = commit_from_gitrepo((ROOT / "anneal" / ".gitrepo").read_text())
-    assert commit == "4e11d29b375fb31bbd50f9c396e9e3124e6075b2"
+    assert commit == "36086e988c5a71c156ffcbde152bf321a6f5ef25"
+    for name in ("config.yaml", "smoke.yaml", "lj_csm.yaml"):
+        text = (ROOT / "config" / name).read_text(encoding="utf-8")
+        assert "36086e988c5a71c156ffcbde152bf321a6f5ef25" not in text
+        assert "anneal_commit:" not in text
 
 
 def test_an_allowed_launch_is_not_stopped_by_the_handoff_gate():

@@ -67,6 +67,11 @@ rule molecular:
         molecular_seal_paths(),
 
 
+rule water_paper:
+    input:
+        water_paper_paths(),
+
+
 rule competitors:
     input:
         competitor_seal_paths(),

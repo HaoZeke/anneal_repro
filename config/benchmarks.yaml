@@ -19,11 +19,8 @@ repro_campaigns:
 lj:
   potential: rgpot
   binary: ""
-  # Patched example of 3381f576. The unpatched binary
-  # a75cc25553b01adf5c241d11b150eceafdc3036d50772d9656a7063b16c162da
-  # accepts rec and has no derived token.
-  binary_sha256: bcf3eee232de1be48a3bbab907f42f6cc2e0822295867741f8a313c2b396bc30
-  unpatched_binary_sha256: a75cc25553b01adf5c241d11b150eceafdc3036d50772d9656a7063b16c162da
+  # lj_cell builds lj_board from anneal/.gitrepo. The sha is recorded on the seal.
+  binary_sha256: ""
   produced_board: resources/lj-produced/board.json
   tolerance: 0.001
   presets: [recommended, derived]
@@ -158,24 +155,18 @@ molecular:
   potential: rgpot
   anneal_binary: ""
   crest_binary: ""
-  # conda-forge has the version numbers and not the pinned bytes.
-  # linux-64 tblite 0.7.0 libtblite.so.0.7.0 is 2728688 bytes,
-  # sha256 5f46cbe0364f5a7d0f381713df03861b06d5d84b0fa63c57be029aab94361725.
-  # The scored library is 7588192 bytes,
-  # sha256 75ae1d12707103da5f4af620156435fbd7c0b0adb105bab29d156e13ab9b6845.
-  # crest 3.0.2 hc15f34f_0 is 28173672 bytes,
-  # sha256 66d3faee7167569a163ef0a86559e52bb0682addd496c3048161c131f83f4814.
-  # crest 3.0.2 h8876d29_1 is 28491864 bytes,
-  # sha256 16c5de4578000dfd8ea5758da9f5c497778be0dd7a6a1c1e8933030479d0e56e.
-  # The scored stub is 109464 bytes,
-  # sha256 40713e2d961d13fd58a23bb5995f3677b4c274f51ce6860ab38ddf730198121f.
-  # libcrest.so 0781808e15a83a8a3495ad870652e4ac91f9879ae4b99edde2dc0ce001994366
-  # and libxtb_engine.so 750f755b32fc73f37c0eaff5fa6b1f7aea69b330893f5b93ebf7910a2b70fd63
-  # are not in those packages. water_anneal and water_crest stay closed.
-  closed_reason: "tblite 0.7.0 and CREST 3.0.2 on conda-forge do not match the pinned library and stub hashes, so water_anneal and water_crest stay fail-closed"
+  # The scored crest file is a 109464-byte dynamically linked meson stub.
+  # The scored libtblite is a source build of fa8a4416, 7588192 bytes.
+  # conda-forge packages are different bytes. build_water_env.sh builds
+  # the source stack and records the checksums. This host's gfortran and
+  # rustc are not the scored 13.3.0 and 1.99.1, so the result is a new
+  # environment. The scored water.xyz e03358dd is not in the handoff.
+  # workflow/molecular/water-v10.xyz is faaba243.
+  paper_system: h2o6
+  water_xyz: workflow/molecular/water-v10.xyz
   seed_first: 0
-  ensemble_count: 24
-  budget: 400000
+  ensemble_count: 32
+  budget: 4000
   systems:
     h2o2: {energy: -276.168547}
     h2o4: {energy: -553.064301}
@@ -243,7 +234,7 @@ competitors:
   methods:
     - name: gmin
       binary: ""
-      note: "gmin_run_one.py is the ledger wrapper. The Wales svn tarball matches e1a870ddbe16bb805581ff13c5749297a959bb2478b2e9421ba9b607328d3ccd. gfortran is absent here, so bin/GMIN was not built, and no coordspec file is in the handoff. competitor_cell stays fail-closed."
+      note: "GMIN LJ75 starts 1-200 run through competitor_cell. Other GMIN systems and the other methods stay closed."
     - name: csa
       binary: ""
       note: "anneal exposes csa_cluster from the LJ examples. No built CLI is in this tree."

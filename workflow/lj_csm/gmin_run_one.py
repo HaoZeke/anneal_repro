@@ -15,7 +15,7 @@ from pathlib import Path
 
 REFS = {38: -173.928427, 55: -279.248470, 75: -397.492331, 98: -543.665361, 150: -893.310258}
 TOL = 0.001
-GMIN = "/tmp/gmin-2014/wales/GMIN/bin/GMIN"
+GMIN = os.environ.get("GMIN_BIN", "/tmp/gmin-2014/wales/GMIN/bin/GMIN")
 ROOT = Path("/tmp/gmin-work")
 
 
@@ -38,7 +38,10 @@ def main() -> None:
     index = int(index_s)
     budget = int(budget_s)
     row = ROOT / "rows" / f"{tag}-{index}.csv"
+    if os.environ.get("GMIN_RERUN") == "1" and row.exists():
+        row.unlink()
     if row.exists() and row.stat().st_size > 0:
+        print(row.read_text(encoding="utf-8").strip(), flush=True)
         return
     work = ROOT / "runs" / f"{tag}-{index}"
     if work.exists():
@@ -49,8 +52,10 @@ def main() -> None:
     env = os.environ.copy()
     env["OMP_NUM_THREADS"] = "1"
     started = time.perf_counter()
+    # A non-empty command argument is the log path. Serial GMIN writes
+    # unit 6 when that argument is absent, and the hit line is in the log.
     proc = subprocess.run(
-        [GMIN],
+        [GMIN, "output"],
         cwd=work,
         env=env,
         stdout=subprocess.DEVNULL,
@@ -59,7 +64,7 @@ def main() -> None:
     wall = time.perf_counter() - started
     text = (work / "output").read_text(errors="replace") if (work / "output").exists() else ""
     hit_m = re.search(
-        r"Target hit after\s+(\d+)\s+quenches\s+(\d+)\s+function calls\.\s+saveit> Energy=\s+([+-]?\d+\.\d+)",
+        r"Target hit after\s+(\d+)\s+quenches\s+(\d+)\s+function calls\.\s+g?saveit> Energy=\s+([+-]?\d+\.\d+)",
         text,
     )
     final_m = re.search(r"Final Quench\s+\d+\s+energy=\s+([+-]?\d+\.\d+(?:[Ee][+-]?\d+)?)", text)
@@ -83,7 +88,7 @@ def main() -> None:
     tmp = row.with_suffix(".csv.tmp")
     tmp.write_text(line)
     tmp.replace(row)
-    print(f"done {tag} {index} hit={hit} calls={calls} wall={wall:.3f}", flush=True)
+    print(line.strip(), flush=True)
 
 
 if __name__ == "__main__":

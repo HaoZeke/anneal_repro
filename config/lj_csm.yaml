@@ -1,6 +1,6 @@
-# Lennard-Jones continuous-symmetry readiness boards for anneal da7f9422.
-# LJ55 uses a 1e6 call budget. The handoff table used the LJ38 budget, 4e5.
-anneal_commit: da7f942298a666843fa61118fef786a0e2b73b4c
+# Lennard-Jones continuous-symmetry readiness boards.
+# The anneal pin is anneal/.gitrepo. LJ55 uses a 1e6 call budget.
+# The handoff table used the LJ38 budget, 4e5.
 anneal_dir: anneal
 raw_dir: results/lj-csm
 sealed_dir: results_lj_csm

@@ -14,6 +14,12 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from workflow.scripts.require_slurm_plugin import require_slurm_plugin
+from workflow.scripts.vendor_pin import commit_from_gitrepo
+
+# The anneal pin is anneal/.gitrepo. Config files do not restate it.
+_ANNEAL_PIN = commit_from_gitrepo(Path("anneal/.gitrepo").read_text(encoding="utf-8"))
+config["anneal_commit"] = _ANNEAL_PIN
+config["anneal_source_commit"] = _ANNEAL_PIN
 
 
 def _relative(value, label):
@@ -225,6 +231,17 @@ def surface_seal_paths():
         for seed in seed_values(first, count):
             paths.append(
                 f"{RESULTS}/surfaces/{cell['slab']}/{cell['adsorbate']}/seed-{seed}/SHA256SUMS"
+            )
+    return paths
+
+
+def water_paper_paths():
+    system = config["molecular"].get("paper_system", "h2o6")
+    paths = []
+    for kind in ("anneal", "crest"):
+        for index in index_values(config["molecular"]["ensemble_count"]):
+            paths.append(
+                f"{RESULTS}/molecular/{system}/{kind}/ensemble-{index}/SHA256SUMS"
             )
     return paths
 

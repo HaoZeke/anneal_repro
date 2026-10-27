@@ -30,48 +30,43 @@ false. A dry-run is not a measurement.
 
 ## Anneal source
 
-`config/config.yaml` pins the public runner to
-`https://github.com/HaoZeke/anneal` at
-`3381f5763f54a2eba142ac5d7eeed261bae57b28` (tree
-`6a04394260ce3a593b1927efda8b0f708c6d1375`). `anneal_runner` clones that
-commit, applies `resources/patches/lj_cluster_search_derived.patch`, and
-builds `lj_cluster_search` with `--features bank-rpc`.
+The LJ pin is the `commit` field of `anneal/.gitrepo` and is not restated
+in a YAML file. That commit is
+`36086e988c5a71c156ffcbde152bf321a6f5ef25` on `fix/lj-csm-move`. Its tree
+is the audited `da7f942298a666843fa61118fef786a0e2b73b4c`. `common.smk` and
+`validate_config` inject `anneal_commit` and `anneal_source_commit` from
+that file before schema validation. A new seal records
+`anneal_pin_source=anneal/.gitrepo`. The historical
+`results_lj_csm/*/PROVENANCE` files still say `anneal_commit=da7f9422`.
 
-The unpatched example of that commit is sha256
-`a75cc25553b01adf5c241d11b150eceafdc3036d50772d9656a7063b16c162da`.
-Its allowlist accepts `rec` and has no `derived` token. `recommended` is
-not in the allowlist and panics. Tokens that turn on `budget_window` and
-`bayes_screen` leave `bayes_threshold` at 0.05, and the later unconditional
-assignments clear those two flags. `Config::derived` is recommended plus
-`budget_window`, `bayes_screen`, and
-`bayes_threshold = (R-S)/(2R-S) = 7/15` for screen 25 and relax 200.
+`lj_cell` builds `lj_board` from that tree. The binary calls
+`cluster_search::search` with `Config::derived` or `Config::recommended`
+and `Ledger::stop_below(reference + 0.001)`. `calls` and `calls_to_hit`
+are the force-call count at the first crossing. A miss leaves that field
+empty and PAR-2 charges twice the budget. The measurement identity is
+`status.json` `binary_sha256`.
 
-The patched binary is sha256
-`bcf3eee232de1be48a3bbab907f42f6cc2e0822295867741f8a313c2b396bc30`.
-`lj_cell` calls that binary for both presets. `recommended` maps to argv
-token `rec`. `derived` maps to token `derived`, and the patch restores
-`budget_window`, `bayes_screen`, and `bayes_threshold` after the
-`RELAX_STEPS` override. Recommended seed 2000 stdout matches the unpatched
-binary. The vendored snapshot pin stays
-`4e11d29b375fb31bbd50f9c396e9e3124e6075b2`. `hw.json` `anneal_commit` is
-that package pin. The measurement identity is `status.json` `binary_sha256`.
-
-The thin `anneal-3381f576.bundle` is not a build source. It remains in the
-water-v7 handoff because `SHA256SUMS` lists it. Parent `33d553a5` is not
-required.
+`lj_occupancy_calibration` still runs the deposited `3381f576` census
+binary. It is not retargeted to `36086e98`. `water_hexamer` is also built
+from `3381f576`, because that is the scored water example. The thin
+`anneal-3381f576.bundle` is not a build source. `fetch_anneal_source.py`
+refuses a URL that names it.
 
 `anneal/scripts/elja_jcc_lj_ensemble.sh` no longer falls back to `$HOME`.
-The two campaign-source manifests record that edited file. The hard-LJ patch
-itself is unchanged.
+The frozen molslab manifests still record the `4e11d29` copy of that
+script. The live script is not that file.
 
 ## How a seal names the machine
 
-Every seal's `hw.json` sets `machine` to `not paper machine` and records
-`cpu_model` (the model-name line) and `cpu_model_id` (the numeric `model`
-line). This host's model-name line is generic and its numeric model is 173.
-That is not a claim that the host is the paper machine. GOFEE, entropy, and
-LJ150 campaign rows are family 6 model 207. Those rows stay labeled 207 and
-are not mixed into a model 173 measurement.
+`config/config.yaml` `paper_machine` declares vendor `GenuineIntel`,
+family 6, model 173, stepping 1, and 8 cores. `memory_kib` is null: the
+paper-machine notes record the CPU and do not record memory. A seal is
+`paper machine` when every non-null field matches the host. A null memory
+field is not a mismatch. The reason lists the fields that matched and
+says that memory was not declared. A differed field, including model 207,
+is `not paper machine` and the reason names that field. GOFEE, entropy,
+and LJ150 campaign rows stay the recorded model 207 rows. They are not
+relabeled.
 
 ## Recorded inputs
 
@@ -124,83 +119,87 @@ not the cap. LJ38 GMIN in that CSV is 100 rows, 98 successes, median wall
 
 ## LJ search cells
 
-`lj_cell` launches the patched example for LJ38 (budget 400000, seeds
-2000-2071), LJ55 (1000000, 2000-2047), LJ75 (4000000, 2000-2199), and LJ98
-(4000000, 2000-2047), presets `recommended` and `derived`. The hit rule in
-the seal is best energy `<=` reference `+ 0.001`, recomputed from the
-printed 6-decimal best. The binary's own solved flag is not the paper hit.
-`lj_cluster_search` charges the full budget. v5 `force_count` is the
-early-stop ledger from `lj_gate`, so call counts differ when the energies
-agree. LJ13, LJ102, and LJ104 stay outside this matrix.
+`lj_cell` runs `lj_board` for LJ38 (budget 400000, seeds 2000-2071), LJ55
+(1000000, 2000-2047), LJ75 (4000000, 2000-2199), and LJ98 (4000000,
+2000-2047), presets `recommended` and `derived`. `calls` and
+`calls_to_hit` are the force-call count at the first crossing. A miss
+charges twice the budget in PAR-2. The comparison is
+`workflow/scripts/compare_lj_audit.py` against `results_lj_csm` and the
+reference rows, with each recorded scientific mismatch applied. It is not a
+comparison to the v5 CSVs.
 
-All 736 `lj_cell` seals are `produced-by-rule`. Each `status.json` records binary
-sha256 `bcf3eee232de1be48a3bbab907f42f6cc2e0822295867741f8a313c2b396bc30`.
-Each `hw.json` says `not paper machine` and CPU model id 173.
+All 736 seals are `produced-by-rule`. The binary sha256 is
+`ebefa9557ae57fd7d898842fa05af7503e204c34555a6935bf04073412ab3d05`.
+`compare_lj_audit.py` reports no seed mismatch. `resources/lj-produced/board.json`
+records that, with `bugs` empty and `anneal_pin_source=anneal/.gitrepo`.
 
-| System | Preset | N | Rule hits | v5 hits | Energy mismatches | Call mismatches | Hit mismatches |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| LJ38 | recommended | 72 | 72 | 72 | 72 | 72 | 0 |
-| LJ38 | derived | 72 | 72 | 72 | 72 | 72 | 0 |
-| LJ55 | recommended | 48 | 48 | 48 | 48 | 48 | 0 |
-| LJ55 | derived | 48 | 48 | 48 | 48 | 48 | 0 |
-| LJ75 | recommended | 200 | 198 | 200 | 200 | 200 | 2 |
-| LJ75 | derived | 200 | 200 | 200 | 200 | 200 | 0 |
-| LJ98 | recommended | 48 | 30 | 48 | 19 | 48 | 18 |
-| LJ98 | derived | 48 | 39 | 46 | 12 | 46 | 11 |
+| System | Preset | Seeds | Audit hits | Rule hits | Audit call PAR-2 | Rule call PAR-2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| LJ38 | recommended | 72 | 72 | 72 | 805.5972222222222 | 805.5972222222222 |
+| LJ38 | derived | 72 | 72 | 72 | 813.375 | 813.375 |
+| LJ55 | recommended | 48 | 48 | 48 | 17128.583333333332 | 17128.583333333332 |
+| LJ55 | derived | 48 | 48 | 48 | 25385.270833333332 | 25385.270833333332 |
+| LJ75 | recommended | 200 | 200 | 200 | 32363.98 | 32363.98 |
+| LJ75 | derived | 200 | 200 | 200 | 27107.045 | 27107.045 |
+| LJ98 | recommended | 48 | 47 | 47 | 928259.9583333334 | 928259.9583333334 |
+| LJ98 | derived | 48 | 47 | 47 | 1313909.1041666667 | 1313909.1041666667 |
 
-Across the 736 rows: 671 energy mismatches, 734 call mismatches, 31 hit
-mismatches. `resources/lj-produced/board.json` lists every seed. The example
-charges the full budget, so the charged call count is the budget on these
-rows and v5 `force_count` is the early-stop ledger. The two rows whose call
-counts match are LJ98 derived seeds 2028 and 2047. Both spent 4000000 calls.
-Seed 2028 is a rule hit (`-543.665361`) and a v5 miss (`-542.204764`). Seed
-2047 is a rule hit (`-543.665361`) and a v5 miss (`-541.894959`).
-
-On LJ38, LJ55, and LJ75 the example's printed best is the deposited
-minimum whenever the seed hits, and v5 stopped at the first energy inside
-the 0.001 window. LJ38 recommended seed 2000 is the pattern: rule best
-`-173.928427`, calls 400000, calls to the printed crossing 609; v5 best
-`-173.927711`, force_count 478, force_to_hit 478; both hit. The two LJ75
-recommended hit mismatches are seeds 2030 and 2121. The rule best is
-`-396.282249` (miss). v5 hit inside the window (`-397.491516` and
-`-397.491687`).
-
-LJ98 recommended misses 18 seeds that v5 hit: 2000, 2002, 2003, 2007, 2012,
-2013, 2015, 2017, 2020, 2023, 2027, 2028, 2031, 2035, 2038, 2041, 2042, 2043.
-LJ98 derived misses 9 seeds that v5 hit: 2008, 2009, 2012, 2018, 2021, 2025,
-2033, 2037, 2046. The rule hit on derived seeds 2028 and 2047 is the other
-direction, above. `calls_to_hit` is set only when the example prints a
-crossed line. 472 hits have no such line, so that field is null there.
-
-`paper_tables` reads `resources/lj-produced/board.json`, which
-`workflow/scripts/compare_lj_v5.py` writes from the seals. Smoke does not
-schedule the 736 searches.
+This host's seals say `paper machine`. The reason is `matched vendor, family, model, stepping, cores; memory_kib is not declared for the paper machine (host 49342768)`. Smoke does not schedule the 736 searches.
 
 ## Water table
 
 `paper_tables` writes `results/paper/water.csv` from the sealed bootstrap.
 The paired median (anneal minus CREST) is `-0.2252945` s. The campaign seal
-status is `reproduced` with `launched` false. The paper label is
-`verified-from-handoff`.
+status is `reproduced` with `launched` false. The paper label for that
+bootstrap is `verified-from-handoff`.
 
-`water_anneal` and `water_crest` were not run. conda-forge linux-64 tblite
-0.7.0 `libtblite.so.0.7.0` is 2728688 bytes, sha256
-`5f46cbe0364f5a7d0f381713df03861b06d5d84b0fa63c57be029aab94361725`. The
-scored library is 7588192 bytes, sha256
-`75ae1d12707103da5f4af620156435fbd7c0b0adb105bab29d156e13ab9b6845` (commit
-`fa8a4416`). conda-forge CREST 3.0.2 `bin/crest` is 28173672 bytes, sha256
-`66d3faee7167569a163ef0a86559e52bb0682addd496c3048161c131f83f4814`
-(`hc15f34f_0`), and 28491864 bytes, sha256
-`16c5de4578000dfd8ea5758da9f5c497778be0dd7a6a1c1e8933030479d0e56e`
-(`h8876d29_1`). The scored stub is 109464 bytes, sha256
-`40713e2d961d13fd58a23bb5995f3677b4c274f51ce6860ab38ddf730198121f` (commit
-`af7eb992`). `libcrest.so` sha256
-`0781808e15a83a8a3495ad870652e4ac91f9879ae4b99edde2dc0ce001994366` and
-`libxtb_engine.so` sha256
-`750f755b32fc73f37c0eaff5fa6b1f7aea69b330893f5b93ebf7910a2b70fd63` are not
-in those packages. `water_hexamer` was not built. The scored binary in the
-handoff is 7344648 bytes, sha256
-`963822955120cdf10df179450d4f79cbcb7d33319a02625a9663c1d1412fdb88`.
+The scored `bin/crest` in h2h-water-v7 is a 109464-byte dynamically linked
+meson stub, sha256
+`40713e2d961d13fd58a23bb5995f3677b4c274f51ce6860ab38ddf730198121f`.
+`libcrest.so` holds the program (sha256
+`0781808e15a83a8a3495ad870652e4ac91f9879ae4b99edde2dc0ce001994366`).
+The scored `libtblite` is a source build of tblite `fa8a4416` (tag
+`v0.7.0`), 7588192 bytes, sha256
+`75ae1d12707103da5f4af620156435fbd7c0b0adb105bab29d156e13ab9b6845`.
+CREST is commit `af7eb992`. The scored `libxtb_engine.so` is 26488 bytes,
+sha256
+`750f755b32fc73f37c0eaff5fa6b1f7aea69b330893f5b93ebf7910a2b70fd63`.
+The scored water `libira.so` is commit `82f278c6` on base `4bb13190`,
+162208 bytes, sha256
+`2924205efff3133bb28e44e682740597916a371b0c1982da44aef024352bc929`.
+The scored `water_hexamer` is 7344648 bytes, sha256
+`963822955120cdf10df179450d4f79cbcb7d33319a02625a9663c1d1412fdb88`,
+built from anneal `3381f576` with rustc 1.99.1.
+
+`build_water_env` builds that stack from those commits. The bytes do not
+match the scored files. This image has conda-forge gfortran
+`GNU Fortran (conda-forge gcc 14.3.0-20) 14.3.0` and rustc 1.88.0. The
+scored host used gfortran 13.3.0 and rustc 1.99.1. CREST's toml-f wrap
+tracks `head`; the build checks out tblite's toml-f
+`51a26158c6d52bbc59cb482bdd13f00d7fd032a3` so the modules agree. The
+scored `water.xyz` (`e03358dd`) and the isomer xyz files are absent from
+the handoff. `workflow/molecular/water-v10.xyz` is sha256
+`faaba2431950230f1c57c5bfed88889e2636ed05d5f8cd1ad142ccec8838c99a`.
+The result is a new environment. It is not `verified-from-handoff`.
+
+| Artifact | Built bytes | Built sha256 |
+| --- | --- | --- |
+| `bin/crest` | 110664 | `57857d81dd5bc363081c285d756b18aad02679abce52ae797a38069ab774324b` |
+| `libcrest.so` | 22592072 | `983eb3dca87040eec1a11cc16260754c7be1def4b82b2f595db2223cf2a0b7a6` |
+| `libtblite.so.0.7.0` | 10928312 | `4dd0beb53f86a0a00e9e99ef352ce9a0651e3da32999a6de98ae8e84040e0879` |
+| `libxtb_engine.so` | 26744 | `f3cea9063a2420b30e844ae50cec4b5c4bd23ee34ad618c209e0056ef1097ad9` |
+| `libira.so` | 347912 | `35d5fa1240790f62887b2c823fcdf4ff49318885f23dae433273d236876a607d` |
+| `water_hexamer` | 6401408 | `41ec3622eb4426cf6d4a9f25bfe9fe4faf8451bd38a1ccacb871ea2f62c9a1d9` |
+
+`water_anneal` and `water_crest` ran H2O6 ensembles 0000-0031 at the
+4000-call ceiling. All 64 seals are `produced-by-rule` with
+`environment=new`. Every anneal seed has `hit` `unscored`,
+`isomer_reason` `no deposited references`, `calls_to_hit` empty, and
+`force_count` 4000. The binary prints `unscored` when the isomer gate
+cannot be formed. Best energies on those seeds span
+`-829.8478922867029` to `-829.781826394436` against reference
+`-829.846965`. Every CREST seed reached `CREST_ENGRAD_CAP` at 4000
+calls. That count is the cap, and `calls_to_hit` is empty.
 
 | Cell | Rule | Status |
 | --- | --- | --- |
@@ -208,16 +207,24 @@ handoff is 7344648 bytes, sha256
 | Figure `water_gap.svg` | `paper_tables` | verified-from-handoff |
 | Windows 1, 2, and 3 | `repro_campaign_execution` | verified-from-handoff |
 | v4 and v5 anneal and CREST rows | `repro_campaign_execution` | absent |
-| `water_anneal` and `water_crest` for H2O6 | `water_anneal`, `water_crest` | absent |
+| `water_anneal` and `water_crest` for H2O6 | `water_anneal`, `water_crest` | produced-by-rule, environment=new |
 
 ## GMIN competitor rows
 
-The Wales tarball `https://www-wales.ch.cam.ac.uk/svn.tar.bz2` is 122734880
-bytes and matches sha256
-`e1a870ddbe16bb805581ff13c5749297a959bb2478b2e9421ba9b607328d3ccd`. This
-image has no `gfortran`, so the wrapper's GMIN binary was not
-built. The wrapper requires a `{coordspec}` and the handoff has no coords
-file. `competitor_cell` stays fail-closed. No GMIN energy was invented.
+`build_gmin` compiles the Wales svn tarball sha256
+`e1a870ddbe16bb805581ff13c5749297a959bb2478b2e9421ba9b607328d3ccd`
+with the Pixi lock's conda-forge gfortran,
+`GNU Fortran (conda-forge gcc 14.3.0-20) 14.3.0`. The audit compiler is
+`GNU Fortran (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0`. The makefile patch
+is `workflow/lj_csm/gmin-gfortran.patch`. The linked binary also needs
+system OpenBLAS for `zheev`, `zgemm`, `zaxpy`, `zgesv`, and `zdscal`,
+which `libmyblas.a` does not provide. Binary sha256
+`08dbba2f62acfd735e04387c774cb27dd6681fbe8ea710debc0e6c91ac99b3cf`.
+
+`competitor_cell` ran GMIN LJ75 seeds 1-200. All 200 seals are
+`produced-by-rule`. Hits are 200/200, which matches the audit. Call PAR-2
+is 80459.495. The audit call PAR-2 is 58029.630. Median calls on hits are
+50512 against the audit median 33122. That PAR-2 difference is a bug.
 
 v4 GMIN CSVs that match their declared sha256 stay `verified-from-handoff`
 under `repro_campaign_execution`. The v4 and v5 wrapper seals are command

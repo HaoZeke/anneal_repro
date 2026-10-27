@@ -96,7 +96,10 @@ def test_public_anneal_pin_is_not_the_thin_bundle():
         assert "anneal-3381f576.bundle" not in text
     config = yaml.safe_load((ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
     assert config["anneal_source_url"] == "https://github.com/HaoZeke/anneal"
-    assert config["anneal_source_commit"] == "3381f5763f54a2eba142ac5d7eeed261bae57b28"
+    assert "anneal_source_commit" not in config
+    assert "anneal_commit" not in config
+    pin = (ROOT / "anneal" / ".gitrepo").read_text(encoding="utf-8")
+    assert "commit = 36086e988c5a71c156ffcbde152bf321a6f5ef25" in pin
     assert config["repro_inputs_ready"] is False
     fetch = (ROOT / "workflow" / "scripts" / "fetch_anneal_source.py").read_text(encoding="utf-8")
     assert "refusing to build anneal from a bundle" in fetch

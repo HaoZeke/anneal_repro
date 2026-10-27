@@ -9,6 +9,7 @@ from pathlib import Path
 
 from workflow.jcc.artifact_integrity import verify_sha256s
 from workflow.lj_csm.verdict import lj75_ready, load_summary, overall_ready
+from workflow.scripts.vendor_pin import commit_from_gitrepo
 
 TERMINAL_PAYLOAD = b"ok\n"
 LJ75_NAMES = {"lj75-derived", "lj75-recommended"}
@@ -66,8 +67,12 @@ def main() -> None:
         json.dumps(verdict, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    pin = commit_from_gitrepo(
+        Path("anneal/.gitrepo").read_text(encoding="utf-8")
+    )
     provenance = (
-        "anneal_commit=da7f942298a666843fa61118fef786a0e2b73b4c\n"
+        f"anneal_commit={pin}\n"
+        "anneal_pin_source=anneal/.gitrepo\n"
         "anneal_base=adfcec345f6f021f335df2ded3cb842c1edcfd4d\n"
         "packing_bank=70520413d6cae72bc8b7f9bcfcfbd7e6b8efe7ed\n"
         f"lj75={lj75_status}\n"

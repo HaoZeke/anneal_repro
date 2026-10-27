@@ -8,9 +8,16 @@
 # surrogate_dim_threshold > 0 to run that study.
 schema_version: 1
 anneal_dir: anneal
-anneal_commit: 4e11d29b375fb31bbd50f9c396e9e3124e6075b2
+# The vendored commit is anneal/.gitrepo. It is not copied here.
 anneal_source_url: https://github.com/HaoZeke/anneal
-anneal_source_commit: 3381f5763f54a2eba142ac5d7eeed261bae57b28
+paper_machine:
+  vendor: GenuineIntel
+  family: 6
+  model: 173
+  stepping: 1
+  cores: 8
+  # The paper-machine notes record the CPU and do not record memory.
+  memory_kib: null
 # Search rules stay closed until handoff/anneal-repro-inputs arrives.
 repro_inputs_ready: false
 results_dir: results

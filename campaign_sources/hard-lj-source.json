@@ -9,5 +9,5 @@
   "target_sha256sums": "anneal-hard-lj-6fb8179.SHA256SUMS",
   "frozen_base_archive": "anneal-molslab-4e11d29.tar.zst",
   "frozen_base_archive_sha256": "d0d1f502ec4b84fb7dd473357c70bcd6008cd70ea2910eaa42df32b1e18f8d1f",
-  "ensemble_script": "scripts/elja_jcc_lj_ensemble.sh in the vendored tree no longer matches 4e11d29; the HOME fallbacks were removed in this port and both manifests record that file"
+  "ensemble_script": "scripts/elja_jcc_lj_ensemble.sh in the vendored tree no longer matches 4e11d29; the HOME fallbacks were removed. The frozen molslab manifests still record the 4e11d29 file."
 }

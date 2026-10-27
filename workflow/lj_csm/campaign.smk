@@ -7,23 +7,31 @@
 # (lj_board) or through Saddle's GMIN script. Raw rows stay under results/
 # and are zstd-compressed there. The sealed directory is what is committed.
 
+
 configfile: "config/lj_csm.yaml"
+
+
+import sys
+from pathlib import Path
+
+_root = Path.cwd()
+if str(_root) not in sys.path:
+    sys.path.insert(0, str(_root))
+
+from workflow.scripts.vendor_pin import commit_from_gitrepo
 
 RAW = config["raw_dir"]
 SEALED = config["sealed_dir"]
 SPECS = config["campaigns"]
 ARMS = config["arms"]
 GMIN = config["gmin"]
-COMMIT = config["anneal_commit"]
+# One pin: anneal/.gitrepo. This file does not declare a second commit.
+COMMIT = commit_from_gitrepo(open("anneal/.gitrepo", encoding="utf-8").read())
 PAPER_CPU = int(config["paper_cpu_model"])
 
 
 def _anneal_names():
-    return [
-        f"{system}-{arm}"
-        for system in SPECS
-        for arm in ARMS
-    ]
+    return [f"{system}-{arm}" for system in SPECS for arm in ARMS]
 
 
 def _seed_files(wildcards):
@@ -132,12 +140,28 @@ rule seal_gmin:
             --reference {params.reference} \
             --first {params.first} \
             --last {params.last} \
-            --raw """ + RAW + "/" + GMIN["name"] + r""" \
-            --sealed """ + SEALED + "/" + GMIN["name"] + r""" \
-            --archive """ + RAW + "/" + GMIN["name"] + r""".tar.zst \
+            --raw """
+        + RAW
+        + "/"
+        + GMIN["name"]
+        + r""" \
+            --sealed """
+        + SEALED
+        + "/"
+        + GMIN["name"]
+        + r""" \
+            --archive """
+        + RAW
+        + "/"
+        + GMIN["name"]
+        + r""".tar.zst \
             --saddle {params.saddle} \
-            --anneal-commit """ + COMMIT + r""" \
-            --paper-cpu-model """ + str(PAPER_CPU) + r""" \
+            --anneal-commit """
+        + COMMIT
+        + r""" \
+            --paper-cpu-model """
+        + str(PAPER_CPU)
+        + r""" \
             --gfortran "$gfortran_ver" \
             --wales-sha256 {params.wales}
         """

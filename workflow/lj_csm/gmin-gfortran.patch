@@ -1,0 +1,311 @@
+--- a/Makefile
++++ b/Makefile
+@@ -53,9 +53,9 @@
+ 	io1.o keywords.o  main.o mc.o mcruns.o morse.o \
+ 	potential.o quench.o dprand.o saveit.o seed.o \
+ 	sort.o sort2.o sort3.o sort4.o takestep.o mycpu_time.o trans.o \
+-	finalq.o symmetry.o symmetrycsm.o ptgrp.o eigsrt.o SiSW.o taboo.o reseed.o newinertia.o supermc.o pgsym.o pgsym_mod.o\
++	finalq.o symmetry.o symmetrycsm.o ptgrp.o eigsrt.o SiSW.o taboo.o reseed.o newinertia.o pgsym.o pgsym_mod.o\
+ 	tosifumi.o ortho.o compress.o mylbfgs.o mymylbfgs.o sqnm.o input.o ddfpmin.o dlnsrch.o cgmin.o linmin.o \
+-	brent.o mnbrak.o dbrent.o f1dim.o zwischen.o hsmove.o PachecoC60.o AT.o EAMLJ_sub.o \
++	brent.o mnbrak.o dbrent.o f1dim.o zwischen.o hsmove.o PachecoC60.o AT.o \
+ 	Pbglue.o wenzel.o odesd.o capsid.o rigidfuncs.o tip.o pah.o strand.o \
+ 	SW.o qmod.o ljpbin.o fdm.o dftb.o ljpshift.o dzugutov.o ljcoulomb.o \
+ 	enperms.o multiperm.o mie_field.o boxcentroid.o \
+@@ -91,7 +91,7 @@
+ CUDAINTERFACE = modcudalbfgs.o
+ CHDUM = chdummy.o
+ AMHDUM = amhdummy.o
+-AMB12DUM = ${SVN_ROOT}/AMBER12/amber12_interface.o
++AMB12DUM = amber12_interface.o
+ AMB9DUM = amber9dummy.o
+ QUIPDUM = gmin_quipdummy.o
+ CUDADUM = modcudalbfgs.o
+@@ -400,8 +400,8 @@
+ 	$(FC) $(FFLAGS) ${SEARCH_PATH} -o $@ $(OBJS) $(EXTRAS) $(CHDUM) $(AMB9DUM) $(AMB12DUM) $(CUDADUM) $(QUIPDUM) $(LDFLAGS) libamh.a $(LIBS) 
+ 
+ #  no agressive optimizations for selected files to cut down on compile time
+-keywords.o: keywords.f
+-	${FC} ${NOOPT} ${SEARCH_PATH} ${INCLUDE_COMMAND} -c keywords.f
++keywords.o: keywords.f90 commons_pots.o multipot.o amber_cnbh.o rotate_hinge_takestep.o md.o kpo.o ewald.o BLN.o chaperonin.o EAMLJ_mod.o maise_interface.o MLCONFIG.o MLPELU.o PF_wet_binary.o pes_shell.o pes_shell_dp.o NAPSHIFT.o mymylbfgs.o mod_stochforce.o
++	${FC} ${NOOPT} ${FREEFORMAT_FLAG} ${SEARCH_PATH} ${INCLUDE_COMMAND} ${MOD_LOCATION} -o $@ -c keywords.f90
+ 
+ clean:
+ 	rm -f ${GPROG} ${CPROG} $(AMHPROG) $(AMBPROG) $(OBJS) $(CUDAPROG) *.mod $(EXTRAS) *.lst *.o pref.dat prefx.msg nag.f90 FOR021.DAT porfuncs.f90 display_version.f90 mc.f bspt.f bspt_one_atom.f main.f tryexchange.f90 bhpt.f90 *.a tryexchange_independence.f90 $(AMB12DUM) $(SVN_ROOT)/AMBER12/*.mod
+@@ -537,17 +537,19 @@
+ Zetterling.o:  commons.o
+ amber.o:       commons.o modamb.o
+ capbin.o:      commons.o
+-capsid.o:      commons.o
+-centre.o:      commons.o genrigid.o
+-genrigid.o:    commons.o rotations.o vec3.o ${AMB12DUM}
+-Gthomson.o:    commons.o rotations.o vec3.o
++capsid.o:      commons.o rigidfuncs.o
++centre.o:      commons.o genrigid.o opp.o
++genrigid.o:    commons.o rotations.o vec3.o cartdist.o rigidbaa.o commons_moves.o modhess.o modcharmm.o hire_interface.o amber12_interface.o amber20_interface.o modamber9.o input.o precision.o ${AMB12DUM}
++rigidbaa.o: precision.o modhess.o commons.o
++OBJS += commons_moves.o
++Gthomson.o:    commons.o rotations.o vec3.o mindist.o
+ centrecom.o:   commons.o precision.o
+ cgmin.o:       commons.o
+ checkd.o:      commons.o
+ chiro.o:       commons.o rotations.o qmod.o vec3.o
+ compress.o:    commons.o
+ countatoms.o:  modamber9.o
+-overlap.o:     commons.o porfuncs.o
++overlap.o:     commons.o porfuncs.o mc_helpers.o
+ dbpg.o:        commons.o
+ dbptd.o:       commons.o
+ dmblmorse.o:   commons.o
+@@ -560,7 +562,7 @@
+ f1dim.o:       commons.o modf1com.o
+ fd.o:          commons.o
+ fdm.o:         commons.o
+-finalio.o:     commons.o modamb.o qmod.o modcharmm.o modamber9.o BGupta.o modperm.o 
++finalio.o:     commons.o modamb.o qmod.o modcharmm.o modamber9.o BGupta.o modperm.o  convex_polyhedra.o lj_gauss.o orbitals.o gmin_gdml_wrapper.o pyplate.o
+ finalq.o:      commons.o qmod.o
+ frausi.o:      dist.o
+ gbcalamitic.o: commons.o
+@@ -572,7 +574,7 @@
+ hmat1n.o:      commons.o
+ hmatd_.o:      commons.o
+ hsmove.o:      commons.o
+-io1.o:         commons.o modamb.o modperm.o qmod.o modcharmm.o porfuncs.o BGupta.o sandbox.o py.o
++io1.o:         commons.o modamb.o modperm.o qmod.o modcharmm.o porfuncs.o BGupta.o sandbox.o py.o Farkas.o ucc.o QC1.o qumode.o
+ keywords.o:    commons.o modamb.o modcharmm.o porfuncs.o ga_modules.o BGupta.o glj_yukawa.o chiro.o sandbox.o restraindistance.o polirmod.o swmod.o chirality.o mbpol.o parse_pot_params.o ${AMB12DUM} twist.o rotamer_move.o template_move.o
+ linmin.o:      commons.o modf1com.o
+ linrod.o:      commons.o
+@@ -584,20 +586,19 @@
+ #gmin_quip_wrapper.o: commons.o
+ lwotp.o:       commons.o rbperm.o
+ newpah.o:      commons.o
+-main.f: main.F
+-main.o:        commons.o modf1com.o countatoms.o modperm.o qmod.o modamb.o modmxatms.o porfuncs.o initialization.o homoref_addons.o ${AMB12DUM} twist.o
++main.o:        commons.o modf1com.o countatoms.o modperm.o qmod.o modamb.o modmxatms.o porfuncs.o initialization.o ${AMB12DUM} twist.o lj.o ljsprings.o powerlaw.o
+ mcruns.o:      commons.o
+ mf.o:          commons.o
+ mnbrak.o:      commons.o
+ modcudadummy.o: commons.o
+ modcudalbfgs.o: commons.o
+-moves.o:       vec3.o sanity.o
++moves.o:       vec3.o sanity.o twist.o
+ dummyoptim.o:  commons.o
+ mindist.o:     commons.o porfuncs.o
+ morse.o:       commons.o
+ morsegh.o:     commons.o modhess.o
+ mylbfgs.o:     commons.o modamb.o porfuncs.o ${CUDADUM} rad.o
+-mymylbfgs.o:   commons.o modamb.o porfuncs.o
++mymylbfgs.o:   commons.o modamb.o porfuncs.o Q4.o thomson.o
+ sqnm.o:        commons.o amber_top_reader.o
+ mstbin.o:      commons.o
+ multstock.o:   commons.o
+@@ -619,7 +620,7 @@
+ percsphere.o:  commons.o
+ parse_pot_params.o: commons.o pot_params.o
+ ptstst.o:      commons.o
+-potential.o:   commons.o modperm.o qmod.o modcharmm.o restraindistance.o polirmod.o swmod.o mbpol.o ${AMB12DUM} ${CUDADUM} rad.o twist.o precision.o porfuncs.o
++potential.o:   commons.o modperm.o qmod.o modcharmm.o restraindistance.o polirmod.o swmod.o mbpol.o ${AMB12DUM} ${CUDADUM} rad.o twist.o precision.o porfuncs.o ioniccolloid.o watermethane.o p46merdiff.o JM.o
+ polirmod.o:    commons.o ps_intra_polir_b.o
+ ptgrp.o:       commons.o
+ pgsym_mod.o:   commons.o
+@@ -665,15 +666,12 @@
+ tether.o:      tetherfunc.o
+ mycpu_time.o:  commons.o
+ gauss.o:       commons.o precision.o
+-mc.o:          qmod.o modcharmm.o porfuncs.o mc.f mc.F commons.o grouprotation.o operations.o utils.o rotations.o vec3.o bhpt.o hbondmatrix.o Gthomson.o  chirality.o mbpol.o ${AMB12DUM} rotamer_move.o template_move.o
+-mc.f: mc.F
++mc.o:          qmod.o modcharmm.o porfuncs.o commons.o grouprotation.o operations.o utils.o rotations.o vec3.o bhpt.o hbondmatrix.o Gthomson.o  chirality.o mbpol.o ${AMB12DUM} rotamer_move.o template_move.o ljpoly.o savebydist.o mdstep.o
+ reservoir_utils.o: commons.o random_normal.o
+ biased_torsional_sampling.o: commons.o random_normal.o
+ bspt_utils.o:      commons.o grouprotation.o mymylbfgs.o sqnm.o dprand.o perc.o porfuncs.o amber_top_reader.o
+-bspt.f: bspt.F
+-bspt.o:          qmod.o modcharmm.o porfuncs.o tetherfunc.o bspt.f bspt.F utils.o overlap.o tryexchange.o bspt_utils.o
+-bspt_one_atom.f: bspt_one_atom.F
+-bspt_one_atom.o:          qmod.o modcharmm.o porfuncs.o tetherfunc.o bspt_one_atom.f bspt_one_atom.F utils.o overlap.o ljpshift.o tryexchange.o bspt_utils.o
++bspt.o:          qmod.o modcharmm.o porfuncs.o tetherfunc.o utils.o overlap.o tryexchange.o bspt_utils.o
++bspt_one_atom.o:          qmod.o modcharmm.o porfuncs.o tetherfunc.o utils.o overlap.o ljpshift.o tryexchange.o bspt_utils.o
+ GMINdump.o: commons.o qmod.o porfuncs.o output.o
+ output.o: commons.o file_manager.o
+ quad.o:        commons.o
+@@ -713,7 +711,7 @@
+ msaveit.o: commons.o modamber9.o porfuncs.o rotations.o
+ bhpt.o: bhpt.f90 bhpt.F90 commons.o dprand.o
+ bhpt.f90: bhpt.F90
+-initialization.o: commons.o overlap.o polirmod.o BGupta.o homoref_addons.o qmod.o
++initialization.o: commons.o overlap.o polirmod.o BGupta.o qmod.o
+ py.o: commons.o rotations.o vec3.o qmod.o gay-berne.o
+ Energy_1d_APBC.o: commons.o
+ Energy_2d_PBC.o: commons.o
+@@ -728,7 +726,7 @@
+ selectmove.o: commons.o
+ dihedralrotation.o: commons.o biased_torsional_sampling.o
+ dipolarmorse.o: commons.o
+-chirality.o: grafpack.o ${AMB12DUM}
++chirality.o: grafpack.o ${AMB12DUM} amber_chir_init.o
+ mbpol.o: commons.o libmbpol.a
+ inertia.o: commons.o 
+ dlnsrch.o: precision.o
+@@ -738,3 +736,163 @@
+ twist.o: precision.o dihedral.o
+ dihedral.o: precision.o
+ MLP3.o: commons.o modhess.o
++
++FC = gfortran
++FFLAGS= -ffixed-line-length-132 -O2 -ffree-line-length-0
++NOOPT= -O0 -ffixed-line-length-132
++SWITCH=gfortran
++SEARCH_PATH= -I. -I./amber12_dummies
++LDFLAGS= -L.
++LIBS = libmylapack.a libmyblas.a
++FREEFORMAT_FLAG= -ffree-form
++EXTRA_FLAGS=-I
++MOD_LOCATION= -J$(@D)
++
++AMB12DUM = amber12_interface.o
++commons.o: precision.o
++
++DEFS += -DDUMMY_AMBER20
++countatoms.o: amber20_interface.o
++
++# LJ build: compile the in-tree interfaces countatoms imports. ASE's socket
++# client and the variable-cell manybody module are source in this tarball.
++# None of these objects is on the Lennard-Jones potential path.
++VPATH += OPEP+HiREinterface:REAXFFinterface:$(SVN_ROOT)/HiRE:$(SVN_ROOT)/INTERFACES:$(SVN_ROOT)/INTERFACES/pysocket:$(SVN_ROOT)/OPTIM/source/OPEP+HiREinterface
++IFACEOBJS = opep_interface.o hire_interface.o gromacs_interface.o reaxff_interface.o \
++	lammps_interface.o box_derivatives.o cartdist.o \
++	interfaces_readers.o dftbp_subprocess.o dftbp_interface.o \
++	orca_interface.o xtb_interface.o xtbapi_interface.o castep_interface.o \
++	psi4_interface.o manybody.o mlip_client.o ase_interface.o AnsatzSynthInterface.o \
++	interfaces_exports.o
++OBJS += $(IFACEOBJS)
++countatoms.o: opep_interface.o hire_interface.o gromacs_interface.o reaxff_interface.o lammps_interface.o input.o box_derivatives.o interfaces_exports.o precision.o
++box_derivatives.o: commons.o genrigid.o cartdist.o precision.o
++cartdist.o: commons.o precision.o
++interfaces_exports.o: dftbp_interface.o dftbp_subprocess.o orca_interface.o xtb_interface.o xtbapi_interface.o castep_interface.o psi4_interface.o manybody.o ase_interface.o AnsatzSynthInterface.o
++dftbp_interface.o: dftbp_subprocess.o
++dftbp_subprocess.o: interfaces_readers.o porfuncs.o
++xtb_interface.o: interfaces_readers.o porfuncs.o
++xtbapi_interface.o: interfaces_readers.o porfuncs.o
++castep_interface.o: interfaces_readers.o porfuncs.o
++psi4_interface.o: interfaces_readers.o porfuncs.o
++ase_interface.o: mlip_client.o interfaces_readers.o
++socket_utils.o:
++	gcc -O2 -c -o $@ $(SVN_ROOT)/INTERFACES/pysocket/socket_utils.c
++mlip_client.o: socket_utils.o
++OBJS += socket_utils.o
++input.o: precision.o
++
++OBJS += amber20_interface.o
++
++mc_helpers.o: hbondmatrix.o chirality.o qmod.o mod_molmoves.o BPmoves.o rotamer_move.o template_move.o amber_mutations.o
++
++hbondmatrix.o: commons_biomol.o
++
++opp.o: triclinic.o
++
++convex_polyhedra.o: gjk.o
++
++multipot.o: pairwise_potentials.o isotropic_potentials.o
++
++MLCONFIG.o: MLPVB3.o DL_cuda.o
++
++MLPVB3.o: blas_wrappers.o
++
++pes_shell.o: bemsa2.o bemsa3.o bemsa21.o bemsa4.o bemsa31.o bemsa22.o
++
++pes_shell_dp.o: bemsa2_dp.o bemsa3_b.o bemsa3_c.o bemsa21_b.o bemsa21_c.o bemsa4_b.o bemsa4_c.o bemsa31_b.o bemsa31_c.o bemsa22_b.o bemsa22_c.o
++OBJS += md.o
++OBJS += setup.o
++OBJS += DL_cuda.o
++OBJS += multipot.o
++OBJS += benzgenrigid.o
++OBJS += commons_biomol.o
++OBJS += dummy_aligndecide.o
++OBJS += mc_helpers.o
++OBJS += ljsprings.o
++OBJS += MLPVB3.o
++OBJS += MLPELU.o
++OBJS += NAPSHIFT.o
++OBJS += powerlaw.o
++OBJS += QC1.o
++OBJS += checkperm.o
++OBJS += guidesym.o
++OBJS += amber_chir_init.o
++OBJS += opp.o
++OBJS += gmin_gdml_wrapper.o
++OBJS += orbitals.o
++OBJS += lj_gauss.o
++OBJS += pyplate.o
++OBJS += convex_polyhedra.o
++OBJS += ucc.o
++OBJS += qumode.o
++OBJS += pahagenrigid.o
++OBJS += amber_mutations.o
++OBJS += amber_cnbh.o
++OBJS += MLCONFIG.o
++OBJS += EAMLJ_mod.o
++OBJS += mod_stochforce.o
++OBJS += pes_shell.o
++OBJS += pes_shell_dp.o
++OBJS += kpo.o
++OBJS += maise_interface.o
++OBJS += mod_molmoves.o
++OBJS += commons_pots.o
++OBJS += rotate_hinge_takestep.o
++OBJS += PF_wet_binary.o
++OBJS += savebydist.o
++OBJS += which_move.o
++OBJS += mdstep.o
++OBJS += BPmoves.o
++OBJS += ljpoly.o
++OBJS += newrestart_restart.o
++OBJS += rigidmd.o
++OBJS += mc_gbh.o
++OBJS += pthmc.o
++OBJS += bsmdrex.o
++OBJS += mdrex.o
++OBJS += bspthmc.o
++OBJS += distconpot.o
++OBJS += ljadd.o
++OBJS += genrigidtip.o
++OBJS += stealthy.o
++OBJS += ewald.o
++OBJS += ioniccolloid.o
++OBJS += MLPVB3SAM.o
++OBJS += ratestofree.o
++OBJS += MLPB3.o
++OBJS += MLQ.o
++OBJS += AUC_MLPVB3.o
++OBJS += djwgr1.o
++OBJS += benzgenrigid_ortho.o
++OBJS += sparse_bench.o
++OBJS += mindouble.o
++OBJS += blas_wrappers.o
++OBJS += dumpprint.o
++
++OBJS += mergedb.o
++OBJS += pairwise_potentials.o
++OBJS += isotropic_potentials.o
++OBJS += triclinic.o
++OBJS += gjk.o
++OBJS += zgpadm.o
++OBJS += bemsa2.o
++OBJS += bemsa3.o
++OBJS += bemsa21.o
++OBJS += bemsa4.o
++OBJS += bemsa31.o
++OBJS += bemsa22.o
++OBJS += bemsa2_dp.o
++OBJS += bemsa3_b.o
++OBJS += bemsa3_c.o
++OBJS += bemsa21_b.o
++OBJS += bemsa21_c.o
++OBJS += bemsa4_b.o
++OBJS += bemsa4_c.o
++OBJS += bemsa31_b.o
++OBJS += bemsa31_c.o
++OBJS += bemsa22_b.o
++OBJS += bemsa22_c.o
++OBJS += QALCS_parallel.o
++LIBS += $(OPENBLAS)
++$(GPROG): $(OBJS)

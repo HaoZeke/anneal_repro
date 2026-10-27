@@ -1,6 +1,29 @@
+rule build_gmin:
+    input:
+        "workflow/lj_csm/build_gmin.sh",
+        "workflow/lj_csm/gmin-gfortran.patch",
+        "workflow/lj_csm/gmin_run_one.py",
+    output:
+        f"{RESULTS}/bin/GMIN",
+    log:
+        f"{RESULTS}/logs/build/gmin.log",
+    resources:
+        mem_mb=4000,
+        runtime=240,
+    run:
+        shell("bash workflow/lj_csm/build_gmin.sh {output} > {log} 2>&1")
+
+
 rule competitor_cell:
     input:
-        "workflow/scripts/cells.py",
+        code="workflow/scripts/cells.py",
+        binary=lambda wildcards: (
+            f"{RESULTS}/bin/GMIN"
+            if wildcards.method == "gmin"
+            and wildcards.system == "lj75"
+            and 1 <= int(wildcards.seed) <= 200
+            else "workflow/scripts/cells.py"
+        ),
     output:
         sha256=f"{RESULTS}/competitors/{{method}}/{{system}}/seed-{{seed}}/SHA256SUMS",
         terminal=f"{RESULTS}/competitors/{{method}}/{{system}}/seed-{{seed}}/TERMINAL_OK",
@@ -21,11 +44,13 @@ rule competitor_cell:
         runtime=1440,
     params:
         configs=CONFIG_ARGS,
+        launch=LAUNCH_CONFIG,
     run:
         shell(
             "python -m workflow.scripts.cells --family competitor"
             " --method {wildcards.method} --system {wildcards.system} --seed {wildcards.seed}"
+            " --binary {input.binary}"
             " --small-dir $(dirname {output.sha256})"
             " --mem-mb {resources.mem_mb} --runtime-min {resources.runtime}"
-            " {params.configs} > {log} 2>&1"
+            " {params.configs} {params.launch} > {log} 2>&1"
         )

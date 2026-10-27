@@ -7,10 +7,10 @@ does not invent an energy when the binary or the reference is missing.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 from decimal import Decimal
@@ -18,17 +18,15 @@ from pathlib import Path
 
 from workflow.scripts.config_stack import load_stack
 from workflow.scripts.seal_job import job_fields, seal
+from workflow.scripts.vendor_pin import commit_from_gitrepo
 
 
-_SEED_LINE = re.compile(
-    r"^  seed (?P<seed>\d+): best (?P<best>[-+]?\d+\.\d+)"
-    r"  hops \d+  screened \d+  charged (?P<charged>\d+) ",
-    re.M,
-)
-_CROSSED = re.compile(
-    r"crossed at hop \d+ of \d+ \([^)]*\), (?P<charged>\d+) charged"
-)
-_PRESET_TOKEN = {"recommended": "rec", "derived": "derived"}
+_PRESET_TOKEN = {"recommended": "recommended", "derived": "derived"}
+
+
+def _pin() -> str:
+    gitrepo = Path(__file__).resolve().parents[2] / "anneal" / ".gitrepo"
+    return commit_from_gitrepo(gitrepo.read_text(encoding="utf-8"))
 
 
 def block_reason(spec: dict) -> str | None:
@@ -76,7 +74,7 @@ def _base(config: dict, family: str) -> dict:
     block = config[family]
     return {
         "potential": block["potential"],
-        "anneal_commit": config["anneal_commit"],
+        "anneal_commit": _pin(),
         "out_root": config.get("out_root", ""),
         "occupancy_allowed": bool(config.get("occupancy_allowed", False)),
         "inputs_ready": bool(config.get("repro_inputs_ready", False)),
@@ -85,7 +83,12 @@ def _base(config: dict, family: str) -> dict:
 
 
 def spec_for(config: dict, family: str, wildcards: dict) -> dict:
-    spec = _base(config, family if family != "water_crest" else "molecular")
+    config_family = {
+        "water_anneal": "molecular",
+        "water_crest": "molecular",
+        "competitor": "competitors",
+    }.get(family, family)
+    spec = _base(config, config_family)
     if family == "lj":
         block = config["lj"]["systems"][wildcards["system"]]
         system = wildcards["system"]
@@ -169,31 +172,64 @@ def spec_for(config: dict, family: str, wildcards: dict) -> dict:
     if family in {"water_anneal", "water_crest"}:
         block = config["molecular"]["systems"][wildcards["system"]]
         binary_key = "anneal_binary" if family == "water_anneal" else "crest_binary"
+        seed = int(wildcards["ensemble"])
+        paper = wildcards["system"] == config["molecular"].get("paper_system", "h2o6")
+        launch = bool(config.get("launch_searches")) and paper and 0 <= seed <= 31
+        if not paper:
+            closed = f"{wildcards['system']} is outside the h2o6 paper cell"
+        elif not launch:
+            closed = "water launch is closed until launch_searches is true"
+        else:
+            closed = None
         spec.update(
             binary=config["molecular"][binary_key],
             system=wildcards["system"],
             method=family,
-            mechanism="rgpot",
-            seed=int(wildcards["ensemble"]),
+            mechanism="gfn2",
+            seed=seed,
             budget=int(config["molecular"]["budget"]),
             reference=block["energy"],
-            closed_reason=config["molecular"].get(
-                "closed_reason",
-                "water search is fail-closed until tblite and CREST match the pinned builds",
-            ),
+            water_xyz=config["molecular"].get("water_xyz", ""),
+            launch_allowed=launch,
+            closed_reason=closed,
+            environment="new",
         )
         return spec
     if family == "competitor":
         methods = {item["name"]: item for item in config["competitors"]["methods"]}
         method = methods[wildcards["method"]]
+        seed = int(wildcards["seed"])
+        system = wildcards["system"]
+        gmin_lj75 = method["name"] == "gmin" and system == "lj75" and 1 <= seed <= 200
+        root = Path(__file__).resolve().parents[2]
+        coords = root / "workflow" / "lj_csm" / "gmin" / "lj75" / "coords" / f"coords.{seed}"
+        data = root / "workflow" / "lj_csm" / "gmin" / "lj75" / "data"
+        if gmin_lj75 and coords.is_file() and data.is_file():
+            spec.update(
+                binary=method["binary"],
+                system=system,
+                method="gmin",
+                mechanism="sym",
+                seed=seed,
+                budget=int(config["lj"]["systems"]["lj75"]["budget"]),
+                reference=config["lj"]["systems"]["lj75"]["energy"],
+                n=int(config["lj"]["systems"]["lj75"]["n"]),
+                tag="lj75-sym",
+                data=str(data),
+                coords=str(coords),
+                runner="gmin",
+                launch_allowed=True,
+                closed_reason=None,
+            )
+            return spec
         spec.update(
             binary=method["binary"],
-            system=wildcards["system"],
+            system=system,
             method=wildcards["method"],
             mechanism="rgpot",
-            seed=int(wildcards["seed"]),
+            seed=seed,
             budget=int(config["competitors"]["budget"]),
-            reference=config["lj"]["systems"][wildcards["system"]]["energy"],
+            reference=config["lj"]["systems"][system]["energy"],
             note=method["note"],
             closed_reason=method.get(
                 "note",
@@ -297,15 +333,30 @@ def command_for(family: str, spec: dict) -> list[str] | None:
     """Argv that a handoff already recorded. Unknown families do not get a guess."""
     binary = spec["binary"]
     if family == "lj":
-        # lj_cluster_search argv is n, budget, seed count, mode.
-        # SEED_OFFSET selects the seed. recommended is the token rec.
-        # derived is the patched token that calls Config::derived.
+        # lj_board <n> <derived|recommended> <seed> <budget>
+        # Ledger::stop_below stops at the first hit. force_to_hit is that count.
         return [
             binary,
             str(spec["n"]),
-            str(spec["budget"]),
-            "1",
             _PRESET_TOKEN[spec["preset"]],
+            str(spec["seed"]),
+            str(spec["budget"]),
+        ]
+    if family == "water_anneal":
+        return [binary, "gfn2", "good_turing"]
+    if family == "water_crest":
+        return [binary, "water.xyz", "-T", "1"]
+    if family == "competitor" and spec.get("runner") == "gmin":
+        script = Path(__file__).resolve().parents[1] / "lj_csm" / "gmin_run_one.py"
+        return [
+            sys.executable,
+            str(script),
+            spec["tag"],
+            str(spec["n"]),
+            str(spec["seed"]),
+            str(spec["budget"]),
+            spec["data"],
+            spec["coords"],
         ]
     if family == "entropy":
         return [
@@ -321,16 +372,68 @@ def command_for(family: str, spec: dict) -> list[str] | None:
     return None
 
 
-def parse_lj_stdout(text: str, seed: int) -> dict:
-    """Best energy and charged calls from the example's seed line."""
-    matches = [item for item in _SEED_LINE.finditer(text) if int(item.group("seed")) == seed]
-    if len(matches) != 1:
-        raise SystemExit(f"expected one seed line for {seed}, found {len(matches)}")
-    crossed = _CROSSED.search(text)
+def parse_lj_board(text: str) -> dict:
+    """One lj_board CSV line. calls_to_hit is empty on a miss."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise SystemExit(f"lj_board returned {len(lines)} lines, expected 1")
+    fields = next(csv.reader(lines))
+    if len(fields) != 13:
+        raise SystemExit(f"lj_board returned {len(fields)} fields, expected 13")
+    force_to_hit = fields[7]
     return {
-        "best": Decimal(matches[0].group("best")),
-        "charged": int(matches[0].group("charged")),
-        "crossed": int(crossed.group("charged")) if crossed else None,
+        "best": Decimal(fields[4]),
+        "hit": fields[5] == "1",
+        "force_count": int(fields[6]),
+        "calls_to_hit": int(force_to_hit) if force_to_hit else None,
+        "digest": fields[9],
+    }
+
+
+def parse_water_anneal(text: str) -> dict:
+    """The seed block water_hexamer prints. first_hit_calls is none on a miss."""
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        if ": " not in line:
+            continue
+        key, value = line.split(": ", 1)
+        fields[key.strip()] = value.strip()
+    if "best_energy" not in fields or "force_calls" not in fields:
+        raise SystemExit("water_hexamer stdout has no seed block")
+    first = fields.get("first_hit_calls", "none")
+    # 3381f576 prints hit as 1, 0, or unscored. Unscored means the isomer
+    # gate was not available, so a boolean would invent a miss.
+    raw_hit = fields.get("hit", "")
+    if raw_hit in {"1", "true"}:
+        hit = True
+    elif raw_hit in {"0", "false"}:
+        hit = False
+    else:
+        hit = raw_hit
+    best = fields["best_energy"]
+    return {
+        "best": None if best in {"inf", "+inf", "-inf", "NaN", "nan"} else Decimal(best),
+        "hit": hit,
+        "force_count": int(fields["force_calls"]),
+        "calls_to_hit": None if first in {"", "none"} else int(first),
+        "isomer_reason": fields.get("isomer_reason", ""),
+    }
+
+
+def parse_gmin_row(text: str) -> dict:
+    """The CSV line gmin_run_one writes. calls_to_hit is empty on a miss."""
+    lines = [line for line in text.splitlines() if "," in line and not line.startswith("done ")]
+    if len(lines) != 1:
+        raise SystemExit(f"gmin_run_one returned {len(lines)} csv lines, expected 1")
+    fields = next(csv.reader(lines))
+    if len(fields) != 14:
+        raise SystemExit(f"gmin row has {len(fields)} fields, expected 14")
+    force_to_hit = fields[7]
+    return {
+        "best": Decimal(fields[4]),
+        "hit": fields[5] == "1",
+        "force_count": int(fields[6]) if fields[6] not in {"", "-1"} else None,
+        "calls_to_hit": int(force_to_hit) if force_to_hit else None,
     }
 
 
@@ -354,6 +457,7 @@ def prepare(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--arm", default="")
     parser.add_argument("--index", default="0")
     parser.add_argument("--mechanism", default="")
+    parser.add_argument("--binary", default="")
     return parser.parse_args(argv)
 
 
@@ -361,6 +465,10 @@ def main(argv: list[str] | None = None) -> int:
     args = prepare(argv)
     config = _load(args.configfile)
     spec = spec_for(config, args.family, vars(args))
+    if args.binary:
+        # water_anneal and water_crest run inside the raw directory. A
+        # relative binary would be looked up there and not found.
+        spec["binary"] = str(Path(args.binary).resolve())
     reason = block_reason(spec)
     if reason:
         print(reason, file=sys.stderr)
@@ -380,9 +488,12 @@ def main(argv: list[str] | None = None) -> int:
         "NUMEXPR_NUM_THREADS",
     ):
         env[key] = "1"
-    if args.family == "lj":
-        env["SEED_OFFSET"] = str(spec["seed"])
-    completed = subprocess.run(argv_command, check=False, capture_output=True, env=env)
+    if spec.get("runner") == "gmin":
+        # gmin_run_one changes directory before exec, so a relative binary
+        # path would be looked up inside the seed directory.
+        env["GMIN_BIN"] = str(Path(spec["binary"]).resolve())
+        env["GMIN_RERUN"] = "1"
+        env["OMP_NUM_THREADS"] = "1"
     # Presets of one seed must not share a raw directory. Two lj_cell jobs
     # would otherwise overwrite stdout before the archive is packed.
     slot = str(spec.get("preset") or spec.get("mechanism") or "cell")
@@ -395,6 +506,23 @@ def main(argv: list[str] | None = None) -> int:
         / str(spec["seed"])
     )
     raw_dir.mkdir(parents=True, exist_ok=True)
+    run_cwd = None
+    if args.family in {"water_anneal", "water_crest"}:
+        lib = Path(spec["binary"]).resolve().parent.parent / "lib"
+        env["LD_LIBRARY_PATH"] = str(lib)
+        env["RGPOT_XTB_ENGINE"] = str(lib / "libxtb_engine.so")
+        env.pop("WATER_FORCE_BUDGET", None)
+        env.pop("PAPER_SMOKE", None)
+        env["WATER_SEED_COUNT"] = "1"
+        env["WATER_SEED_FIRST"] = str(spec["seed"])
+        run_cwd = raw_dir
+        if args.family == "water_crest":
+            xyz = Path(spec["water_xyz"])
+            (raw_dir / "water.xyz").write_bytes(xyz.read_bytes())
+            env["CREST_ENGRAD_CAP"] = str(spec["budget"])
+    completed = subprocess.run(
+        argv_command, check=False, capture_output=True, env=env, cwd=run_cwd
+    )
     (raw_dir / "stdout.txt").write_bytes(completed.stdout)
     (raw_dir / "stderr.txt").write_bytes(completed.stderr)
     if completed.returncode != 0:
@@ -413,21 +541,77 @@ def main(argv: list[str] | None = None) -> int:
         "system": spec["system"],
     }
     if args.family == "lj":
-        parsed = parse_lj_stdout(completed.stdout.decode("utf-8", errors="replace"), int(spec["seed"]))
+        parsed = parse_lj_board(completed.stdout.decode("utf-8", errors="replace"))
         reference = Decimal(str(spec["reference"]))
         tolerance = Decimal("0.001")
         hit = parsed["best"] <= reference + tolerance
+        if hit != parsed["hit"]:
+            raise SystemExit("lj_board hit flag disagrees with best<=reference+0.001")
+        digest = hashlib.sha256(Path(spec["binary"]).read_bytes()).hexdigest()
         status.update(
             best_energy=format(parsed["best"], "f"),
-            calls=parsed["charged"],
-            calls_to_hit=parsed["crossed"],
+            calls=parsed["calls_to_hit"],
+            calls_to_hit=parsed["calls_to_hit"],
+            force_count=parsed["force_count"],
             hit=hit,
             measurement=True,
             preset=spec["preset"],
-            runner_commit=config.get("anneal_source_commit", ""),
+            runner_commit=_pin(),
+            config_digest=parsed["digest"],
             status="produced-by-rule",
             tolerance=format(tolerance, "f"),
-            binary_sha256=spec.get("binary_sha256") or "",
+            binary_sha256=digest,
+        )
+    if args.family == "competitor" and spec.get("runner") == "gmin":
+        parsed = parse_gmin_row(completed.stdout.decode("utf-8", errors="replace"))
+        reference = Decimal(str(spec["reference"]))
+        tolerance = Decimal("0.001")
+        hit = parsed["best"] <= reference + tolerance
+        if hit != parsed["hit"]:
+            raise SystemExit("GMIN hit flag disagrees with best<=reference+0.001")
+        digest = hashlib.sha256(Path(spec["binary"]).read_bytes()).hexdigest()
+        status.update(
+            best_energy=format(parsed["best"], "f"),
+            calls=parsed["calls_to_hit"],
+            calls_to_hit=parsed["calls_to_hit"],
+            force_count=parsed["force_count"],
+            hit=hit,
+            measurement=True,
+            runner_commit=_pin(),
+            status="produced-by-rule",
+            tolerance=format(tolerance, "f"),
+            binary_sha256=digest,
+        )
+    if args.family == "water_anneal":
+        parsed = parse_water_anneal(completed.stdout.decode("utf-8", errors="replace"))
+        digest = hashlib.sha256(Path(spec["binary"]).read_bytes()).hexdigest()
+        best = parsed["best"]
+        status.update(
+            best_energy=None if best is None else format(best, "f"),
+            calls=parsed["calls_to_hit"],
+            calls_to_hit=parsed["calls_to_hit"],
+            force_count=parsed["force_count"],
+            hit=parsed["hit"],
+            isomer_reason=parsed["isomer_reason"],
+            measurement=True,
+            status="produced-by-rule",
+            environment="new",
+            binary_sha256=digest,
+        )
+    if args.family == "water_crest":
+        text = completed.stdout.decode("utf-8", errors="replace")
+        err = completed.stderr.decode("utf-8", errors="replace")
+        capped = "CREST_ENGRAD_CAP reached" in text or "CREST_ENGRAD_CAP reached" in err
+        digest = hashlib.sha256(Path(spec["binary"]).read_bytes()).hexdigest()
+        status.update(
+            calls=spec["budget"] if capped else None,
+            calls_to_hit=None,
+            hit=None,
+            measurement=True,
+            status="produced-by-rule",
+            environment="new",
+            engrad_cap_reached=capped,
+            binary_sha256=digest,
         )
     (small_dir / "status.json").write_text(
         json.dumps(status, indent=2, sort_keys=True) + "\n",

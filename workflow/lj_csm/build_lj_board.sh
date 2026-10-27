@@ -6,11 +6,30 @@ set -euo pipefail
 output=$1
 root=$(cd "$(dirname "$0")/../.." && pwd)
 commit=$(awk -F= '/^[[:space:]]*commit =/{gsub(/ /,"",$2); print $2}' "$root/anneal/.gitrepo")
-if [ "$commit" != "da7f942298a666843fa61118fef786a0e2b73b4c" ]; then
-  echo "anneal snapshot is $commit" >&2
+if [ -z "$commit" ]; then
+  echo "anneal/.gitrepo has no commit pin" >&2
   exit 2
 fi
-export PATH="/usr/local/cargo/bin:${PATH:-}"
+echo "anneal pin $commit" >&2
+# edition 2024 needs cargo 1.88 or newer. The default cargo on PATH can be older.
+cargo_bin=""
+for candidate in /usr/local/rustup/toolchains/*/bin/cargo "${CARGO_HOME:-/usr/local/cargo}/bin/cargo" "$(command -v cargo || true)"; do
+  if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+    version=$("$candidate" --version | awk '{print $2}')
+    major=${version%%.*}
+    rest=${version#*.}
+    minor=${rest%%.*}
+    if [ "$major" -gt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -ge 88 ]; }; then
+      cargo_bin=$candidate
+      break
+    fi
+  fi
+done
+if [ -z "$cargo_bin" ]; then
+  echo "cargo 1.88 or newer is required" >&2
+  exit 2
+fi
+export PATH="$(dirname "$cargo_bin"):${PATH:-}"
 export RUSTUP_HOME="${RUSTUP_HOME:-/usr/local/rustup}"
 export CARGO_HOME="${CARGO_HOME:-/usr/local/cargo}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/lj-csm-target}"
