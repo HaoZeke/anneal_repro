@@ -50,10 +50,12 @@ new environment: this image has conda-forge gfortran 14.3.0 and rustc
 1.88.0. The scored start `e03358dd` is not in the handoff and cannot be
 recovered. Both arms use `water-v10.xyz`. The isomer gate is half the
 minimum inter-reference IRA RMSD of the GFN2 relaxations on this tblite,
-and both arms use the value the binary prints. A v7 window repeats seeds
-0-31. It changes the time slot. Anneal's seed, start, and budget stay
-put, so the hit repeats. CREST draws OS entropy, so each window is a
-new MD sample.
+and both arms use the value the binary prints.
+`molecular.water_campaign` is `independent`: anneal seeds 0-95, one
+search each, paired with CREST run i. Wilson intervals use those 96
+trials. The v7 windows repeat seeds 0-31 and stay a legacy check. A
+window there changes the time slot. Anneal's seed, start, and budget
+stay put, so the hit repeats. CREST draws OS entropy on every run.
 
 LJ systems, presets, and seed counts live in `config/benchmarks.yaml`. Adding
 a system there extends the LJ family without editing the rule. Potentials are

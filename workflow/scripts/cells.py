@@ -175,11 +175,26 @@ def spec_for(config: dict, family: str, wildcards: dict) -> dict:
         binary_key = "anneal_binary" if family == "water_anneal" else "crest_binary"
         seed = int(wildcards["ensemble"])
         paper = wildcards["system"] == config["molecular"].get("paper_system", "h2o6")
-        launch = bool(config.get("launch_searches")) and paper and 0 <= seed <= 31
+        window = wildcards.get("window") or ""
+        campaign = config["molecular"].get("water_campaign", "independent")
+        if window == "independent":
+            count = int(config["molecular"].get("independent_count", 96))
+            in_range = campaign == "independent" and 0 <= seed < count
+        elif window in {"window1", "window2", "window3"}:
+            count = int(config["molecular"].get("ensemble_count", 32))
+            in_range = 0 <= seed < count
+        else:
+            count = 0
+            in_range = False
+        launch = bool(config.get("launch_searches")) and paper and in_range
         if not paper:
             closed = f"{wildcards['system']} is outside the h2o6 paper cell"
-        elif not launch:
+        elif not config.get("launch_searches"):
             closed = "water launch is closed until launch_searches is true"
+        elif window == "independent" and campaign != "independent":
+            closed = "independent cells run when water_campaign is independent"
+        elif not in_range:
+            closed = f"seed {seed} is outside {window} ({count} runs)"
         else:
             closed = None
         spec.update(

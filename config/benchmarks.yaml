@@ -205,6 +205,10 @@ molecular:
   paper_system: h2o6
   water_xyz: workflow/molecular/water-v10.xyz
   isomer_dir: workflow/molecular/isomers/gfn2
+  # independent: anneal seeds 0-95, one search each, paired with 96 CREST runs.
+  # v7: three windows that repeat seeds 0-31. That design is a legacy check.
+  water_campaign: independent
+  independent_count: 96
   seed_first: 0
   ensemble_count: 32
   budget: 4000

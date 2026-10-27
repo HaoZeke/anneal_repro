@@ -240,6 +240,16 @@ def surface_seal_paths():
     return paths
 
 
+def water_campaign_output():
+    """The paper water target. v7 repeated windows stay a separate legacy rule."""
+    mode = config["molecular"].get("water_campaign", "independent")
+    if mode == "independent":
+        return f"{RESULTS}/molecular/h2o6/independent-summary.json"
+    if mode == "v7":
+        return f"{RESULTS}/molecular/h2o6/fair-summary.json"
+    raise ValueError(f"water_campaign {mode} is not independent or v7")
+
+
 def water_paper_paths():
     system = config["molecular"].get("paper_system", "h2o6")
     paths = []

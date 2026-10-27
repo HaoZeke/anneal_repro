@@ -1,4 +1,8 @@
-"""Hits, walls, and the paired wall intervals for the v7 water scope.
+"""Legacy check: hits and walls for the repeated v7 water windows.
+
+The paper sample is water_campaign independent. This module stays so the
+repeated-window design can be recomputed. It is not the paper sample:
+v7 runs the same 32 anneal seeds three times.
 
 v7 window 1 is one execution of seeds 0-31. Windows 2 and 3 repeat that
 queue: same seeds, same start, same budget. A window is a time slot.
@@ -247,6 +251,8 @@ def summarize(root: Path) -> dict:
         ),
         "n_pairs": PAIRS,
         "n_unique_seeds": SEEDS,
+        "paper_campaign": "independent",
+        "role": "legacy",
         "polish_commit": "876a2d92d0594225054eb37679918a42dd23badb",
         "replicates": 100000,
         "scored_start": "absent; v7 e03358dd cannot be recovered",

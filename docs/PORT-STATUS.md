@@ -366,55 +366,45 @@ pair, 100000 replicates, Hyndman-Fan type 7) and it is three looks at
 those seeds. The clustered bootstrap (`20261027`) resamples the 32 seeds
 and keeps all three window differences. The per-seed-median bootstrap
 (`20261028`) takes the middle of each seed's three differences. v7
-published all three and decided on the primary. This report does the
-same.
+published all three and decided on the primary. The paper does not.
+Counting the same anneal search three times overstates both intervals.
 
-On the library that aborted `--opt extreme` (`libcrest.so` `983eb3dc`),
-the default arm was 20/32 in each window. The Wilson interval was
-computed on 96, `(0.525107, 0.715274)`, and the median wall was
-15.568889 s. The polish arm was 22/32 in each window, Wilson on 96
-`(0.589081, 0.771490)`, median wall 15.911088 s. CREST hits were 18,
-21, and 17, 56/96, Wilson on 96 `(0.483370, 0.676884)`, median wall
-13.8034905 s. The paired medians were 1.7288365 s and 2.1674405 s, with
-primary intervals `(1.594316, 2.125036)` and `(1.902529, 2.650323)`.
-Those Wilson intervals, and that reading of the primary bootstrap,
-treated the repeated anneal seeds as independent trials.
-
-On `37a8e987`, same start, gate, hardware, command, and cap, all 288
-seals are `produced-by-rule` with `environment=new`. The default arm is
-again 20/32 in each window, and the 32 hit bits match. Wilson 95% on 32
-is `(0.452544, 0.770661)`. The median of the 96 walls is 15.503990 s
-(15.411474, 15.5195635, and 15.5503045 by window). The paired median is
-1.664285 s. The primary interval is `(1.507322, 2.091976)`, the clustered
-interval is `(1.446536, 2.963823)`, and the per-seed median is 1.654573 s
-with interval `(1.447938, 3.103032)`. All 100000 replicate medians are
-nonnegative in each interval.
-
-The polish arm is 22/32 in each window, and those 32 hit bits match.
-Wilson 95% on 32 is `(0.514333, 0.820475)`. The median of the 96 walls
-is 15.9185575 s (15.936955, 15.9219005, and 15.802809 by window). The
-paired median is 2.179428 s. The primary interval is `(1.818132, 2.538671)`,
-the clustered interval is `(1.741964, 2.996555)`, and the per-seed median
-is 2.142320 s with interval `(1.721390, 3.021091)`. All 100000 replicate
-medians are nonnegative. Twenty seeds were already inside the gate, two
-entered on Euclidean LBFGS, and ten ran `--opt extreme`. Those ten finish
-as `crest+lbfgs` and stay outside the gate, so the hit count stays 22.
-On `983eb3dc` those ten were `lbfgs`, because extreme aborted before
-`crestopt.xyz`.
-
-CREST hits are 19, 20, and 19 by window, 58/96. Wilson 95% on each
-window of 32 is `(0.422600, 0.744804)`, `(0.452544, 0.770661)`, and
-`(0.422600, 0.744804)`. Pooling the 96 MD runs, which are independent
-of each other, gives `(0.504151, 0.696166)`. The median wall is
-13.838365 s (13.837673, 13.850294, and 13.8228545 by window). No log
-contains the format abort. Anneal's wall is the binary's `wall_seconds`,
-including the polish when it runs. CREST's wall is the crest process
-only. The frame classifier is outside that wall. Every seal records
-start `faaba243` and hardware
+`molecular.water_campaign` is `independent`. Anneal seeds 0-95 each run
+once, and CREST run i is paired with anneal seed i. The start stays
+`faaba243`, the budget stays 4000, the gate stays `0.784112`, the cap
+stays 4000, and the build stays `water_hexamer` `1c9c9751` with
+`libcrest.so` `37a8e987`. All 192 seals are `produced-by-rule` with
+`environment=new`. Anneal hits are 60/96. Split into blocks of 32 the
+hits are 20, 19, and 21, so the 60 is not three copies of one 20-hit
+block. Wilson 95% on 96 is `(0.525107, 0.715274)`. The median wall is
+16.0603825 s. CREST hits are 51/96, 18, 18, and 15 in those blocks.
+Wilson 95% on 96 is `(0.432156, 0.627939)`. The median wall is
+13.910194 s. The paired median, anneal minus CREST, is 2.280220 s. The
+bootstrap draws one of the 96 differences per replicate,
+`random.Random(20261026)`, 100000 replicates, Hyndman-Fan type 7. The
+95% interval is `(1.905092, 3.041306)`. All 100000 replicate medians
+are nonnegative. Seed 0 has the same anneal energy as the legacy seed 0.
+Seed 32 is a different search. Anneal's wall is the binary's
+`wall_seconds`. CREST's wall is the crest process only. The frame
+classifier is outside that wall. Every seal records start `faaba243`
+and hardware
 `03c00a95136bbd5214f87f60db5709519d2cd728a6cbe1e33b4c10cf5c0f12ec`.
 That record is this host: Intel Xeon, family 6, model 173, stepping 1,
 8 cores, KVM, OpenBLAS 0.3.26, one thread. It is not the v7 model 207
 record.
+
+`water_fair` remains the legacy check and its summary `role` is
+`legacy`. The default arm is 20/32 in each window and the polish arm is
+22/32. Those hit bits repeat. CREST on that check is 19, 20, and 17.
+The paper sample is the independent campaign above.
+
+On the library that aborted `--opt extreme` (`libcrest.so` `983eb3dc`),
+the repeated-window default arm was 20/32 in each window, with a Wilson
+interval computed on 96, `(0.525107, 0.715274)`, and median wall
+15.568889 s. The polish arm was 22/32, Wilson on 96
+`(0.589081, 0.771490)`, median wall 15.911088 s. CREST hits were 18,
+21, and 17. The paired medians were 1.7288365 s and 2.1674405 s. Those
+intervals treated the repeated anneal seeds as independent trials.
 
 | Cell | Rule | Status |
 | --- | --- | --- |
@@ -422,7 +412,8 @@ record.
 | Figure `water_gap.svg` | `paper_tables` | verified-from-handoff |
 | Windows 1, 2, and 3 | `repro_campaign_execution` | verified-from-handoff |
 | v4 and v5 anneal and CREST rows | `repro_campaign_execution` | absent |
-| `water_cell` for H2O6, three windows, default and polish | `water_cell`, `water_fair` | produced-by-rule, environment=new, one shared start, gate 0.784112, libcrest `37a8e987`, Wilson on 32 |
+| `water_cell` independent, seeds 0-95, anneal and CREST | `water_independent` | produced-by-rule, environment=new, one shared start, gate 0.784112, libcrest `37a8e987`, Wilson on 96 |
+| `water_cell` for H2O6, three windows, default and polish | `water_cell`, `water_fair` | legacy check, produced-by-rule, repeated seeds 0-31 |
 
 ## GMIN competitor rows
 

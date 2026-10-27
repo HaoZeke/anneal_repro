@@ -48,7 +48,7 @@ rule water_cell:
         f"{RESULTS}/benchmarks/molecular/{{system}}/{{window}}/{{arm}}/ensemble-{{ensemble}}.jsonl"
     wildcard_constraints:
         system=MOLECULAR_RE,
-        window=r"window[123]",
+        window=r"window[123]|independent",
         arm=r"anneal|polish|crest",
         ensemble=r"\d{4}",
     threads: 1
@@ -94,3 +94,35 @@ rule water_fair:
         " --root {RESULTS}/molecular/h2o6"
         " --summary {output.summary}"
         " --hardware {output.hardware}"
+
+
+rule water_independent:
+    input:
+        expand(
+            f"{RESULTS}/molecular/h2o6/independent/{{arm}}/ensemble-{{ensemble}}/status.json",
+            arm=["anneal", "crest"],
+            ensemble=[
+                f"{seed:04d}"
+                for seed in range(int(config["molecular"]["independent_count"]))
+            ],
+        ),
+        "workflow/scripts/water_independent_summary.py",
+        "workflow/scripts/water_v7_summary.py",
+        "workflow/scripts/cells.py",
+    output:
+        summary=f"{RESULTS}/molecular/h2o6/independent-summary.json",
+        hardware=f"{RESULTS}/molecular/h2o6/independent-hardware.json",
+    resources:
+        mem_mb=2000,
+        runtime=30,
+    shell:
+        "python -m workflow.scripts.water_independent_summary"
+        " --root {RESULTS}/molecular/h2o6/independent"
+        " --count {config[molecular][independent_count]}"
+        " --summary {output.summary}"
+        " --hardware {output.hardware}"
+
+
+rule water_campaign:
+    input:
+        water_campaign_output(),
