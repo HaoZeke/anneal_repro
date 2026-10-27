@@ -36,7 +36,7 @@ def test_trace_rules_are_wired_and_smoke_skips_their_figures():
     assert "search_trace" in text
 
 
-def test_reference_comparison_flags_a_changed_hop_count():
+def test_reference_comparison_ignores_the_commit_digest_and_hop_count():
     from workflow.scripts.entropy_t_diagnostic import compare_seed
 
     reference = {
@@ -59,6 +59,7 @@ def test_reference_comparison_flags_a_changed_hop_count():
     rule["hops"] = "4715"
     rule["config_digest"] = "def"
     bugs = compare_seed(reference, rule)
-    fields = {item[0] for item in bugs}
-    assert fields == {"hops", "config_digest"}
-    assert "best" not in fields
+    assert bugs == []
+    rule["force_to_hit"] = "300"
+    fields = {item[0] for item in compare_seed(reference, rule)}
+    assert fields == {"force_to_hit"}

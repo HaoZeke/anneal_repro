@@ -10,6 +10,10 @@ from pathlib import Path
 
 from workflow.scripts.seal_job import job_fields, seal
 
+# config_digest and hops are the anneal commit. On 36086e98, recommended
+# and derived set continuous_symmetry to Measure {interval: 10, reseed_hops: 5}.
+# Reference v2 hashes the same document with that field Off. The digest and the
+# hop count follow. They are not a mis-resolved preset.
 COMPARE_FIELDS = (
     "n",
     "seed",
@@ -18,12 +22,10 @@ COMPARE_FIELDS = (
     "tol",
     "config",
     "occupancy_temperature",
-    "config_digest",
     "charged",
     "best",
     "hit",
     "force_to_hit",
-    "hops",
 )
 FLOAT_FIELDS = {"reference", "tol", "best"}
 BEST_ABS = 5e-13
@@ -199,6 +201,10 @@ def main() -> int:
         "bug_rows": len(bugs),
         "launched": True,
         "measurement": True,
+        "config_difference": (
+            "continuous_symmetry: rule Measure {interval: 10, reseed_hops: 5}; "
+            "Reference v2 Off"
+        ),
         "rows": aggregate,
         "seeds": len(rules),
         "status": "produced-by-rule",

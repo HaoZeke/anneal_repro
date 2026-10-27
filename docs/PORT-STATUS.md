@@ -169,37 +169,55 @@ two rows, a `temperature_update` at 390 calls and the stopping `accept` at
 `4.385964912280702e-15`. The unpatched `lj_board` seals for the same two
 seeds also record `calls_to_hit` 478 and best `-173.927711`.
 
-`entropy_t` sealed 864 seeds. The diagnostic comparison has 2736
-mismatched fields against the reference run's per-seed CSVs. Each one is a bug.
-`config_digest` differs on all 864 seeds. `hops` differs on all 864.
-`force_to_hit` differs on 658. `best` differs on 271, outside `5e-13`.
-`hit` differs on 79. `wall_seconds` is not compared. LJ38 seed 2000,
-recommended, fixed: hops reference 6383, rule 4715; digest reference
-`615196dcb5d96b54eb0d4c42c71dfb373ff1ebac211537e381deac6b87aeb6df`, rule
-`da7a6e51c16dbce431d5e43d248a8da6c6ffcc8f86225dad4ff7def1e45646a7`. The
-same seed's entropy arm: hops reference 6113, rule 4715; digest reference
-`fbdeac23cbebc6a1e08110ba046eac78f20ceae3cfc95a70544e10e0e017b0c9`, rule
-`4948be0a447d09ed34e1899e1dd0f6d2f2f36ad47bfdf74fc470390d7610a6f1`. Best
-and `force_to_hit` match on that seed (248 calls).
+`entropy_t` sealed 864 seeds. Reference v2 is tip `28dba7d8` on stream
+`77c4f216`, requiring `afe32030`, rustc 1.88.0, `RUSTFLAGS` unset, and
+the five single-thread variables. This rule is `36086e98` plus the trace
+patch, the same rustc and the same five variables. No `ENTROPY_T` or
+occupancy variable exists in the hop, and none is set. Budget, reference,
+tolerance, and the preset constructors match: `Config::recommended` or
+`Config::derived`, then `occupancy_temperature` from the arm. Charged
+calls match the reference run on every seed.
 
-| system | preset | arm | rule hits | Reference hits | rule PAR-2 | Reference PAR-2 | bug fields |
+The resolved JSON is `anneal-cluster-config-v1`, 137 fields. For every
+system, preset, and arm, setting `continuous_symmetry` to `Off` on this
+commit reproduces the reference run's digest. The rule's value is
+`{"group":"measure","interval":10,"reseed_hops":5}`. The reference run's value is
+`{"group":"off"}`. That is the only field that differs. `36086e98` sets
+it in `recommended` and `communicating`, which `derived` inherits. The
+audited `lj_board` binary is that commit, so the rule matches the paper.
+The reference run matches the older default. The digest gap is that commit, not a
+mis-resolved preset, and the diagnostic no longer counts it as a bug.
+
+`Measure` projects onto `C_i`, `C_5`, and `D_5h` every 10 quenches and,
+on an icosahedral plateau, reseeds after 5 hops without a new incumbent.
+The reseed draws from the search RNG. Every seed therefore finishes the
+budget on a different hop count. LJ38 seed 2000, recommended, still hits
+at 248 calls on both sides. The hop totals are 4715 here and 6383 (fixed)
+or 6113 (entropy) on the reference run, because the symmetry move keeps running
+after the hit. Hop count is not counted as a bug in the rule.
+
+The remaining comparison is 1008 outcome fields: `force_to_hit` on 658
+seeds, `best` on 271, and `hit` on 79. Those are the symmetry move
+changing the chain, recorded against the reference run and not a second preset.
+
+| system | preset | arm | rule hits | Reference hits | rule PAR-2 | Reference PAR-2 | outcome fields |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| LJ38 | recommended | fixed | 72/72 | 72/72 | 1615.902778 | 1514.78 | 166 |
-| LJ38 | recommended | entropy | 72/72 | 72/72 | 1615.902778 | 1514.78 | 166 |
-| LJ38 | derived | fixed | 72/72 | 72/72 | 1722.166667 | 1661.42 | 169 |
-| LJ38 | derived | entropy | 72/72 | 72/72 | 1533.138889 | 1479.79 | 167 |
-| LJ55 | recommended | fixed | 48/48 | 48/48 | 21650.791667 | 25651.54 | 147 |
-| LJ55 | recommended | entropy | 48/48 | 48/48 | 21650.791667 | 24189.31 | 147 |
-| LJ55 | derived | fixed | 48/48 | 48/48 | 35480.416667 | 37398.85 | 146 |
-| LJ55 | derived | entropy | 48/48 | 48/48 | 47680.083333 | 47931.77 | 149 |
-| LJ75 | recommended | fixed | 43/48 | 39/48 | 2011196.770833 | 3158341.00 | 196 |
-| LJ75 | recommended | entropy | 44/48 | 40/48 | 1916205.229167 | 3019679.85 | 197 |
-| LJ75 | derived | fixed | 40/48 | 44/48 | 2654280.250000 | 2141186.81 | 193 |
-| LJ75 | derived | entropy | 43/48 | 41/48 | 2241069.291667 | 2600113.27 | 201 |
-| LJ98 | recommended | fixed | 43/48 | 45/48 | 1913765.958333 | 1898441.25 | 173 |
-| LJ98 | recommended | entropy | 43/48 | 45/48 | 1882446.541667 | 1898441.25 | 173 |
-| LJ98 | derived | fixed | 42/48 | 44/48 | 2483778.291667 | 1694186.21 | 168 |
-| LJ98 | derived | entropy | 39/48 | 46/48 | 2986125.416667 | 1564436.33 | 178 |
+| LJ38 | recommended | fixed | 72/72 | 72/72 | 1615.902778 | 1514.78 | 22 |
+| LJ38 | recommended | entropy | 72/72 | 72/72 | 1615.902778 | 1514.78 | 22 |
+| LJ38 | derived | fixed | 72/72 | 72/72 | 1722.166667 | 1661.42 | 25 |
+| LJ38 | derived | entropy | 72/72 | 72/72 | 1533.138889 | 1479.79 | 23 |
+| LJ55 | recommended | fixed | 48/48 | 48/48 | 21650.791667 | 25651.54 | 51 |
+| LJ55 | recommended | entropy | 48/48 | 48/48 | 21650.791667 | 24189.31 | 51 |
+| LJ55 | derived | fixed | 48/48 | 48/48 | 35480.416667 | 37398.85 | 50 |
+| LJ55 | derived | entropy | 48/48 | 48/48 | 47680.083333 | 47931.77 | 53 |
+| LJ75 | recommended | fixed | 43/48 | 39/48 | 2011196.770833 | 3158341.00 | 100 |
+| LJ75 | recommended | entropy | 44/48 | 40/48 | 1916205.229167 | 3019679.85 | 101 |
+| LJ75 | derived | fixed | 40/48 | 44/48 | 2654280.250000 | 2141186.81 | 97 |
+| LJ75 | derived | entropy | 43/48 | 41/48 | 2241069.291667 | 2600113.27 | 105 |
+| LJ98 | recommended | fixed | 43/48 | 45/48 | 1913765.958333 | 1898441.25 | 77 |
+| LJ98 | recommended | entropy | 43/48 | 45/48 | 1882446.541667 | 1898441.25 | 77 |
+| LJ98 | derived | fixed | 42/48 | 44/48 | 2483778.291667 | 1694186.21 | 72 |
+| LJ98 | derived | entropy | 39/48 | 46/48 | 2986125.416667 | 1564436.33 | 82 |
 
 Hit bugs, reference then rule: LJ75 derived entropy 2002 F/T, 2003 T/F,
 2004 F/T, 2008 T/F, 2011 T/F, 2015 F/T, 2027 F/T, 2028 F/T, 2030 F/T,
@@ -217,15 +235,28 @@ T/F, 2047 F/T. LJ98 recommended entropy 2010 F/T, 2014 F/T, 2018 T/F,
 2010 F/T, 2014 F/T, 2018 T/F, 2019 F/T, 2024 T/F, 2032 T/F, 2038 T/F,
 2046 T/F. LJ38 and LJ55 have no hit bugs.
 
-The diagnostic trajectory table counts hops where occupancy raised the
-temperature above the base. Recommended fixed stays at 0.8. Recommended
-entropy raised 573 hops on 16 LJ38 seeds (max 2.51638), 0 LJ55 hops, 68
-hops on 3 LJ75 seeds (max 0.939589), and 226 hops on 5 LJ98 seeds (max
-0.972915). Derived entropy raised 1607 hops on 31 LJ38 seeds (max
-7.97051e10), 598 hops on 14 LJ55 seeds (max 75269), 785 hops on 15 LJ75
-seeds (max 18854.4), and 326 hops on 8 LJ98 seeds (max 123252). Derived
-fixed records no raises. `entropy_t_per_seed` remains
-`verified-from-handoff`.
+The derived temperature `4.385964912280702e-15` on the LJ38 seed 2000
+trace is the budget-window design point at a zero gap.
+`BudgetWindowTemperature` uses `d = 3N = 114` and `theta = 0.5`, and the
+gap is at least `1e-12`, so `T = 0.5 * 1e-12 / 114`. The chain is standing
+on its incumbent, before any rejection. Both presets stop on that seed's
+first FCC quench, at 478 calls, so the temperature is recorded and then
+never used. The audited `lj_board` seals agree: 38 of 72 LJ38 seeds share
+a hit clock across the two presets, and 34 do not (seed 2007 is 1121
+recommended calls and 1909 derived calls). Derived is not a pure quench
+on the campaign. The value matches the formula. It is not a bug.
+
+The `7.97050884356756e10` maximum is LJ38 derived entropy seed 2053.
+`raised` is 0, so the occupancy deficit did not produce it. The same
+seed's fixed arm tops out at 24.3. The huge value is the budget-window
+escape floor `b / ln(B + e)` after the entropy arm's trajectory split.
+`occupancy_temperature` returns 0 when the base is not finite and
+positive (`src/catalog/occupancy.rs`). A non-finite base on the fixed arm
+is skipped by the trajectory summary; on the entropy arm it is stored as
+0 and the Metropolis step changes. 188 entropy seeds have `temp_min` 0
+and no fixed seed does. That return is a bug: the law's result is not
+allowed to fall below the base. The sealed grid still contains it.
+`entropy_t_per_seed` remains `verified-from-handoff`.
 
 ## Water table
 
