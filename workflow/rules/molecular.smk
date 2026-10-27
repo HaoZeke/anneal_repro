@@ -123,6 +123,27 @@ rule water_independent:
         " --hardware {output.hardware}"
 
 
+rule water_budget:
+    input:
+        "workflow/scripts/water_budget_campaign.py",
+        "workflow/scripts/water_budget_summary.py",
+        "workflow/scripts/water_independent_summary.py",
+        "workflow/scripts/cells.py",
+        f"{RESULTS}/water-env/bin/water_hexamer_fair",
+    output:
+        summary=f"{RESULTS}/molecular/h2o6/independent-budget.json",
+        hardware=f"{RESULTS}/molecular/h2o6/independent-budget-hardware.json",
+    resources:
+        mem_mb=16000,
+        runtime=120,
+    shell:
+        "python -m workflow.scripts.water_budget_campaign"
+        " && python -m workflow.scripts.water_budget_summary"
+        " --root {RESULTS}/molecular/h2o6/independent"
+        " --summary {output.summary}"
+        " --hardware {output.hardware}"
+
+
 rule water_campaign:
     input:
         water_campaign_output(),

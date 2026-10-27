@@ -97,7 +97,7 @@
      let mut text = String::new();
      text.push_str(&format!(
          "\nengine: {engine}\narm: {arm_name}\nbudget: {budget}\nseeds: {seed0}..{}\n",
-@@ -292,13 +323,28 @@
+@@ -292,19 +323,36 @@
      text.push_str(&evaluate_references(&objective, &references));
      let template = reference_coordinates(WATER_HEXAMER_MOLECULES).expect("template");
      for seed in seed0..seed0 + seeds {
@@ -133,28 +133,114 @@
          let start_intact =
              monomers_intact(start.as_slice().unwrap_or(&[]), WATER_HEXAMER_MOLECULES)
                  .unwrap_or(false);
-@@ -325,7 +371,7 @@
-         }
-         let mut ledger = Ledger::new(budget);
-         let wall = Instant::now();
--        let (outcome, stats) = if arm == WaterSearchArm::GoodTuring {
-+        let (mut outcome, mut stats) = if arm == WaterSearchArm::GoodTuring {
-             let mut census = BasinCensus::new(
-                 sorted_oxygen_distances(&template, WATER_HEXAMER_MOLECULES)
-                     .expect("descriptor")
-@@ -401,6 +447,26 @@
-                 }
++        let mut start_energy = f64::NAN;
+         if seed == seed0 {
+             let started = Instant::now();
+             let (energy, gradient) = objective.value_and_gradient(start.view());
++            start_energy = energy;
+             let eval_us = started.elapsed().as_micros();
+             let finite = energy.is_finite() && gradient.iter().all(|value| value.is_finite());
+             text.push_str(&format!(
+@@ -323,84 +371,158 @@
+                 ));
              }
-         };
+         }
+-        let mut ledger = Ledger::new(budget);
+-        let wall = Instant::now();
+-        let (outcome, stats) = if arm == WaterSearchArm::GoodTuring {
+-            let mut census = BasinCensus::new(
+-                sorted_oxygen_distances(&template, WATER_HEXAMER_MOLECULES)
+-                    .expect("descriptor")
+-                    .len(),
+-                OXYGEN_DISTANCE_CENSUS_RADIUS_A,
+-            )
+-            .expect("census");
+-            let mut trace = String::new();
+-            let mut checkpoint =
+-                |snapshot: anneal_core::methods::cluster_hopping::ChainCheckpoint<'_>| {
+-                    for boundary in snapshot.quench_boundaries() {
+-                        if boundary.status() != QuenchStatus::Validated {
+-                            continue;
+-                        }
+-                        let state = boundary.state();
+-                        let Some(state) = state.as_slice() else {
+-                            continue;
+-                        };
+-                        let Ok(descriptor) =
+-                            sorted_oxygen_distances(state, WATER_HEXAMER_MOLECULES)
+-                        else {
+-                            continue;
+-                        };
+-                        if census.observe(&descriptor).is_err() {
+-                            continue;
+-                        }
+-                        let mass = census
+-                            .unseen_mass()
+-                            .map(|value| value.to_string())
+-                            .unwrap_or_else(|| "none".to_owned());
+-                        trace.push_str(&format!(
+-                        "good_turing_trace: force_calls={} visits={} unseen_mass={mass} minimum_visits={PRODUCTION_MINIMUM_VISITS} max_unseen_mass={PRODUCTION_MAX_UNSEEN_MASS}\n",
+-                        snapshot.charged(),
+-                        census.total_visits()
+-                    ));
+-                    }
+-                    if let Some(reason) = good_turing_stop_reason(&census) {
+-                        CheckpointAction::Retire {
+-                            reason: reason.to_owned(),
+-                        }
+-                    } else {
+-                        CheckpointAction::Continue
+-                    }
+-                };
+-            match search_from_with_checkpoint(
 +        // 876a2d92, opt-in. Unset, the search geometry is the one reported
-+        // and this block does not run. Set to 1, a geometry already inside
-+        // the IRA gate is left alone. Otherwise Euclidean LBFGS stops at the
++        // and polish does not run. Set to 1, a geometry already inside the
++        // IRA gate is left alone. Otherwise Euclidean LBFGS stops at the
 +        // first accepted iterate inside the gate, and CREST --opt extreme
 +        // runs only when the geometry is still outside. A CREST geometry
 +        // that leaves the gate is not kept.
-+        let external_status = if std::env::var("WATER_POLISH_EXTERNAL").ok().as_deref() == Some("1")
-+        {
-+            external_polish(
++        //
++        // WATER_POLISH_WITHIN_BUDGET=1 charges that polish, including the
++        // parsed CREST energy+gradient calls, against this process's budget.
++        // WATER_POLISH_RESERVE is how many calls the polish took on the full
++        // search, measured by an earlier process. This process searches with
++        // that reserve held back, then grants it back so the cap is the
++        // campaign budget. A second search in the same process would warm-start
++        // tblite from the probe density, so the reserve is not measured here.
++        // WATER_POLISH_ONLY=1 skips the search and polishes WATER_START_XYZ.
++        let polish_on = std::env::var("WATER_POLISH_EXTERNAL").ok().as_deref() == Some("1");
++        let within_budget =
++            std::env::var("WATER_POLISH_WITHIN_BUDGET").ok().as_deref() == Some("1");
++        let polish_only = std::env::var("WATER_POLISH_ONLY").ok().as_deref() == Some("1");
++        if within_budget && !polish_on {
++            panic!("WATER_POLISH_WITHIN_BUDGET requires WATER_POLISH_EXTERNAL=1");
++        }
++        if polish_only && !polish_on {
++            panic!("WATER_POLISH_ONLY requires WATER_POLISH_EXTERNAL=1");
++        }
++        if polish_only && within_budget {
++            panic!("WATER_POLISH_ONLY does not take WATER_POLISH_WITHIN_BUDGET");
++        }
++        let mut search_trace = String::new();
++        let mut account = PolishAccount::default();
++        let mut ledger;
++        let wall;
++        let mut outcome;
++        let mut stats;
++        let search_calls;
++        let external_status;
++        if polish_only {
++            if !start_energy.is_finite() {
++                start_energy = objective.value_and_gradient(start.view()).0;
++            }
++            ledger = Ledger::new(0);
++            wall = Instant::now();
++            outcome = Outcome::default();
++            outcome.best = start_energy;
++            outcome.best_state = Some(start.clone());
++            stats = RelaxStats::default();
++            search_calls = 0;
++            external_status = external_polish(
 +                &objective,
 +                &mut ledger,
 +                &mut outcome,
@@ -162,14 +248,120 @@
 +                seed,
 +                &reference_views,
 +                gate,
-+            )
-+        } else {
-+            "none"
-+        };
++                &mut account,
++            );
++        } else if within_budget {
++            let reserve = polish_reserve();
++            if reserve > budget {
++                panic!("WATER_POLISH_RESERVE {reserve} exceeds the campaign budget {budget}");
++            }
++            let search_budget = budget - reserve;
++            ledger = Ledger::new(search_budget);
++            wall = Instant::now();
++            match run_water_search(
+                 &objective,
+                 &cfg,
++                arm,
+                 &mut ledger,
+                 start.view(),
+                 seed,
+-                GOOD_TURING_CHECKPOINT_INTERVAL,
+-                &mut checkpoint,
++                &template,
+             ) {
+-                Ok(result) => {
+-                    text.push_str(&trace);
+-                    text.push_str(&format!(
+-                        "good_turing_saturated: {}\n",
+-                        good_turing_stop_reason(&census).is_some()
+-                    ));
+-                    result
++                Ok((found, found_stats, trace)) => {
++                    outcome = found;
++                    stats = found_stats;
++                    search_trace = trace;
+                 }
+                 Err(error) => {
+-                    text.push_str(&format!("search_error: {error}\n"));
++                    text.push_str(&error);
+                     return text;
+                 }
+             }
++            search_calls = ledger.spent();
++            ledger.grant(budget.saturating_sub(ledger.budget()));
++            account.within_budget = true;
++            external_status = external_polish(
++                &objective,
++                &mut ledger,
++                &mut outcome,
++                &mut stats,
++                seed,
++                &reference_views,
++                gate,
++                &mut account,
++            );
++            if ledger.spent() > budget {
++                panic!(
++                    "within-budget polish spent {} calls, campaign budget is {budget}",
++                    ledger.spent()
++                );
++            }
+         } else {
+-            match search_from(&objective, &cfg, &mut ledger, start.view(), seed) {
+-                Ok(result) => result,
++            ledger = Ledger::new(budget);
++            wall = Instant::now();
++            match run_water_search(
++                &objective,
++                &cfg,
++                arm,
++                &mut ledger,
++                start.view(),
++                seed,
++                &template,
++            ) {
++                Ok((found, found_stats, trace)) => {
++                    outcome = found;
++                    stats = found_stats;
++                    search_trace = trace;
++                }
+                 Err(error) => {
+-                    text.push_str(&format!("search_error: {error}\n"));
++                    text.push_str(&error);
+                     return text;
+                 }
+             }
++            search_calls = ledger.spent();
++            external_status = if polish_on {
++                external_polish(
++                    &objective,
++                    &mut ledger,
++                    &mut outcome,
++                    &mut stats,
++                    seed,
++                    &reference_views,
++                    gate,
++                    &mut account,
++                )
++            } else {
++                "none"
++            };
+         };
++        let water_polish = account.lbfgs + account.reeval;
++        let charged_polish = water_polish + if account.within_budget { account.crest } else { 0 };
++        if search_calls + charged_polish != ledger.spent() {
++            panic!(
++                "call account {} + {} does not match ledger {}",
++                search_calls,
++                charged_polish,
++                ledger.spent()
++            );
++        }
++        text.push_str(&search_trace);
          let wall_s = wall.elapsed().as_secs_f64();
          let best = outcome.best;
          let intact = outcome
-@@ -466,8 +532,9 @@
+@@ -466,18 +588,120 @@
          } else {
              0.0
          };
@@ -180,7 +372,118 @@
              ledger.spent(),
              outcome.hops,
              outcome.basins,
-@@ -822,6 +889,278 @@
+             stats.converged,
+             stats.total()
+         ));
++        let slack = if within_budget {
++            budget.saturating_sub(ledger.spent())
++        } else {
++            0
++        };
++        text.push_str(&format!(
++            "search_calls: {search_calls}\npolish_lbfgs_calls: {}\npolish_crest_calls: {}\npolish_reeval_calls: {}\npolish_calls: {}\nwithin_budget: {}\npolish_only: {}\nbudget_slack: {slack}\n",
++            account.lbfgs,
++            account.crest,
++            account.reeval,
++            account.calls(),
++            if within_budget { 1 } else { 0 },
++            if polish_only { 1 } else { 0 },
++        ));
+     }
+     text
+ }
+ 
++fn run_water_search<O>(
++    objective: &O,
++    cfg: &Config,
++    arm: WaterSearchArm,
++    ledger: &mut Ledger,
++    start: ArrayView1<f64>,
++    seed: u64,
++    template: &[f64],
++) -> Result<(Outcome, RelaxStats, String), String>
++where
++    O: DifferentiableObjective<f64> + ?Sized,
++{
++    if arm != WaterSearchArm::GoodTuring {
++        return match search_from(objective, cfg, ledger, start, seed) {
++            Ok((outcome, stats)) => Ok((outcome, stats, String::new())),
++            Err(error) => Err(format!("search_error: {error}\n")),
++        };
++    }
++    let mut census = BasinCensus::new(
++        sorted_oxygen_distances(template, WATER_HEXAMER_MOLECULES)
++            .expect("descriptor")
++            .len(),
++        OXYGEN_DISTANCE_CENSUS_RADIUS_A,
++    )
++    .expect("census");
++    let mut trace = String::new();
++    let mut checkpoint = |snapshot: anneal_core::methods::cluster_hopping::ChainCheckpoint<'_>| {
++        for boundary in snapshot.quench_boundaries() {
++            if boundary.status() != QuenchStatus::Validated {
++                continue;
++            }
++            let state = boundary.state();
++            let Some(state) = state.as_slice() else {
++                continue;
++            };
++            let Ok(descriptor) = sorted_oxygen_distances(state, WATER_HEXAMER_MOLECULES) else {
++                continue;
++            };
++            if census.observe(&descriptor).is_err() {
++                continue;
++            }
++            let mass = census
++                .unseen_mass()
++                .map(|value| value.to_string())
++                .unwrap_or_else(|| "none".to_owned());
++            trace.push_str(&format!(
++                "good_turing_trace: force_calls={} visits={} unseen_mass={mass} minimum_visits={PRODUCTION_MINIMUM_VISITS} max_unseen_mass={PRODUCTION_MAX_UNSEEN_MASS}\n",
++                snapshot.charged(),
++                census.total_visits()
++            ));
++        }
++        if let Some(reason) = good_turing_stop_reason(&census) {
++            CheckpointAction::Retire {
++                reason: reason.to_owned(),
++            }
++        } else {
++            CheckpointAction::Continue
++        }
++    };
++    match search_from_with_checkpoint(
++        objective,
++        cfg,
++        ledger,
++        start,
++        seed,
++        GOOD_TURING_CHECKPOINT_INTERVAL,
++        &mut checkpoint,
++    ) {
++        Ok((outcome, stats)) => {
++            trace.push_str(&format!(
++                "good_turing_saturated: {}\n",
++                good_turing_stop_reason(&census).is_some()
++            ));
++            Ok((outcome, stats, trace))
++        }
++        Err(error) => Err(format!("search_error: {error}\n")),
++    }
++}
++
++fn polish_reserve() -> usize {
++    let text = std::env::var("WATER_POLISH_RESERVE").unwrap_or_else(|_| {
++        panic!("WATER_POLISH_WITHIN_BUDGET requires WATER_POLISH_RESERVE")
++    });
++    text.parse()
++        .unwrap_or_else(|error| panic!("WATER_POLISH_RESERVE {text:?}: {error}"))
++}
++
+ fn engine_settings(engine: &str) -> String {
+     match engine {
+         "gfn2" => format!(
+@@ -822,6 +1046,401 @@
      found
  }
  
@@ -227,11 +530,30 @@
 +    structure_is_sane(state, OVERLAP_SEPARATION)
 +}
 +
++#[derive(Clone, Copy, Default)]
++struct PolishAccount {
++    lbfgs: usize,
++    crest: usize,
++    reeval: usize,
++    /// When set, polish spends only the ledger's remaining calls. CREST's
++    /// own energy+gradient calls are parsed and charged. Unset, LBFGS is
++    /// granted room on top of the search budget and CREST's calls are counted
++    /// here but not charged, which is the uncharged post-step.
++    within_budget: bool,
++}
++
++impl PolishAccount {
++    fn calls(self) -> usize {
++        self.lbfgs + self.crest + self.reeval
++    }
++}
++
 +fn polish_recorded_answer_until<O, A>(
 +    objective: &O,
 +    ledger: &mut Ledger,
 +    outcome: &mut Outcome,
 +    stats: &mut RelaxStats,
++    account: &mut PolishAccount,
 +    mut accept: A,
 +) where
 +    O: DifferentiableObjective<f64> + ?Sized,
@@ -245,11 +567,13 @@
 +        return;
 +    };
 +    let spent_before = ledger.spent();
-+    ledger.grant(
-+        ANSWER_POLISH_STEPS
-+            .saturating_mul(ANSWER_LINE_EVALS)
-+            .saturating_add(1),
-+    );
++    if !account.within_budget {
++        ledger.grant(
++            ANSWER_POLISH_STEPS
++                .saturating_mul(ANSWER_LINE_EVALS)
++                .saturating_add(1),
++        );
++    }
 +    let mut opt = rgmin::Lbfgs::default();
 +    opt.gtol = tolerance;
 +    opt.norm = rgmin::GradNorm::Euclidean;
@@ -278,10 +602,12 @@
 +    );
 +    if !reported_geometry_ok(state.view()) {
 +        outcome.charged = ledger.spent();
++        account.lbfgs += ledger.spent().saturating_sub(spent_before);
 +        return;
 +    }
 +    if !ledger.charge() {
 +        outcome.charged = ledger.spent();
++        account.lbfgs += ledger.spent().saturating_sub(spent_before);
 +        return;
 +    }
 +    stats.check_charged += 1;
@@ -300,6 +626,7 @@
 +        }
 +    }
 +    outcome.charged = ledger.spent();
++    account.lbfgs += ledger.spent().saturating_sub(spent_before);
 +}
 +
 +fn external_polish<O>(
@@ -310,6 +637,7 @@
 +    seed: u64,
 +    references: &[(&str, &[f64])],
 +    gate: Option<f64>,
++    account: &mut PolishAccount,
 +) -> &'static str
 +where
 +    O: DifferentiableObjective<f64> + ?Sized,
@@ -324,13 +652,27 @@
 +    if inside(outcome) {
 +        return "inside";
 +    }
-+    polish_recorded_answer_until(objective, ledger, outcome, stats, |coordinates| {
-+        incumbent_inside(Some(coordinates), references, gate)
-+    });
++    polish_recorded_answer_until(
++        objective,
++        ledger,
++        outcome,
++        stats,
++        account,
++        |coordinates| incumbent_inside(Some(coordinates), references, gate),
++    );
 +    if inside(outcome) {
 +        return "lbfgs";
 +    }
-+    crest_then_library(objective, ledger, outcome, stats, seed, references, gate)
++    crest_then_library(
++        objective,
++        ledger,
++        outcome,
++        stats,
++        seed,
++        references,
++        gate,
++        account,
++    )
 +}
 +
 +fn crest_then_library<O>(
@@ -341,6 +683,7 @@
 +    seed: u64,
 +    references: &[(&str, &[f64])],
 +    gate: Option<f64>,
++    account: &mut PolishAccount,
 +) -> &'static str
 +where
 +    O: DifferentiableObjective<f64> + ?Sized,
@@ -385,15 +728,49 @@
 +    if std::fs::create_dir_all(&dir).is_err() {
 +        return "lbfgs";
 +    }
-+    let produced = crest_extreme(&crest, &dir, &coordinates);
++    let cap = if account.within_budget {
++        let room = ledger.remaining();
++        if room <= 1 {
++            let _ = std::fs::remove_dir_all(&dir);
++            return "lbfgs";
++        }
++        Some(room - 1)
++    } else {
++        None
++    };
++    let produced = crest_extreme(&crest, &dir, &coordinates, cap);
 +    let _ = std::fs::remove_dir_all(&dir);
-+    let Some(polished) = produced else {
++    let Some(run) = produced else {
++        if account.within_budget {
++            panic!("crest --opt extreme failed inside the charged budget");
++        }
 +        return "lbfgs";
 +    };
-+    ledger.grant(1);
++    if let Some(limit) = cap {
++        if run.calls > limit {
++            panic!(
++                "crest reported {} energy+gradient calls with CREST_ENGRAD_CAP={limit}",
++                run.calls
++            );
++        }
++    }
++    if account.within_budget && !ledger.charge_many(run.calls) {
++        panic!(
++            "crest's {} energy+gradient calls do not fit in the remaining budget",
++            run.calls
++        );
++    }
++    account.crest += run.calls;
++    let Some(polished) = run.coordinates else {
++        return "lbfgs";
++    };
++    if !account.within_budget {
++        ledger.grant(1);
++    }
 +    if !ledger.charge() {
 +        return "lbfgs";
 +    }
++    account.reeval += 1;
 +    stats.check_charged += 1;
 +    let point = Array1::from_vec(polished);
 +    let (energy, gradient) = objective.value_and_gradient(point.view());
@@ -412,7 +789,7 @@
 +    let status = if gnorm < tolerance {
 +        "crest"
 +    } else {
-+        polish_recorded_answer_until(objective, ledger, outcome, stats, |_| false);
++        polish_recorded_answer_until(objective, ledger, outcome, stats, account, |_| false);
 +        "crest+lbfgs"
 +    };
 +    if leaves_gate(outcome) {
@@ -422,7 +799,40 @@
 +    status
 +}
 +
-+fn crest_extreme(crest: &str, dir: &std::path::Path, coordinates: &[f64]) -> Option<Vec<f64>> {
++struct CrestRun {
++    coordinates: Option<Vec<f64>>,
++    calls: usize,
++}
++
++fn crest_engrad_calls(output: &std::process::Output) -> Option<usize> {
++    let mut found = None;
++    for bytes in [&output.stdout, &output.stderr] {
++        let text = String::from_utf8_lossy(bytes);
++        for line in text.lines() {
++            for marker in [
++                "Total number of energy+grad calls:",
++                "CREST_ENGRAD_CAP reached, energy+gradient calls",
++            ] {
++                let Some(position) = line.find(marker) else {
++                    continue;
++                };
++                let number = line[position + marker.len()..].trim();
++                let number = number.split_whitespace().next().unwrap_or(number);
++                if let Ok(parsed) = number.parse() {
++                    found = Some(parsed);
++                }
++            }
++        }
++    }
++    found
++}
++
++fn crest_extreme(
++    crest: &str,
++    dir: &std::path::Path,
++    coordinates: &[f64],
++    cap: Option<usize>,
++) -> Option<CrestRun> {
 +    let mut text = String::from("18\nwater hexamer polish\n");
 +    for molecule in 0..WATER_HEXAMER_MOLECULES {
 +        for (offset, symbol) in [(0, "O"), (3, "H"), (6, "H")] {
@@ -443,17 +853,33 @@
 +        }
 +        library.push_str(&parent.display().to_string());
 +    }
-+    let output = std::process::Command::new(crest)
++    let mut command = std::process::Command::new(crest);
++    command
 +        .args(["start.xyz", "--opt", "extreme", "-T", "1"])
 +        .current_dir(dir)
-+        .env("LD_LIBRARY_PATH", library)
-+        .output()
-+        .ok()?;
-+    if !output.status.success() {
-+        return None;
++        .env("LD_LIBRARY_PATH", library);
++    if let Some(limit) = cap {
++        command.env("CREST_ENGRAD_CAP", limit.to_string());
++    } else {
++        command.env_remove("CREST_ENGRAD_CAP");
 +    }
-+    let polished = std::fs::read_to_string(dir.join("crestopt.xyz")).ok()?;
-+    parse_xyz(&polished)
++    let output = command.output().ok()?;
++    let calls = crest_engrad_calls(&output);
++    let coordinates = if output.status.success() {
++        std::fs::read_to_string(dir.join("crestopt.xyz"))
++            .ok()
++            .and_then(|text| parse_xyz(&text))
++    } else {
++        None
++    };
++    if coordinates.is_some() && calls.is_none() {
++        panic!("crest --opt extreme wrote a geometry without an energy+gradient call count");
++    }
++    let calls = calls?;
++    Some(CrestRun {
++        coordinates,
++        calls,
++    })
 +}
 +
  fn parse_xyz(text: &str) -> Option<Vec<f64>> {

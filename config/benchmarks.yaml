@@ -206,7 +206,8 @@ molecular:
   water_xyz: workflow/molecular/water-v10.xyz
   isomer_dir: workflow/molecular/isomers/gfn2
   # independent: default and polish seeds 0-95, one search each, both paired
-  # with the same 96 CREST runs.
+  # with CREST run i. polish-fair charges the post-step against 4000.
+  # crest-polished runs CREST's best frame through the same polish.
   # v7: three windows that repeat seeds 0-31. That design is a legacy check.
   water_campaign: independent
   independent_count: 96

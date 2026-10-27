@@ -55,8 +55,10 @@ and both arms use the value the binary prints.
 0-95, one search each, both paired with CREST run i. Wilson intervals
 use those 96 trials. Each anneal arm has an exact McNemar test on the
 hit pairs and a Newcombe 1998 method 10 interval for the hit-rate
-difference, anneal minus CREST. The v7 windows repeat seeds 0-31 and
-stay a legacy check. A
+difference, anneal minus CREST. `water_budget` charges the polish,
+including CREST `--opt extreme`, against the 4000-call budget and also
+polishes each CREST trajectory's lowest-Epot frame with the same
+post-step. The v7 windows repeat seeds 0-31 and stay a legacy check. A
 window there changes the time slot. Anneal's seed, start, and budget
 stay put, so the hit repeats. CREST draws OS entropy on every run.
 

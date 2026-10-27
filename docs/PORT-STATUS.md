@@ -405,6 +405,80 @@ McNemar p-value on those 54 discordant pairs is 0.00907334. The
 Newcombe interval is `(0.060679, 0.344405)`. Both intervals use the
 campaign Wilson z `1.959963984540054`. A positive covariance is reduced
 by n/2 and then floored at 0. Phi is 0 when a marginal total is 0.
+That polish comparison spends calls past 4000. The charged rerun below
+is the comparison that stays inside the budget.
+
+The search ledger is created with 4000 calls. After it is spent,
+`Ledger::grant` raises the cap for Euclidean LBFGS, and
+`crest --opt extreme` is a separate process whose energy+gradient calls
+are absent from `force_calls`. A replay with `water_hexamer_fair`
+sha256 `063433d2` reproduces each seal's force count, energy, outcome,
+and hit, and reads CREST's `Total number of energy+grad calls`. Every
+search spent 4000. The 60 `inside` seeds spent 0 polish calls, so their
+total is 4000. The other 36 totals:
+
+| seed | outcome | search | LBFGS | CREST | reeval | total |
+| --- | --- | --- | --- | --- | --- | --- |
+| 8 | crest+lbfgs | 4000 | 136 | 2 | 1 | 4139 |
+| 9 | crest+lbfgs | 4000 | 151 | 2 | 1 | 4154 |
+| 11 | crest+lbfgs | 4000 | 121 | 2 | 1 | 4124 |
+| 14 | lbfgs | 4000 | 21 | 0 | 0 | 4021 |
+| 15 | crest+lbfgs | 4000 | 142 | 2 | 1 | 4145 |
+| 21 | crest+lbfgs | 4000 | 138 | 2 | 1 | 4141 |
+| 22 | crest+lbfgs | 4000 | 132 | 2 | 1 | 4135 |
+| 23 | crest+lbfgs | 4000 | 151 | 2 | 1 | 4154 |
+| 25 | crest+lbfgs | 4000 | 151 | 2 | 1 | 4154 |
+| 27 | lbfgs | 4000 | 58 | 0 | 0 | 4058 |
+| 29 | crest+lbfgs | 4000 | 114 | 2 | 1 | 4117 |
+| 30 | crest+lbfgs | 4000 | 134 | 2 | 1 | 4137 |
+| 32 | crest+lbfgs | 4000 | 140 | 2 | 1 | 4143 |
+| 33 | crest+lbfgs | 4000 | 130 | 2 | 1 | 4133 |
+| 35 | crest+lbfgs | 4000 | 143 | 2 | 1 | 4146 |
+| 36 | crest+lbfgs | 4000 | 173 | 2 | 1 | 4176 |
+| 38 | crest+lbfgs | 4000 | 164 | 2 | 1 | 4167 |
+| 40 | crest+lbfgs | 4000 | 118 | 2 | 1 | 4121 |
+| 41 | crest+lbfgs | 4000 | 148 | 2 | 1 | 4151 |
+| 50 | crest+lbfgs | 4000 | 155 | 2 | 1 | 4158 |
+| 51 | lbfgs | 4000 | 57 | 0 | 0 | 4057 |
+| 57 | crest+lbfgs | 4000 | 141 | 2 | 1 | 4144 |
+| 61 | crest+lbfgs | 4000 | 132 | 2 | 1 | 4135 |
+| 62 | lbfgs | 4000 | 95 | 0 | 0 | 4095 |
+| 63 | lbfgs | 4000 | 40 | 0 | 0 | 4040 |
+| 65 | crest+lbfgs | 4000 | 173 | 2 | 1 | 4176 |
+| 67 | lbfgs | 4000 | 29 | 0 | 0 | 4029 |
+| 71 | crest+lbfgs | 4000 | 157 | 2 | 1 | 4160 |
+| 77 | lbfgs | 4000 | 31 | 0 | 0 | 4031 |
+| 78 | lbfgs | 4000 | 83 | 0 | 0 | 4083 |
+| 79 | lbfgs | 4000 | 53 | 0 | 0 | 4053 |
+| 80 | crest+lbfgs | 4000 | 299 | 2 | 1 | 4302 |
+| 82 | lbfgs | 4000 | 78 | 0 | 0 | 4078 |
+| 88 | crest+lbfgs | 4000 | 120 | 2 | 1 | 4123 |
+| 89 | lbfgs | 4000 | 45 | 0 | 0 | 4045 |
+| 93 | crest+lbfgs | 4000 | 253 | 2 | 1 | 4256 |
+
+`WATER_POLISH_WITHIN_BUDGET=1` takes `WATER_POLISH_RESERVE` from that
+replay. A fresh process searches at `4000` minus the reserve, grants the
+reserve back, and charges LBFGS, the parsed CREST calls, and the
+reevaluation against the restored cap. The 60 inside seals are kept.
+All 96 fair totals are at most 4000: 81 land on 4000 and 15 stop short
+by 1 to 45 calls. Seed 89's shorter search is already inside the gate.
+Fair hits are 70/96, in blocks of 32 the hits are 22, 21, and 27.
+Wilson 95% on 96 is `(0.632737, 0.807962)`. Seed 62 is the hit the
+shorter search loses. Against the original CREST runs the pairs are
+both hit 34, only fair polish 36, only CREST 17, neither 9. The
+difference is 19/96. The exact McNemar p-value on those 53 discordant
+pairs is 0.0126603. Newcombe's interval is `(0.051494, 0.333440)`.
+
+CREST's lowest-Epot frame in `crest_dynamics.trj` was sent through the
+same polish with `WATER_POLISH_ONLY=1`. The paired MD remains the
+4000-call trajectory. Those totals are 4000 plus the polish and run
+from 4000 to 4618. Hits are 62/96, and the blocks are 22, 21, and 19.
+Wilson 95% on 96 is `(0.546243, 0.734202)`. Against the recorded polish
+the pairs are both hit 50, only recorded polish 21, only the polished
+CREST frame 12, neither 13. The difference, recorded polish minus
+polished CREST, is 9/96. The exact McNemar p-value on those 33
+discordant pairs is 0.162756. Newcombe's interval is
+`(-0.024242, 0.208269)`.
 
 Seed 0 has the same anneal energy as the legacy seed 0. Seed 32 is a
 different search. Anneal's wall is the binary's `wall_seconds`. CREST's
@@ -435,6 +509,7 @@ intervals treated the repeated anneal seeds as independent trials.
 | Windows 1, 2, and 3 | `repro_campaign_execution` | verified-from-handoff |
 | v4 and v5 anneal and CREST rows | `repro_campaign_execution` | absent |
 | `water_cell` independent, seeds 0-95, default, polish, and CREST | `water_independent` | produced-by-rule, environment=new, one shared start, gate 0.784112, libcrest `37a8e987`, Wilson on 96, exact McNemar and Newcombe method 10 on each anneal arm |
+| independent polish charged against 4000, and CREST's best frame polished | `water_budget` | fair totals at most 4000, `water_hexamer_fair` `063433d2`, McNemar and Newcombe for the charged polish and for the shared post-step |
 | `water_cell` for H2O6, three windows, default and polish | `water_cell`, `water_fair` | legacy check, produced-by-rule, repeated seeds 0-31 |
 
 ## GMIN competitor rows

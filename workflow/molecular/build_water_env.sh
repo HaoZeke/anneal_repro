@@ -225,7 +225,8 @@ export IRA_LIB_DIR="$dest/lib"
   cargo build --release --offline --locked --example water_hexamer --features rgpot-ex,featomic,bank-rpc,ira
 )
 cp "$CARGO_TARGET_DIR/release/examples/water_hexamer" "$dest/bin/water_hexamer"
-chmod +x "$dest/bin/water_hexamer"
+cp "$dest/bin/water_hexamer" "$dest/bin/water_hexamer_fair"
+chmod +x "$dest/bin/water_hexamer" "$dest/bin/water_hexamer_fair"
 
 {
   echo "environment=new"
