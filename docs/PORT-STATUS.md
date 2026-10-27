@@ -288,11 +288,15 @@ match the scored files. This image has conda-forge gfortran
 `GNU Fortran (conda-forge gcc 14.3.0-20) 14.3.0` and rustc 1.88.0. The
 scored host used gfortran 13.3.0 and rustc 1.99.1. CREST's toml-f wrap
 tracks `head`; the build checks out tblite's toml-f
-`51a26158c6d52bbc59cb482bdd13f00d7fd032a3` so the modules agree. The
-scored `water.xyz` (`e03358dd`) and the isomer xyz files are absent from
-the handoff. `workflow/molecular/water-v10.xyz` is sha256
+`51a26158c6d52bbc59cb482bdd13f00d7fd032a3` so the modules agree. The scored `water.xyz` (`e03358dd`, 563 bytes) is not in the v7 handoff,
+not in the v8-v12 handoffs, and not in the v10-v12 window archives. Every
+recovered file with the comment `water hexamer rough start, angstrom` is
+`workflow/molecular/water-v10.xyz`, also 563 bytes, sha256
 `faaba2431950230f1c57c5bfed88889e2636ed05d5f8cd1ad142ccec8838c99a`.
-The result is a new environment. It is not `verified-from-handoff`.
+Both arms of the new window use that file. Anneal reads it through
+`WATER_START_XYZ` (`workflow/molecular/water-start.patch` on `3381f576`).
+CREST copies it to `water.xyz`. The result is a new environment. It is
+not `verified-from-handoff`.
 
 | Artifact | Built bytes | Built sha256 |
 | --- | --- | --- |
@@ -301,17 +305,35 @@ The result is a new environment. It is not `verified-from-handoff`.
 | `libtblite.so.0.7.0` | 10928312 | `4dd0beb53f86a0a00e9e99ef352ce9a0651e3da32999a6de98ae8e84040e0879` |
 | `libxtb_engine.so` | 26744 | `f3cea9063a2420b30e844ae50cec4b5c4bd23ee34ad618c209e0056ef1097ad9` |
 | `libira.so` | 347912 | `35d5fa1240790f62887b2c823fcdf4ff49318885f23dae433273d236876a607d` |
-| `water_hexamer` | 6401408 | `41ec3622eb4426cf6d4a9f25bfe9fe4faf8451bd38a1ccacb871ea2f62c9a1d9` |
+| `water_hexamer` | 6401464 | `6f84d8e1c875df79098d80254e923cd3ea3fa9b952d71d65643ef5e34ade86bd` |
 
-`water_anneal` and `water_crest` ran H2O6 ensembles 0000-0031 at the
-4000-call ceiling. All 64 seals are `produced-by-rule` with
-`environment=new`. Every anneal seed has `hit` `unscored`,
-`isomer_reason` `no deposited references`, `calls_to_hit` empty, and
-`force_count` 4000. The binary prints `unscored` when the isomer gate
-cannot be formed. Best energies on those seeds span
-`-829.8478922867029` to `-829.781826394436` against reference
-`-829.846965`. Every CREST seed reached `CREST_ENGRAD_CAP` at 4000
-calls. That count is the cap, and `calls_to_hit` is empty.
+The isomer files are GFN2-xTB relaxations, on this tblite, of the Prism,
+Cage, Book, and Cyclic Cartesian coordinates in the ESI of Malloum,
+Fifen, Dhaouadi, Nana Engo and Conradie, *New J. Chem.* **2019**, *43*,
+13020 (DOI 10.1039/C9NJ01659G). Atom order is O, H, H. L-BFGS-B stopped
+at a maximum Cartesian gradient below `1e-7` Hartree/Å. The energies are
+prism `-30.4965068813` Eh, cage `-30.4963532804`, book `-30.4939275286`,
+and cyclic-chair `-30.4903856105`. The v7 reference energies are
+`-30.4965068660`, `-30.4963532466`, `-30.4939273972`, and
+`-30.4903855812`. The binary prints `isomer_gate_A` `0.784112`, half the
+minimum inter-reference IRA RMSD. The scored files that printed
+`0.784715` are not in the handoff, so this window uses the gate this
+binary computes from these four minima.
+
+`water_fair` reads one window, ensembles 0000-0031, budget 4000. All 64
+seals are `produced-by-rule` with `environment=new`. Anneal hits are the
+final geometry inside the gate: 21/32, Wilson 95%
+`(0.483111, 0.795896)`. CREST hits are a named isomer on any MD frame:
+20/32, Wilson 95% `(0.452544, 0.770661)`. Anneal's wall is the binary's
+`wall_seconds`. CREST's wall is the crest process only. The frame
+classifier is outside that wall. Median walls are 13.576223 s and
+13.560360 s. The paired median, anneal minus CREST, is 0.024189 s. The
+primary bootstrap (100000 replicates, seed 20261026, one draw per pair)
+has 95% interval `(-0.300165, 0.166945)`. Every seal records start
+`faaba243` and hardware `03c00a95136bbd5214f87f60db5709519d2cd728a6cbe1e33b4c10cf5c0f12ec`.
+That record is this host: Intel Xeon, family 6, model 173, stepping 1,
+8 cores, KVM, OpenBLAS 0.3.26, one thread. It is not the v7 model 207
+record.
 
 | Cell | Rule | Status |
 | --- | --- | --- |
@@ -319,24 +341,38 @@ calls. That count is the cap, and `calls_to_hit` is empty.
 | Figure `water_gap.svg` | `paper_tables` | verified-from-handoff |
 | Windows 1, 2, and 3 | `repro_campaign_execution` | verified-from-handoff |
 | v4 and v5 anneal and CREST rows | `repro_campaign_execution` | absent |
-| `water_anneal` and `water_crest` for H2O6 | `water_anneal`, `water_crest` | produced-by-rule, environment=new |
+| `water_anneal` and `water_crest` for H2O6 | `water_anneal`, `water_crest`, `water_fair` | produced-by-rule, environment=new, one shared start |
 
 ## GMIN competitor rows
 
-`build_gmin` compiles the Wales svn tarball sha256
-`e1a870ddbe16bb805581ff13c5749297a959bb2478b2e9421ba9b607328d3ccd`
-with the Pixi lock's conda-forge gfortran,
-`GNU Fortran (conda-forge gcc 14.3.0-20) 14.3.0`. The audit compiler is
-`GNU Fortran (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0`. The makefile patch
-is `workflow/lj_csm/gmin-gfortran.patch`. The linked binary also needs
-system OpenBLAS for `zheev`, `zgemm`, `zaxpy`, `zgesv`, and `zdscal`,
-which `libmyblas.a` does not provide. Binary sha256
-`08dbba2f62acfd735e04387c774cb27dd6681fbe8ea710debc0e6c91ac99b3cf`.
+`build_gmin` compiles the OptBench tarball `wales-27058.tar.bz2`, sha256
+`144a703eef674a826191308b9f8dfda548d88fc7a50323687e7cc1f6e64bf348`, with
+`GNU Fortran (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0` at `-O2` and the
+tarball's own BLAS. The data file is the published OptBench `SYMMETRISE`
+input with `EDIFF 0.001` and `MAX_NPCALL 4000000` written twice at the
+end, which is the v4 file. Coordinates `coords.1` through `coords.200`
+match `lj75_clusters.tgz` byte for byte. Binary sha256
+`ea3b030cb10381bb9092f1fbc6310b469ddcae982f7a9eed87380b137915fdd4`.
 
-`competitor_cell` ran GMIN LJ75 seeds 1-200. All 200 seals are
-`produced-by-rule`. Hits are 200/200, which matches the audit. Call PAR-2
-is 80459.495. The audit call PAR-2 is 58029.630. Median calls on hits are
-50512 against the audit median 33122. That PAR-2 difference is a bug.
+The earlier binary was the later Wales svn tree, sha256
+`e1a870ddbe16bb805581ff13c5749297a959bb2478b2e9421ba9b607328d3ccd`,
+compiled with conda-forge gfortran 14.3.0 and OpenBLAS. On that binary,
+LJ75 seed 4 took 127514 calls. The same seed with the exact v4 data file
+still took 127514 calls, so the `MAX_NPCALL` placement was not the
+cause. The OptBench binary takes 1197 calls on that seed, which is the
+audit figure. Every one of the 200 call counts matches
+`gmin-lj75-sym-starts-1-200.csv`.
+
+`competitor_cell` ran those 200 starts again. All 200 seals are
+`produced-by-rule`. Hits are 200/200. Call PAR-2 is 58029.630, the same
+as `results/campaigns/lj-v4/v4_gmin_lj75_sym/summary.json`. The 80459.495
+figure is the svn binary on this host. Oakley, Johnston and Wales,
+*Phys. Chem. Chem. Phys.* **2013**, *15*, 3965, Table 1, uses core-orbit
+`SYMMETRISE` for LJ75. `SYMMETRISECSM` is the LJ38 row, and the paper
+says that projection is not competitive once the cluster is larger. The
+published OptBench file is the `SYMMETRISE` line (`NEWRESTART 4`,
+`TEMPERATURE 3.5`, `STEP 0.43 0.51`). `EDIFF 0.001` is the board
+tolerance. The published file's `0.003` would widen the hit.
 
 v4 GMIN CSVs that match their declared sha256 stay `verified-from-handoff`
 under `repro_campaign_execution`. The v4 and v5 wrapper seals are command

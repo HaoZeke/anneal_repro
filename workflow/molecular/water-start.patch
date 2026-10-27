@@ -1,0 +1,48 @@
+diff --git a/examples/water_hexamer.rs b/examples/water_hexamer.rs
+index 60a0c11..1418fea 100644
+--- a/examples/water_hexamer.rs
++++ b/examples/water_hexamer.rs
+@@ -542,13 +542,27 @@ fn run_arm(engine: &str, arm_name: &str, smoke: bool) -> String {
+     text.push_str(&evaluate_references(&objective, &references));
+     let template = reference_coordinates(WATER_HEXAMER_MOLECULES).expect("template");
+     for seed in seed0..seed0 + seeds {
+-        let mut rng = StdRng::seed_from_u64(seed);
+-        let packed = repack_rigid_groups(
+-            ArrayView1::from(&template),
+-            &groups,
+-            cfg.length_scale,
+-            &mut rng,
+-        );
++        // WATER_START_XYZ is the geometry CREST copies. Both arms then
++        // leave from those coordinates. The seed still selects the hops.
++        let (packed, start_source) = if let Ok(path) = std::env::var("WATER_START_XYZ") {
++            let text = std::fs::read_to_string(&path)
++                .unwrap_or_else(|error| panic!("WATER_START_XYZ {path}: {error}"));
++            let coordinates = parse_xyz(&text).unwrap_or_else(|| {
++                panic!("WATER_START_XYZ {path} is not an 18-atom water xyz")
++            });
++            (Array1::from_vec(coordinates), "file".to_owned())
++        } else {
++            let mut rng = StdRng::seed_from_u64(seed);
++            (
++                repack_rigid_groups(
++                    ArrayView1::from(&template),
++                    &groups,
++                    cfg.length_scale,
++                    &mut rng,
++                ),
++                "repack".to_owned(),
++            )
++        };
+         let (start, spread_steps) = separate_overlapped_start(packed, WATER_HEXAMER_MOLECULES);
+         let start_slice = start.as_slice().unwrap_or(&[]);
+         let start_intact = monomers_intact(start_slice, WATER_HEXAMER_MOLECULES).unwrap_or(false);
+@@ -780,7 +794,7 @@ fn run_arm(engine: &str, arm_name: &str, smoke: bool) -> String {
+             .map(|value| format!("{value:.6}"))
+             .unwrap_or_else(|| "none".to_owned());
+         text.push_str(&format!(
+-            "seed: {seed}\nstart_monomers_intact: {start_intact}\nstart_spread_steps: {spread_steps}\nstart_oh_min_A: {start_oh_min:.6}\nstart_oh_max_A: {start_oh_max:.6}\nbest_energy: {best}\nbest_monomers_intact: {intact}\nbest_oh_min_A: {best_oh_min:.6}\nbest_oh_max_A: {best_oh_max:.6}\nisomer: {isomer_name}\nisomer_rmsd_A: {isomer_rmsd}\nisomer_gate_A: {gate_text}\nisomer_reason: {isomer_reason}\nfirst_hit_calls: {first_hit_calls_text}\nfirst_hit_wall_seconds: {first_hit_wall_text}\nfirst_hit_isomer: {first_hit_isomer_text}\nfirst_prism_calls: {first_prism_calls_text}\nfirst_prism_wall_seconds: {first_prism_wall_text}\nforce_calls: {}\nwall_seconds: {wall_s:.6}\nforce_calls_per_second: {per_second:.6}\nhops: {}\nbasins: {}\nconverged: {}\nquenches: {}\nhit: {hit}\n",
++            "seed: {seed}\nstart_source: {start_source}\nstart_monomers_intact: {start_intact}\nstart_spread_steps: {spread_steps}\nstart_oh_min_A: {start_oh_min:.6}\nstart_oh_max_A: {start_oh_max:.6}\nbest_energy: {best}\nbest_monomers_intact: {intact}\nbest_oh_min_A: {best_oh_min:.6}\nbest_oh_max_A: {best_oh_max:.6}\nisomer: {isomer_name}\nisomer_rmsd_A: {isomer_rmsd}\nisomer_gate_A: {gate_text}\nisomer_reason: {isomer_reason}\nfirst_hit_calls: {first_hit_calls_text}\nfirst_hit_wall_seconds: {first_hit_wall_text}\nfirst_hit_isomer: {first_hit_isomer_text}\nfirst_prism_calls: {first_prism_calls_text}\nfirst_prism_wall_seconds: {first_prism_wall_text}\nforce_calls: {}\nwall_seconds: {wall_s:.6}\nforce_calls_per_second: {per_second:.6}\nhops: {}\nbasins: {}\nconverged: {}\nquenches: {}\nhit: {hit}\n",
+             ledger.spent(),
+             outcome.hops,
+             outcome.basins,

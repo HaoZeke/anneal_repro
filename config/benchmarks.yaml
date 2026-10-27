@@ -204,6 +204,7 @@ molecular:
   # workflow/molecular/water-v10.xyz is faaba243.
   paper_system: h2o6
   water_xyz: workflow/molecular/water-v10.xyz
+  isomer_dir: workflow/molecular/isomers/gfn2
   seed_first: 0
   ensemble_count: 32
   budget: 4000

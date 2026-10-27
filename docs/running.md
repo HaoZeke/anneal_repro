@@ -37,13 +37,13 @@ The LJ pin is the `commit` field of `anneal/.gitrepo`
 (`36086e988c5a71c156ffcbde152bf321a6f5ef25` on `fix/lj-csm-move`). YAML
 does not restate it. `lj_cell` builds `lj_board` from that tree.
 `calls_to_hit` is the force-call count at the first crossing of the hit
-threshold. `build_gmin` compiles the checked Wales svn tarball with the
-Pixi lock's conda-forge gfortran. `build_water_env` builds tblite
+threshold. `build_gmin` compiles OptBench `wales-27058.tar.bz2` with Ubuntu
+gfortran 13.3.0. `build_water_env` builds tblite
 `fa8a4416`, CREST `af7eb992` as a shared meson stub, and `water_hexamer`
-from `3381f576`. That water stack is a new environment: this image has
-conda-forge gfortran 14.3.0 and rustc 1.88.0, and the scored `water.xyz`
-and isomer xyz files are not in the handoff. H2O6 anneal hits stay
-`unscored` until those isomer files are present.
+from `3381f576` with `water-start.patch`. That water stack is a new
+environment: this image has conda-forge gfortran 14.3.0 and rustc 1.88.0.
+The scored start `e03358dd` is not in the handoff. Both arms use
+`water-v10.xyz`, and the isomer gate is the one this binary prints.
 
 LJ systems, presets, and seed counts live in `config/benchmarks.yaml`. Adding
 a system there extends the LJ family without editing the rule. Potentials are

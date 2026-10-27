@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from decimal import Decimal
 from pathlib import Path
 
@@ -190,6 +191,9 @@ def spec_for(config: dict, family: str, wildcards: dict) -> dict:
             budget=int(config["molecular"]["budget"]),
             reference=block["energy"],
             water_xyz=config["molecular"].get("water_xyz", ""),
+            isomer_dir=config["molecular"].get(
+                "isomer_dir", "workflow/molecular/isomers/gfn2"
+            ),
             launch_allowed=launch,
             closed_reason=closed,
             environment="new",
@@ -417,7 +421,73 @@ def parse_water_anneal(text: str) -> dict:
         "force_count": int(fields["force_calls"]),
         "calls_to_hit": None if first in {"", "none"} else int(first),
         "isomer_reason": fields.get("isomer_reason", ""),
+        "isomer_gate_A": fields.get("isomer_gate_A", ""),
+        "start_source": fields.get("start_source", ""),
+        "wall_seconds": fields.get("wall_seconds", ""),
     }
+
+
+_NAMED_ISOMERS = {"prism", "cage", "book", "bag", "cyclic-chair", "cyclic-boat"}
+
+
+def split_xyz_frames(text: str) -> list[str]:
+    """One block per XYZ frame. A short tail is dropped."""
+    lines = text.splitlines()
+    index = 0
+    found: list[str] = []
+    while index < len(lines):
+        raw = lines[index].strip()
+        if not raw:
+            index += 1
+            continue
+        try:
+            count = int(raw)
+        except ValueError:
+            index += 1
+            continue
+        block = lines[index : index + 2 + count]
+        if len(block) < 2 + count:
+            break
+        found.append("\n".join(block) + "\n")
+        index += 2 + count
+    return found
+
+
+def crest_frame_score(text: str) -> tuple[int, int, str]:
+    """Named isomers are inside the gate. The count is frames, then hits."""
+    scored = 0
+    hits = 0
+    gate = ""
+    for line in text.splitlines():
+        if line.startswith("isomer_gate_A:"):
+            gate = line.split(": ", 1)[1].strip()
+        if not line.startswith("gofee_geometry:"):
+            continue
+        scored += 1
+        marker = " isomer: "
+        if marker not in line:
+            continue
+        name = line.split(marker, 1)[1].split()[0]
+        if name in _NAMED_ISOMERS:
+            hits += 1
+    return scored, hits, gate
+
+
+def shared_hardware_payload() -> tuple[str, str]:
+    """One hardware document for both arms. The digest is the record."""
+    from workflow.lj_csm.hardware import machine_record
+
+    record = machine_record()
+    record["openblas"] = "/usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblasp-r0.3.26.so"
+    record["thread_caps"] = {
+        "MKL_NUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "RAYON_NUM_THREADS": "1",
+    }
+    payload = json.dumps(record, indent=2, sort_keys=True) + "\n"
+    return payload, hashlib.sha256(payload.encode()).hexdigest()
 
 
 def parse_gmin_row(text: str) -> dict:
@@ -509,20 +579,30 @@ def main(argv: list[str] | None = None) -> int:
     run_cwd = None
     if args.family in {"water_anneal", "water_crest"}:
         lib = Path(spec["binary"]).resolve().parent.parent / "lib"
-        env["LD_LIBRARY_PATH"] = str(lib)
+        gnu = lib / "x86_64-linux-gnu"
+        env["LD_LIBRARY_PATH"] = f"{lib}:{gnu}" if gnu.is_dir() else str(lib)
         env["RGPOT_XTB_ENGINE"] = str(lib / "libxtb_engine.so")
         env.pop("WATER_FORCE_BUDGET", None)
         env.pop("PAPER_SMOKE", None)
         env["WATER_SEED_COUNT"] = "1"
         env["WATER_SEED_FIRST"] = str(spec["seed"])
+        env["TBLITE_BUILD"] = "fa8a4416e8fe093d0075bc10ac875494c2a449a9"
+        isomer = spec.get("isomer_dir") or ""
+        if isomer:
+            env["WATER_ISOMER_DIR"] = str(Path(isomer).resolve())
         run_cwd = raw_dir
-        if args.family == "water_crest":
-            xyz = Path(spec["water_xyz"])
+        xyz = Path(spec["water_xyz"])
+        if args.family == "water_anneal":
+            env["WATER_START_XYZ"] = str(xyz.resolve())
+        else:
             (raw_dir / "water.xyz").write_bytes(xyz.read_bytes())
             env["CREST_ENGRAD_CAP"] = str(spec["budget"])
+            env.pop("WATER_START_XYZ", None)
+    started = time.perf_counter()
     completed = subprocess.run(
         argv_command, check=False, capture_output=True, env=env, cwd=run_cwd
     )
+    process_wall = time.perf_counter() - started
     (raw_dir / "stdout.txt").write_bytes(completed.stdout)
     (raw_dir / "stderr.txt").write_bytes(completed.stderr)
     if completed.returncode != 0:
@@ -586,6 +666,8 @@ def main(argv: list[str] | None = None) -> int:
         parsed = parse_water_anneal(completed.stdout.decode("utf-8", errors="replace"))
         digest = hashlib.sha256(Path(spec["binary"]).read_bytes()).hexdigest()
         best = parsed["best"]
+        start_bytes = Path(spec["water_xyz"]).read_bytes()
+        _hardware, hardware_sha = shared_hardware_payload()
         status.update(
             best_energy=None if best is None else format(best, "f"),
             calls=parsed["calls_to_hit"],
@@ -593,6 +675,11 @@ def main(argv: list[str] | None = None) -> int:
             force_count=parsed["force_count"],
             hit=parsed["hit"],
             isomer_reason=parsed["isomer_reason"],
+            isomer_gate_A=parsed["isomer_gate_A"],
+            start_source=parsed["start_source"],
+            wall_seconds=parsed["wall_seconds"],
+            start_sha256=hashlib.sha256(start_bytes).hexdigest(),
+            hardware_sha256=hardware_sha,
             measurement=True,
             status="produced-by-rule",
             environment="new",
@@ -603,15 +690,53 @@ def main(argv: list[str] | None = None) -> int:
         err = completed.stderr.decode("utf-8", errors="replace")
         capped = "CREST_ENGRAD_CAP reached" in text or "CREST_ENGRAD_CAP reached" in err
         digest = hashlib.sha256(Path(spec["binary"]).read_bytes()).hexdigest()
+        anneal_bin = Path(spec["binary"]).resolve().parent / "water_hexamer"
+        trajectory = raw_dir / "crest_dynamics.trj"
+        frames_dir = raw_dir / "frames"
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        pieces = split_xyz_frames(trajectory.read_text(errors="replace")) if trajectory.is_file() else []
+        for number, piece in enumerate(pieces):
+            (frames_dir / f"f{number:04d}.xyz").write_text(piece)
+        classify_env = env.copy()
+        classify_env["WATER_GOFEE_DIR"] = str(frames_dir.resolve())
+        classify_env["WATER_FORCE_BUDGET"] = "1"
+        classify_env["WATER_SEED_COUNT"] = "1"
+        classify_env["WATER_SEED_FIRST"] = "0"
+        classify_env.pop("WATER_START_XYZ", None)
+        classify_env.pop("CREST_ENGRAD_CAP", None)
+        classified = subprocess.run(
+            [str(anneal_bin), "gfn2", "good_turing"],
+            check=False,
+            capture_output=True,
+            env=classify_env,
+            cwd=raw_dir,
+        )
+        (raw_dir / "classify-stdout.txt").write_bytes(classified.stdout)
+        (raw_dir / "classify-stderr.txt").write_bytes(classified.stderr)
+        if classified.returncode != 0:
+            sys.stderr.buffer.write(classified.stderr)
+            return classified.returncode
+        scored, frame_hits, gate = crest_frame_score(
+            classified.stdout.decode("utf-8", errors="replace")
+        )
+        start_bytes = Path(spec["water_xyz"]).read_bytes()
+        _hardware, hardware_sha = shared_hardware_payload()
         status.update(
             calls=spec["budget"] if capped else None,
             calls_to_hit=None,
-            hit=None,
+            hit=frame_hits > 0,
+            frames_scored=scored,
+            frames_hit=frame_hits,
+            isomer_gate_A=gate,
+            wall_seconds=f"{process_wall:.6f}",
+            start_sha256=hashlib.sha256(start_bytes).hexdigest(),
+            hardware_sha256=hardware_sha,
             measurement=True,
             status="produced-by-rule",
             environment="new",
             engrad_cap_reached=capped,
             binary_sha256=digest,
+            classifier_sha256=hashlib.sha256(anneal_bin.read_bytes()).hexdigest(),
         )
     (small_dir / "status.json").write_text(
         json.dumps(status, indent=2, sort_keys=True) + "\n",

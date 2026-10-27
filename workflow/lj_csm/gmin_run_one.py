@@ -54,11 +54,14 @@ def main() -> None:
     started = time.perf_counter()
     # A non-empty command argument is the log path. Serial GMIN writes
     # unit 6 when that argument is absent, and the hit line is in the log.
+    # No command argument. The 2014 binary writes the hit line to output
+    # and logs on unit 6. Passing a name selects that name as the log and
+    # is not how the audit launched GMIN.
     proc = subprocess.run(
-        [GMIN, "output"],
+        [GMIN],
         cwd=work,
         env=env,
-        stdout=subprocess.DEVNULL,
+        stdout=(work / "stdout").open("w"),
         stderr=(work / "stderr").open("w"),
     )
     wall = time.perf_counter() - started

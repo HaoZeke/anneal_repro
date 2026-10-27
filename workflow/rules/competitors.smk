@@ -1,8 +1,8 @@
 rule build_gmin:
     input:
         "workflow/lj_csm/build_gmin.sh",
-        "workflow/lj_csm/gmin-gfortran.patch",
         "workflow/lj_csm/gmin_run_one.py",
+        "workflow/lj_csm/gmin/lj75/data",
     output:
         f"{RESULTS}/bin/GMIN",
     log:
@@ -19,6 +19,13 @@ rule competitor_cell:
         code="workflow/scripts/cells.py",
         binary=lambda wildcards: (
             f"{RESULTS}/bin/GMIN"
+            if wildcards.method == "gmin"
+            and wildcards.system == "lj75"
+            and 1 <= int(wildcards.seed) <= 200
+            else "workflow/scripts/cells.py"
+        ),
+        data=lambda wildcards: (
+            "workflow/lj_csm/gmin/lj75/data"
             if wildcards.method == "gmin"
             and wildcards.system == "lj75"
             and 1 <= int(wildcards.seed) <= 200

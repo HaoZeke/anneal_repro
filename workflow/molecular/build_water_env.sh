@@ -74,6 +74,12 @@ fetch https://github.com/mammasmias/IterativeRotationsAssignments "$ira_base" "$
 if git -C "$cache/ira" apply --check "$ira_patch" 2>/dev/null; then
   git -C "$cache/ira" apply "$ira_patch"
 fi
+# Both arms leave from one xyz. 3381 repacks an in-memory line unless this
+# patch reads WATER_START_XYZ. A tree that already has the patch is left as it is.
+start_patch=$root/workflow/molecular/water-start.patch
+if git -C "$cache/anneal-3381" apply --check "$start_patch" 2>/dev/null; then
+  git -C "$cache/anneal-3381" apply "$start_patch"
+fi
 
 tblite_so=$(find "$dest" -name libtblite.so.0.7.0 -print -quit || true)
 if [ -z "$tblite_so" ]; then
@@ -188,7 +194,7 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 export IRA_LIB_DIR="$dest/lib"
 (
   cd "$cache/anneal-3381"
-  cargo build --release --example water_hexamer --features rgpot-ex,featomic,bank-rpc,ira
+  cargo build --release --offline --example water_hexamer --features rgpot-ex,featomic,bank-rpc,ira
 )
 cp "$CARGO_TARGET_DIR/release/examples/water_hexamer" "$dest/bin/water_hexamer"
 chmod +x "$dest/bin/water_hexamer"
@@ -225,9 +231,10 @@ chmod +x "$dest/bin/water_hexamer"
   echo "ddx=false"
   echo "water_xyz_sha256=$(sha256sum "$root/workflow/molecular/water-v10.xyz" | awk '{print $1}')"
   echo "scored_water_xyz_sha256=e03358ddb1c1f063a7f659ca78cbe62150775442aae2c5de2e757fdb41dcd647"
-  echo "scored_water_xyz=absent from the handoff"
-  echo "isomer_xyz=absent from the handoff"
-  echo "reason=gfortran, rustc, the crest link line, ddx, the start geometry, and the isomer files differ from the scored host, so these bytes are a new environment"
+  echo "scored_water_xyz=absent from the handoff; both arms use water-v10.xyz"
+  echo "water_start_patch=workflow/molecular/water-start.patch"
+  echo "isomer_dir=workflow/molecular/isomers/gfn2"
+  echo "reason=gfortran, rustc, the crest link line, and ddx differ from the scored host, and the v7 start bytes are absent, so these bytes are a new environment"
   sha256sum "$dest/bin/crest" "$dest/lib/libcrest.so" "$tblite_so" "$dest/lib/libxtb_engine.so" "$dest/lib/libira.so" "$dest/bin/water_hexamer"
 } > "$dest/ENVIRONMENT.txt"
 (
