@@ -2,10 +2,18 @@
 
 This rule does not launch a search.
 
-The bootstrap does not launch a search. A pair is the default anneal wall
-minus the CREST wall of the same seed in the same window. The generator is
-Python random.Random. The statistic is the even-count median. The interval
-is the Hyndman-Fan type 7 percentile at 0.025 and 0.975.
+The bootstrap does not launch a search. A raw pair is the default anneal
+``wall_seconds`` minus the CREST ``WALL`` of the same seed in the same
+window. A matched pair subtracts walls that cover the same phases: cold
+start plus the search that produces the answer. Anneal's matched wall is
+``phase_before_wall_seconds - phase_reference_eval_seconds + wall_seconds``.
+That includes engine load and start preparation once, and leaves out the
+deposited-isomer reference evaluations. CREST's matched wall is ``WALL``
+minus the post-cap ensemble optimisation printed after ``Total runtime for
+N optimizations``. Neither matched wall includes the final IRA assignment.
+The generator is Python random.Random. The statistic is the even-count
+median. The interval is the Hyndman-Fan type 7 percentile at 0.025 and
+0.975. Raw and matched use the same seeds.
 """
 
 import csv
@@ -208,86 +216,178 @@ def crest_summary(rows):
     }
 
 
+def required_float(row, key):
+    text = row.get(key, "")
+    if text in ("", "none", None):
+        identity = row.get("seed", row.get("run", "?"))
+        raise SystemExit(f"missing {key} for {identity}")
+    return float(text)
+
+
+def matched_anneal(row):
+    """Cold start plus the search. Reference evaluations stay out."""
+    before = required_float(row, "phase_before_wall_s")
+    reference = required_float(row, "phase_reference_eval_s")
+    wall = required_float(row, "wall_s")
+    if before + 1.0e-9 < reference:
+        raise SystemExit("before-wall is shorter than the reference evaluations")
+    matched = before - reference + wall
+    printed = row.get("phase_matched_wall_s", "")
+    if printed not in ("", "none", None) and abs(float(printed) - matched) > 1.0e-5:
+        raise SystemExit("printed matched wall disagrees with the phase sum")
+    return matched
+
+
+def matched_crest(row):
+    """Process wall minus the post-cap ensemble optimisation."""
+    wall = required_float(row, "wall_s")
+    post = required_float(row, "post_cap_s")
+    if wall + 1.0e-9 < post:
+        raise SystemExit("crest wall is shorter than the post-cap optimisation")
+    return wall - post
+
+
 def pairs_of(anneal_rows, crest_rows):
     crest = {row["run"]: row for row in crest_rows}
     found = []
     for row in anneal_rows:
         other = crest[row["seed"]]
+        anneal_wall = float(row["wall_s"])
+        crest_wall = float(other["wall_s"])
+        anneal_matched = matched_anneal(row)
+        crest_matched = matched_crest(other)
         found.append(
             {
                 "seed": int(row["seed"]),
-                "diff": float(row["wall_s"]) - float(other["wall_s"]),
+                "diff": anneal_wall - crest_wall,
+                "matched_diff": anneal_matched - crest_matched,
                 "calls": int(row["force_calls"]),
                 "saturated": row.get("saturated", ""),
-                "anneal_wall": float(row["wall_s"]),
-                "crest_wall": float(other["wall_s"]),
+                "anneal_wall": anneal_wall,
+                "crest_wall": crest_wall,
+                "anneal_matched": anneal_matched,
+                "crest_matched": crest_matched,
+                "crest_post_cap": required_float(other, "post_cap_s"),
             }
         )
     return found
+
+
+def series_report(pairs, key):
+    ordered = [item[key] for item in pairs]
+    by_seed = {}
+    for item in pairs:
+        by_seed.setdefault(item["seed"], []).append(item[key])
+    per_seed = [even_median(diffs) for _, diffs in sorted(by_seed.items())]
+    per_seed_boot = bootstrap_medians(per_seed, 20261028)
+    full = [item[key] for item in pairs if item["calls"] == 4000]
+    retired = [item[key] for item in pairs if item["saturated"] == "false"]
+    return {
+        "negative": sum(value < 0 for value in ordered),
+        "positive": sum(value > 0 for value in ordered),
+        "zero": sum(value == 0 for value in ordered),
+        "primary": bootstrap_medians(ordered, 20261026),
+        "clustered": bootstrap_clustered(by_seed, 20261027),
+        "per_seed_median": {
+            **per_seed_boot,
+            "point": even_median(per_seed),
+        },
+        "force_calls_eq_4000": bootstrap_medians(full, 20261026) if full else None,
+        "saturated_false": bootstrap_medians(retired, 20261026) if retired else None,
+        "saturated_false_n": len(retired),
+        "force_calls_eq_4000_n": len(full),
+    }
 
 
 def main():
     directory = Path(sys.argv[1])
     windows = []
     all_pairs = []
-    by_seed = {}
     for number in (1, 2, 3):
         anneal = read_csv(directory / f"window{number}-anneal-gfn2-good-turing.csv")
         crest = read_csv(directory / f"window{number}-crest-cap4000.csv")
         optin_path = directory / f"window{number}-anneal-witness-tripleton.csv"
         optin = read_csv(optin_path) if optin_path.is_file() else []
         paired = pairs_of(anneal, crest)
-        for item in paired:
-            by_seed.setdefault(item["seed"], []).append(item["diff"])
-            all_pairs.append(item)
+        all_pairs.extend(paired)
+        raw = [item["diff"] for item in paired]
+        matched = [item["matched_diff"] for item in paired]
         windows.append(
             {
                 "window": number,
                 "default": arm_summary(anneal),
                 "optin": arm_summary(optin) if optin else None,
                 "crest": crest_summary(crest),
-                "paired_median": even_median([item["diff"] for item in paired]),
-                "paired_negative": sum(item["diff"] < 0 for item in paired),
-                "paired_positive": sum(item["diff"] > 0 for item in paired),
-                "paired_zero": sum(item["diff"] == 0 for item in paired),
+                "paired_median": even_median(raw),
+                "paired_negative": sum(item < 0 for item in raw),
+                "paired_positive": sum(item > 0 for item in raw),
+                "paired_zero": sum(item == 0 for item in raw),
+                "paired_matched_median": even_median(matched),
+                "paired_matched_negative": sum(item < 0 for item in matched),
+                "paired_matched_positive": sum(item > 0 for item in matched),
+                "paired_matched_zero": sum(item == 0 for item in matched),
             }
         )
-    ordered = [item["diff"] for item in all_pairs]
-    primary = bootstrap_medians(ordered, 20261026)
-    clustered = bootstrap_clustered(by_seed, 20261027)
-    per_seed = []
-    for seed, diffs in sorted(by_seed.items()):
-        per_seed.append(even_median(diffs))
-    per_seed_boot = bootstrap_medians(per_seed, 20261028)
-    full = [item["diff"] for item in all_pairs if item["calls"] == 4000]
-    retired_left_out = [item["diff"] for item in all_pairs if item["saturated"] == "false"]
+    raw_report = series_report(all_pairs, "diff")
+    matched_report = series_report(all_pairs, "matched_diff")
     report = {
         "energy_tolerance_eV": ENERGY_TOLERANCE_EV,
+        "wall_definition": {
+            "raw": "anneal wall_seconds minus CREST WALL",
+            "matched_anneal": "phase_before_wall_seconds - phase_reference_eval_seconds + wall_seconds",
+            "matched_crest": "WALL minus the post-cap ensemble wall-time",
+            "matched_pair": "matched anneal minus matched CREST",
+            "excluded_from_both": [
+                "final IRA assignment",
+                "CREST post-cap ensemble optimisation",
+                "anneal deposited-isomer reference evaluations",
+            ],
+        },
         "windows": windows,
         "pairs": len(all_pairs),
-        "negative": sum(value < 0 for value in ordered),
-        "positive": sum(value > 0 for value in ordered),
-        "zero": sum(value == 0 for value in ordered),
-        "primary": primary,
-        "clustered": clustered,
-        "per_seed_median": {
-            **per_seed_boot,
-            "point": even_median(per_seed),
-        },
-        "force_calls_eq_4000": bootstrap_medians(full, 20261026) if full else None,
-        "saturated_false": bootstrap_medians(retired_left_out, 20261026) if retired_left_out else None,
-        "saturated_false_n": len(retired_left_out),
-        "force_calls_eq_4000_n": len(full),
+        "negative": raw_report["negative"],
+        "positive": raw_report["positive"],
+        "zero": raw_report["zero"],
+        "primary": raw_report["primary"],
+        "clustered": raw_report["clustered"],
+        "per_seed_median": raw_report["per_seed_median"],
+        "force_calls_eq_4000": raw_report["force_calls_eq_4000"],
+        "saturated_false": raw_report["saturated_false"],
+        "saturated_false_n": raw_report["saturated_false_n"],
+        "force_calls_eq_4000_n": raw_report["force_calls_eq_4000_n"],
+        "matched": matched_report,
     }
     destination = Path(sys.argv[2]) if len(sys.argv) > 2 else directory / "analysis.json"
     destination.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(json.dumps({
         "pairs": report["pairs"],
         "primary": report["primary"],
-        "clustered": {"low": clustered["low"], "high": clustered["high"], "nonnegative": clustered["nonnegative_replicates"]},
-        "per_seed": {"median": report["per_seed_median"]["point"], "low": per_seed_boot["low"], "high": per_seed_boot["high"], "nonnegative": per_seed_boot["nonnegative_replicates"]},
-        "eq4000_n": len(full),
-        "saturated_false_n": len(retired_left_out),
+        "matched_primary": matched_report["primary"],
+        "clustered": {
+            "low": raw_report["clustered"]["low"],
+            "high": raw_report["clustered"]["high"],
+            "nonnegative": raw_report["clustered"]["nonnegative_replicates"],
+        },
+        "matched_clustered": {
+            "low": matched_report["clustered"]["low"],
+            "high": matched_report["clustered"]["high"],
+            "nonnegative": matched_report["clustered"]["nonnegative_replicates"],
+        },
+        "per_seed": {
+            "median": raw_report["per_seed_median"]["point"],
+            "low": raw_report["per_seed_median"]["low"],
+            "high": raw_report["per_seed_median"]["high"],
+            "nonnegative": raw_report["per_seed_median"]["nonnegative_replicates"],
+        },
+        "matched_per_seed": {
+            "median": matched_report["per_seed_median"]["point"],
+            "low": matched_report["per_seed_median"]["low"],
+            "high": matched_report["per_seed_median"]["high"],
+            "nonnegative": matched_report["per_seed_median"]["nonnegative_replicates"],
+        },
+        "eq4000_n": raw_report["force_calls_eq_4000_n"],
+        "saturated_false_n": raw_report["saturated_false_n"],
+        "matched_saturated_false": matched_report["saturated_false"],
     }, indent=2))
 
 

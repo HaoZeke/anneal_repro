@@ -49,6 +49,11 @@ ANNEAL_FIELDS = [
     "external_polish_calls",
     "external_polish_wall_s",
     "start_xyz",
+    "phase_engine_load_s",
+    "phase_reference_eval_s",
+    "phase_before_wall_s",
+    "phase_after_wall_s",
+    "phase_matched_wall_s",
 ]
 
 CREST_FIELDS = [
@@ -69,6 +74,7 @@ CREST_FIELDS = [
     "inside_isomers",
     "trj_sha256",
     "cpu",
+    "post_cap_s",
 ]
 
 
@@ -153,6 +159,11 @@ def score_anneal(root, dest):
                 "external_polish_calls": fields.get("external_polish_calls", ""),
                 "external_polish_wall_s": fields.get("external_polish_wall_seconds", ""),
                 "start_xyz": fields.get("start_xyz", ""),
+                "phase_engine_load_s": fields.get("phase_engine_load_seconds", ""),
+                "phase_reference_eval_s": fields.get("phase_reference_eval_seconds", ""),
+                "phase_before_wall_s": fields.get("phase_before_wall_seconds", ""),
+                "phase_after_wall_s": fields.get("phase_after_wall_seconds", ""),
+                "phase_matched_wall_s": fields.get("phase_matched_wall_seconds", ""),
             }
         )
     write_csv(dest, ANNEAL_FIELDS, rows)
@@ -193,6 +204,7 @@ def score_crest(root, dest):
             if best is None or value < best[0]:
                 best = (value, isomer, frame)
         log = (run / "crest.log").read_text(errors="replace") if (run / "crest.log").is_file() else ""
+        post_cap = post_cap_seconds(log)
         optimized = ""
         of = ""
         found = re.search(r"(\d+) of (\d+) structures successfully optimized", log)
@@ -222,9 +234,32 @@ def score_crest(root, dest):
                 "inside_isomers": " ".join(inside),
                 "trj_sha256": digest,
                 "cpu": cpu_of(run / "cpu"),
+                "post_cap_s": "" if post_cap is None else f"{post_cap:.6f}",
             }
         )
     write_csv(dest, CREST_FIELDS, rows)
+
+
+def post_cap_seconds(log):
+    """Wall time of the multilevel ensemble after the energy+gradient cap.
+
+    CREST prints this after ``Total runtime for N optimizations``. It is
+    inside ``wall.txt`` and has no anneal counterpart.
+    """
+    match = re.search(
+        r"Total runtime for \d+ optimizations:\s*\n"
+        r"\s*\* wall-time:\s*(\d+) d,\s*(\d+) h,\s*(\d+) min,\s*([0-9.]+) sec",
+        log,
+    )
+    if match is None:
+        return None
+    days, hours, minutes, seconds = match.groups()
+    return (
+        int(days) * 86400
+        + int(hours) * 3600
+        + int(minutes) * 60
+        + float(seconds)
+    )
 
 
 def field(line, name):
