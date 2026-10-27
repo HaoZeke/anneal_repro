@@ -68,8 +68,10 @@ with `PAPER_ONE_SEED` so each cell is one seed. LJ38 is seeds 2000-2071 at
 400000 force calls. LJ75 is seeds 2000-2047 at 4000000. Presets are
 `recommended` and `derived`, one thread. The comparison log is
 `resources/anneal-hit-scoring-v1/lj/`. The run on this host matches those
-logs on every seed. The 48-seed LJ75 PAR-2 is above the OptBench GMIN
-figure; the 200-seed `lj_cell` headline is unchanged. `water_66` is the
+logs on every seed. That driver is `paper_controls`, whose relaxation
+closure does not apply the preset's two-phase surface. The 200-seed
+`lj_cell` headline is the preset search and stays under half of GMIN.
+The field table is in `docs/PORT-STATUS.md`. `water_66` is the
 same anneal tip for the independent water sample: the default arm, then
 the external polish with its measured cost held inside the 4000-call
 budget. `d40f9f8f` repacks the water start, so that sample was rerun.

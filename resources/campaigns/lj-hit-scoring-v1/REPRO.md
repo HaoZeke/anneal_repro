@@ -35,6 +35,12 @@ The reference run's binary is
 (rustc 1.99.1, CPU model 207). Every seed matches the reference run on `best`,
 `force_count`, `force_to_hit`, and `hit`. No seed differs.
 
+This block is `paper_controls`. `lj_cell` is `cluster_search::search`
+with the preset relaxation. The two LJ75 derived numbers, 27107.045 on
+200 seeds and 2342578.625 on 48 seeds, are those two drivers. The
+relaxation closure is the field that opens the gap. `docs/PORT-STATUS.md`
+has the field table and the eight-seed cross-check.
+
 PAR-2 on that run: LJ38 recommended `43691/24` (1820.4583333333333),
 LJ38 derived `66079/36` (1835.5277777777778), LJ75 recommended
 `66055079/24` (2752294.9583333335), LJ75 derived `18740629/8`

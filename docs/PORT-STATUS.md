@@ -684,11 +684,103 @@ The GMIN comparison uses these 48-seed LJ75 figures against the OptBench
 call PAR-2 58029.630 (binary `ea3b030c...`) and the svn call PAR-2
 80459.495 (binary `e1a870dd...`). Derived over OptBench is
 `40.36866381881118318348747011`. Recommended over OptBench is
-`47.42913160627309416471091291`. Both ratios are above 40, against
-OptBench and against the svn figure, so the under-half claim fails for
-this 48-seed block. The 200-seed headline stays 27107.045 against
-58029.630. That ratio is under one half, and the number keeps the
-`lj_cell` source in the table above.
+`47.42913160627309416471091291`. Both ratios are above 40. That
+comparison is `paper_controls` against GMIN. It is a different driver
+from the 200-seed `lj_cell` headline, as the next section records.
+
+## Why the two LJ75 numbers disagree
+
+`lj_cell` derived is 200/200, PAR-2 27107.045. `lj_hit_scoring` derived
+is 43/48, median `force_to_hit` 1631324, PAR-2 2342578.625. Scoring on
+`66f64a69` can only add a hit to a search that already ran. These two
+cells are not that search. The first 48 `lj_cell` seeds, 2000–2047, are
+already 48/48 with PAR-2 25266.041666666668 and median calls 20503.5.
+The extra 152 seeds are not the gap.
+
+| Field | `lj_cell` | `lj_hit_scoring` |
+| --- | --- | --- |
+| Seeds | 2000–2199, 200 of them. The first eight are 2000–2007 | 2000–2047, 48 of them. The same first eight |
+| Budget | 4000000 | 4000000 |
+| Start | `random_cluster(n, 0.7, min_separation)` on one `StdRng(seed)`, and that RNG continues into the hop. The sphere radius is `(3n/(4π·0.7))^(1/3)` = 2.946399. Seed 2000 places 75 points, maximum radius 3.008721, minimum pair 0.851107 | `random_cluster_in_radius(n, start_radius(), min_separation)` on one `StdRng(seed)`, then a second `StdRng(seed)` for the hop. `start_radius` is `0.9·n^(1/3)` = 3.795447. Seed 2000 places 75 points, maximum radius 3.867192, minimum pair 0.869357 |
+| Reference | −397.492331 | −397.492331 |
+| Tolerance | 0.001, and `Ledger::stop_below` stops at the first record that reaches it | 0.001. The driver does not install `stop_below`. The run spends the budget |
+| Preset `config_digest` | `0d16a4ef5fda5373e07b0322becddbea6861a97974d04bd37781c0a6c7ac1fc4` | the same digest. `Config::derived(75)` is the same JSON. `hmc` is unset |
+| Environment | `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`, `NUMEXPR_NUM_THREADS`, `RAYON_NUM_THREADS` all `1` | the same five caps, plus `PAPER_ONE_SEED`, `PAPER_OUT`, and `GIT_DIR`. Those three do not enter the hop |
+| Binary | `lj_board`, default features, no BLAS, sha256 `ebefa9557ae57fd7d898842fa05af7503e204c34555a6935bf04073412ab3d05`, commit `36086e98`. Entry is `cluster_search::search`: the preset's `warm_relax` (two-phase surface, screening predictor, `gtol = record_gradient`) | `paper_controls`, default features, no BLAS, sha256 `d339e585ddf407c7ef2d41c97e8200cf04be084c91d6fe82b824e9fdc0965904`, commit `66f64a69`. Entry is `run_with_gradient` with a plain `WarmLbfgs::default()` closure (`gtol` 1e-6, bare Lennard-Jones, no two-phase penalty) |
+| PAR-2 | Mean of the charged count at the stop. On a hit that count is `calls_to_hit`, and `force_count` equals it. A miss would charge `2 × budget`. All 200 hit, so PAR-2 is the mean of those counts, 27107.045 | Mean of `force_to_hit` on a hit and `2 × budget` on a miss. `force_count` is the full budget on every seed and is not the PAR-2 term. Five misses produce 2342578.625 |
+
+The field that opens the gap is the relaxation closure. The preset JSON
+names the two-phase surface. `warm_relax` applies it. The
+`paper_controls` closure minimises the bare potential and never reads
+`cfg.surfaces`. `66f64a69` is not what moves these seeds: the cell
+driver compiled on that commit reproduces the `36086e98` seal.
+
+`workflow/lj_hit_scoring/lj_cross.rs` is the instrument, built as an
+example on `66f64a69`. `cell` is the `lj_board` entry. `paper` is the
+`paper_controls` entry with `stop_below` added, which ends the run at
+the first hit and leaves the path up to that hit unchanged. `cell-start`
+keeps the density-0.7 start and the continued RNG, and uses the plain
+closure. `paper-start` keeps the container start and uses
+`cluster_search::search_from`.
+
+| Seed | `cell` best, calls | `lj_cell` seal | `paper` best, calls | `paper_controls` `force_to_hit` |
+| --- | --- | --- | --- | --- |
+| 2000 | −397.491854, 11380 | −397.491854, 11380 | −397.492331, 475874 | 475874 |
+| 2001 | −397.491663, 4606 | −397.491663, 4606 | −397.492331, 1631324 | 1631324 |
+| 2002 | −397.491833, 15768 | −397.491833, 15768 | −397.492331, 2195815 | 2195815 |
+| 2003 | −397.491627, 10404 | −397.491627, 10404 | −397.492331, 2096102 | 2096102 |
+| 2004 | −397.491576, 41305 | −397.491576, 41305 | −397.492331, 729783 | 729783 |
+| 2005 | −397.491917, 12944 | −397.491917, 12944 | −397.492331, 369827 | 369827 |
+| 2006 | −397.491744, 5052 | −397.491744, 5052 | −397.492331, 801102 | 801102 |
+| 2007 | −397.491578, 56646 | −397.491578, 56646 | −397.492331, 1915671 | 1915671 |
+
+Every `paper_controls` best on these seeds is −397.492331. Swapping the
+whole driver lands on the other block. Swapping only the start does not.
+Seed 2000 with the cell start and the plain closure takes 1037274 calls
+to best −397.492331. The same eight seeds with the container start and
+`search_from` hit in 13584, 23489, 16934, 3257, 58327, 8362, 2467, and
+67051 calls. Those counts sit with `lj_cell`. The plain closure is what
+stretches a seed from about 10⁴ calls to about 10⁶.
+
+GMIN's LJ75 row is the OptBench file: `TARGET -397.4923304165`,
+`EDIFF 0.001`, `MAX_NPCALL 4000000`, `SYMMETRISE`, and the 200 published
+coordinate files. `coords.1` has maximum radius 2.55919548826736 and a
+closest pair at 0.15824505316939644. The budget, the reference, and the
+tolerance match `lj_cell`. The starts are random in both campaigns and
+they are not the same points. `lj_cell` draws a non-overlapping cluster
+in a ball of radius 2.95. GMIN's file contains overlaps. `paper_controls`
+also refuses pairs closer than 0.85, and that driver is the slow one, so
+the separation constraint is not the 86×. LJ75 does not receive the
+named-lattice reseed; that reseed is installed only at 38 points.
+`lj_cell` is the preset against GMIN's 200 starts. 27107.045 is under
+half of 58029.630. The 48-seed `paper_controls` figure is the driver
+that drops the two-phase relaxation, and that figure is the one at
+about forty times GMIN.
+
+## LJ55 derived, 21955.083 and 25385.27
+
+The v5 expect 21955.083 is the mean of `force_count` in
+`lj55-derived-seeds-2000-2047.csv`. All 48 rows hit, `force_count`
+equals `force_to_hit`, and the budget column is 400000. The exact mean
+is 21955.083333333332. v4 has the same best energies and the same call
+counts. v4's digest is
+`82deeca1b076ae1d1680521cd04b19fa8825e75183c2f68215b1e9d25a456ca9`, which
+is the `lj_cell` seal's digest. v5 prints
+`b69668cd02102e18e839c2a53dfc87e9612837aa0392ed7094e8f80469310b69` and
+the trajectories still match v4, so that digest string is not what
+moved the seeds.
+
+`benchmarks.yaml` sets the LJ55 budget to 1000000. The seal at that
+budget, same binary, same digest, same seeds, is 48/48 and PAR-2
+25385.270833333332. Twenty-six seeds match the 400000 CSV on energy and
+calls. Twenty-two call counts differ, and twenty energies differ. No hit
+flips. `Config::derived` sets `budget_window`, and the temperature floor
+is `barrier / ln(remaining)`, so the ledger budget is in the schedule
+from the first uphill rejection.
+
+Rerunning `lj_board` at budget 400000 on the seal binary reproduces all
+48 v5 rows on best, hit, and `force_count`, and the PAR-2 is
+21955.083333333332. The budget is the field.
 
 ## Water on 66f64a69
 
