@@ -100,7 +100,7 @@ rule water_independent:
     input:
         expand(
             f"{RESULTS}/molecular/h2o6/independent/{{arm}}/ensemble-{{ensemble}}/status.json",
-            arm=["anneal", "crest"],
+            arm=["anneal", "polish", "crest"],
             ensemble=[
                 f"{seed:04d}"
                 for seed in range(int(config["molecular"]["independent_count"]))

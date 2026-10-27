@@ -51,9 +51,12 @@ new environment: this image has conda-forge gfortran 14.3.0 and rustc
 recovered. Both arms use `water-v10.xyz`. The isomer gate is half the
 minimum inter-reference IRA RMSD of the GFN2 relaxations on this tblite,
 and both arms use the value the binary prints.
-`molecular.water_campaign` is `independent`: anneal seeds 0-95, one
-search each, paired with CREST run i. Wilson intervals use those 96
-trials. The v7 windows repeat seeds 0-31 and stay a legacy check. A
+`molecular.water_campaign` is `independent`: default and polish seeds
+0-95, one search each, both paired with CREST run i. Wilson intervals
+use those 96 trials. Each anneal arm has an exact McNemar test on the
+hit pairs and a Newcombe 1998 method 10 interval for the hit-rate
+difference, anneal minus CREST. The v7 windows repeat seeds 0-31 and
+stay a legacy check. A
 window there changes the time slot. Anneal's seed, start, and budget
 stay put, so the hit repeats. CREST draws OS entropy on every run.
 

@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 
 from workflow.scripts.cells import spec_for
-from workflow.scripts.water_independent_summary import summarize
+from workflow.scripts.water_independent_summary import (
+    mcnemar_exact_p,
+    newcombe_paired,
+    summarize,
+)
 
 
 START = "faaba2431950230f1c57c5bfed88889e2636ed05d5f8cd1ad142ccec8838c99a"
@@ -49,8 +53,23 @@ def test_independent_launches_seeds_0_through_95() -> None:
     assert _spec("independent", "0")["launch_allowed"] is True
     assert _spec("independent", "95")["launch_allowed"] is True
     assert _spec("independent", "96")["launch_allowed"] is False
+    assert _spec("independent", "0", "polish")["launch_allowed"] is True
+    assert _spec("independent", "95", "polish")["launch_allowed"] is True
     assert _spec("window1", "31")["launch_allowed"] is True
     assert _spec("window1", "32")["launch_allowed"] is False
+
+
+def test_exact_mcnemar_is_the_two_sided_binomial_tail() -> None:
+    assert mcnemar_exact_p(8, 2) == 0.109375
+    assert mcnemar_exact_p(5, 5) == 1.0
+    assert mcnemar_exact_p(0, 0) == 1.0
+    assert mcnemar_exact_p(1, 0) == 1.0
+
+
+def test_newcombe_method_10_matches_the_patient_table() -> None:
+    low, high = newcombe_paired(10, 5, 2, 20)
+    assert low == pytest.approx(-0.06439260507117, abs=1e-14)
+    assert high == pytest.approx(0.22111601789582, abs=1e-14)
 
 
 def test_v7_campaign_closes_independent_cells() -> None:
@@ -70,7 +89,9 @@ def test_v7_campaign_closes_independent_cells() -> None:
     assert legacy["launch_allowed"] is True
 
 
-def _write_pair(root: Path, seed: int, anneal_hit: bool, crest_hit: bool) -> None:
+def _write_pair(
+    root: Path, seed: int, anneal_hit: bool, polish_hit: bool, crest_hit: bool
+) -> None:
     anneal = {
         "arm": "anneal",
         "binary_sha256": ANNEAL,
@@ -82,6 +103,19 @@ def _write_pair(root: Path, seed: int, anneal_hit: bool, crest_hit: bool) -> Non
         "seed": seed,
         "start_sha256": START,
         "wall_seconds": f"{10 + seed / 1000:.6f}",
+        "window": "independent",
+    }
+    polish = {
+        "arm": "polish",
+        "binary_sha256": ANNEAL,
+        "budget": 4000,
+        "external_polish": "inside",
+        "hardware_sha256": HARDWARE,
+        "hit": polish_hit,
+        "isomer_gate_A": "0.784112",
+        "seed": seed,
+        "start_sha256": START,
+        "wall_seconds": f"{11 + seed / 1000:.6f}",
         "window": "independent",
     }
     crest = {
@@ -98,27 +132,73 @@ def _write_pair(root: Path, seed: int, anneal_hit: bool, crest_hit: bool) -> Non
         "wall_seconds": f"{9 + seed / 1000:.6f}",
         "window": "independent",
     }
-    for arm, row in (("anneal", anneal), ("crest", crest)):
+    for arm, row in (("anneal", anneal), ("polish", polish), ("crest", crest)):
         directory = root / arm / f"ensemble-{seed:04d}"
         directory.mkdir(parents=True)
         (directory / "status.json").write_text(json.dumps(row), encoding="utf-8")
 
 
 def test_summary_uses_96_independent_pairs(tmp_path: Path) -> None:
+    # CREST hits on 0-19 and 35-46. Default hits on 0-34. Polish hits on 20-69.
     for seed in range(96):
-        _write_pair(tmp_path, seed, anneal_hit=seed < 40, crest_hit=seed < 30)
+        crest_hit = seed < 20 or 35 <= seed <= 46
+        _write_pair(
+            tmp_path,
+            seed,
+            anneal_hit=seed <= 34,
+            polish_hit=20 <= seed <= 69,
+            crest_hit=crest_hit,
+        )
+    for seed, outcome in ((8, "crest+lbfgs"), (14, "lbfgs")):
+        path = tmp_path / "polish" / f"ensemble-{seed:04d}" / "status.json"
+        row = json.loads(path.read_text(encoding="utf-8"))
+        row["external_polish"] = outcome
+        path.write_text(json.dumps(row), encoding="utf-8")
     report = summarize(tmp_path, 96)
     assert report["role"] == "paper"
     assert report["campaign"] == "independent"
     assert report["n"] == 96
-    assert report["anneal_hits"] == 40
-    assert report["crest_hits"] == 30
+    assert report["anneal_hits"] == 35
+    assert report["polish_hits"] == 50
+    assert report["crest_hits"] == 32
     assert report["pairing"] == "run i with run i"
-    assert report["anneal_wilson_95"][0] < 40 / 96 < report["anneal_wilson_95"][1]
+    assert report["paired_wall_arm"] == "anneal"
+    assert report["polish_external"] == "WATER_POLISH_EXTERNAL=1"
+    assert report["polish_outcomes"] == {"inside": 94, "crest+lbfgs": 1, "lbfgs": 1}
+    assert report["anneal_wilson_95"][0] < 35 / 96 < report["anneal_wilson_95"][1]
+    assert report["polish_wilson_95"][0] < 50 / 96 < report["polish_wilson_95"][1]
     assert report["paired_wall_ci95_6"][0] <= float(report["paired_median_s"])
     assert float(report["paired_median_s"]) <= report["paired_wall_ci95_6"][1]
+    assert report["polish_paired_wall_ci95_6"][0] <= float(report["polish_paired_median_s"])
+    assert float(report["polish_paired_median_s"]) <= report["polish_paired_wall_ci95_6"][1]
     assert report["bootstrap_seed"] == 20261026
     assert report["replicates"] == 100000
+    anneal = report["hit_pairs"]["anneal"]
+    assert anneal["both_hit"] == 20
+    assert anneal["only_anneal_hit"] == 15
+    assert anneal["only_crest_hit"] == 12
+    assert anneal["neither_hit"] == 49
+    assert anneal["difference"] == "anneal minus CREST"
+    assert anneal["mcnemar_exact_p"] == mcnemar_exact_p(15, 12)
+    low, high = newcombe_paired(20, 15, 12, 49)
+    assert anneal["newcombe_95"] == [low, high]
+    polish = report["hit_pairs"]["polish"]
+    assert polish["both_hit"] == 12
+    assert polish["only_anneal_hit"] == 38
+    assert polish["only_crest_hit"] == 20
+    assert polish["neither_hit"] == 26
+    assert polish["mcnemar_exact_p"] == mcnemar_exact_p(38, 20)
+
+
+def test_summary_rejects_a_polish_row_that_did_not_polish(tmp_path: Path) -> None:
+    for seed in range(96):
+        _write_pair(tmp_path, seed, True, True, False)
+    path = tmp_path / "polish" / "ensemble-0003" / "status.json"
+    row = json.loads(path.read_text(encoding="utf-8"))
+    row["external_polish"] = "none"
+    path.write_text(json.dumps(row), encoding="utf-8")
+    with pytest.raises(SystemExit, match="external_polish"):
+        summarize(tmp_path, 96)
 
 
 def test_summary_rejects_a_count_other_than_96(tmp_path: Path) -> None:

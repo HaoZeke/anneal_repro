@@ -369,25 +369,47 @@ and keeps all three window differences. The per-seed-median bootstrap
 published all three and decided on the primary. The paper does not.
 Counting the same anneal search three times overstates both intervals.
 
-`molecular.water_campaign` is `independent`. Anneal seeds 0-95 each run
-once, and CREST run i is paired with anneal seed i. The start stays
-`faaba243`, the budget stays 4000, the gate stays `0.784112`, the cap
-stays 4000, and the build stays `water_hexamer` `1c9c9751` with
-`libcrest.so` `37a8e987`. All 192 seals are `produced-by-rule` with
-`environment=new`. Anneal hits are 60/96. Split into blocks of 32 the
-hits are 20, 19, and 21, so the 60 is not three copies of one 20-hit
-block. Wilson 95% on 96 is `(0.525107, 0.715274)`. The median wall is
-16.0603825 s. CREST hits are 51/96, 18, 18, and 15 in those blocks.
-Wilson 95% on 96 is `(0.432156, 0.627939)`. The median wall is
-13.910194 s. The paired median, anneal minus CREST, is 2.280220 s. The
+`molecular.water_campaign` is `independent`. Default anneal and polish
+(`WATER_POLISH_EXTERNAL=1`) each run seeds 0-95 once, and CREST run i
+is paired with both. The start stays `faaba243`, the budget stays 4000,
+the gate stays `0.784112`, the cap stays 4000, and the build stays
+`water_hexamer` `1c9c9751` with `libcrest.so` `37a8e987`. All 288 seals
+are `produced-by-rule` with `environment=new`. Default hits are 60/96.
+Split into blocks of 32 the hits are 20, 19, and 21, so the 60 is not
+three copies of one 20-hit block. Wilson 95% on 96 is
+`(0.525107, 0.715274)`. The median wall is 16.0603825 s. Polish hits
+are 71/96, and those blocks are 22, 22, and 27. Wilson 95% on 96 is
+`(0.643789, 0.816941)`. The median wall is 16.066890 s. The binary
+records the polish step as `inside` on 60 seeds, `crest+lbfgs` on 25,
+and `lbfgs` on 11. CREST hits are 51/96, 18, 18, and 15 in those
+blocks. Wilson 95% on 96 is `(0.432156, 0.627939)`. The median wall is
+13.910194 s.
+
+The paired wall median, default anneal minus CREST, is 2.280220 s. The
 bootstrap draws one of the 96 differences per replicate,
 `random.Random(20261026)`, 100000 replicates, Hyndman-Fan type 7. The
 95% interval is `(1.905092, 3.041306)`. All 100000 replicate medians
-are nonnegative. Seed 0 has the same anneal energy as the legacy seed 0.
-Seed 32 is a different search. Anneal's wall is the binary's
-`wall_seconds`. CREST's wall is the crest process only. The frame
-classifier is outside that wall. Every seal records start `faaba243`
-and hardware
+are nonnegative. Polish minus CREST uses the same generator and seed,
+started again on those 96 differences. The median is 2.182361 s and the
+95% interval is `(1.811328, 2.702400)`. All 100000 replicate medians
+are nonnegative.
+
+The hit test pairs run i with run i. Default versus CREST is both hit
+30, only anneal 30, only CREST 21, neither 15. The hit-rate difference,
+anneal minus CREST, is 9/96. The exact McNemar p-value is the two-sided
+binomial tail on those 51 discordant pairs at p=0.5, which is 0.262438.
+Newcombe's 1998 method 10 gives the 95% interval
+`(-0.050781, 0.233089)`. Polish versus CREST is both hit 34, only
+polish 37, only CREST 17, neither 8. The difference is 20/96. The exact
+McNemar p-value on those 54 discordant pairs is 0.00907334. The
+Newcombe interval is `(0.060679, 0.344405)`. Both intervals use the
+campaign Wilson z `1.959963984540054`. A positive covariance is reduced
+by n/2 and then floored at 0. Phi is 0 when a marginal total is 0.
+
+Seed 0 has the same anneal energy as the legacy seed 0. Seed 32 is a
+different search. Anneal's wall is the binary's `wall_seconds`. CREST's
+wall is the crest process only. The frame classifier is outside that
+wall. Every seal records start `faaba243` and hardware
 `03c00a95136bbd5214f87f60db5709519d2cd728a6cbe1e33b4c10cf5c0f12ec`.
 That record is this host: Intel Xeon, family 6, model 173, stepping 1,
 8 cores, KVM, OpenBLAS 0.3.26, one thread. It is not the v7 model 207
@@ -412,7 +434,7 @@ intervals treated the repeated anneal seeds as independent trials.
 | Figure `water_gap.svg` | `paper_tables` | verified-from-handoff |
 | Windows 1, 2, and 3 | `repro_campaign_execution` | verified-from-handoff |
 | v4 and v5 anneal and CREST rows | `repro_campaign_execution` | absent |
-| `water_cell` independent, seeds 0-95, anneal and CREST | `water_independent` | produced-by-rule, environment=new, one shared start, gate 0.784112, libcrest `37a8e987`, Wilson on 96 |
+| `water_cell` independent, seeds 0-95, default, polish, and CREST | `water_independent` | produced-by-rule, environment=new, one shared start, gate 0.784112, libcrest `37a8e987`, Wilson on 96, exact McNemar and Newcombe method 10 on each anneal arm |
 | `water_cell` for H2O6, three windows, default and polish | `water_cell`, `water_fair` | legacy check, produced-by-rule, repeated seeds 0-31 |
 
 ## GMIN competitor rows
