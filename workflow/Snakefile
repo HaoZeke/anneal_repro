@@ -42,6 +42,11 @@ rule lj:
         lj_seal_paths(),
 
 
+rule lj_paper:
+    input:
+        lj_paper_paths(),
+
+
 rule morse:
     input:
         morse_seal_paths(),
@@ -111,6 +116,7 @@ include: "rules/competitors.smk"
 include: "rules/ablations.smk"
 include: "rules/paper.smk"
 include: "rules/anneal_source.smk"
+include: "rules/paper_inputs.smk"
 
 
 module repro:

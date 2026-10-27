@@ -1,0 +1,245 @@
+schema: 1
+rule: entropy_t_per_seed
+status: complete
+rerun: false
+current_law: v2
+dropped_law: v1
+command: ljrunner N SEED BUDGET REFERENCE 0.0001 PRESET ARM
+presets:
+  - recommended
+  - derived
+arms:
+  - fixed
+  - entropy
+hit: best <= reference + tol
+hit_column_agrees_with_inequality: true
+rows_checked: 1728
+call_par2: "mean of force_to_hit on a hit and 2 * budget on a miss"
+wilson_z: 1.959963984540054
+v2:
+  tip: 28dba7d87c4ce239644dbbffcbbe8f81c4f9aeb6
+  stream: 77c4f21674d9285cf1bba0c4dcf6463f2c5383ea
+  requires: afe320308ed5d223ceaaeb21507fb72ff2354d25
+  binary_sha256: 3975a57cda67847105a523b7592fa0452dfd7d7048d92d03b80ec811aa456647
+  binary_bytes: 2782480
+  binary_present: false
+  rustc: 1.88.0 (6b00bc388 2025-06-23)
+  llvm: 20.1.5
+  hardware: "Machine: 8 cores, Intel Xeon family 6 model 207 stepping 2, 1 thread per core, KVM, BogoMIPS 4800. Each process had `RAYON_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `NUMEXPR_NUM_THREADS=1`. Eight processes via `xargs -P 8`. Campaign `2026-10-26T15:12:14Z` to `2026-10-26T18:29:54Z`, exit 0, 864/864 files, empty stderr."
+  cells:
+    derived-entropy-lj38:
+      hits: 72
+      rows: 72
+      seeds: 2000-2071
+      budget: 400000
+      reference: -173.928427
+      tolerance: 0.0001
+      call_par2: 1479.791666666667
+      median_wall_seconds: 2.8592815
+      wilson95:
+        - 0.9493488274035422
+        - 1
+      config_digest: 80019ddd19b393cec1028f75ca6a9f4e5580596af1fe90a104ba3da4973e27ab
+    derived-entropy-lj55:
+      hits: 48
+      rows: 48
+      seeds: 2000-2047
+      budget: 1000000
+      reference: -279.24847
+      tolerance: 0.0001
+      call_par2: 47931.77083333334
+      median_wall_seconds: 12.329274
+      wilson95:
+        - 0.9258998703338824
+        - 0.9999999999999999
+      config_digest: f5e501d488079e285c7296edfedf65313d7988fc7fd0676901c0197813461b02
+    derived-entropy-lj75:
+      hits: 41
+      rows: 48
+      seeds: 2000-2047
+      budget: 4000000
+      reference: -397.492331
+      tolerance: 0.0001
+      call_par2: 2600113.270833333
+      median_wall_seconds: 98.6686955
+      wilson95:
+        - 0.7283282347525372
+        - 0.9275175067339628
+      config_digest: 741ce966d5ed450584add2e7b60e17bee7eb1746743e8561e25777aff69a032c
+    derived-entropy-lj98:
+      hits: 46
+      rows: 48
+      seeds: 2000-2047
+      budget: 4000000
+      reference: -543.665361
+      tolerance: 0.0001
+      call_par2: 1564436.333333333
+      median_wall_seconds: 163.433969
+      wilson95:
+        - 0.8602434412954456
+        - 0.9884981065106133
+      config_digest: 901f942bd19164dfa8d16aa95921b09411d3743d5dc910c3c3c5ebc8681c1cfd
+    derived-fixed-lj38:
+      hits: 72
+      rows: 72
+      seeds: 2000-2071
+      budget: 400000
+      reference: -173.928427
+      tolerance: 0.0001
+      call_par2: 1661.416666666667
+      median_wall_seconds: 2.8542185
+      wilson95:
+        - 0.9493488274035422
+        - 1
+      config_digest: e416d9d21ec57ef4f6e2a5e4ec29b006d987d4f0ad47296b525a19c93f3e35c0
+    derived-fixed-lj55:
+      hits: 48
+      rows: 48
+      seeds: 2000-2047
+      budget: 1000000
+      reference: -279.24847
+      tolerance: 0.0001
+      call_par2: 37398.85416666666
+      median_wall_seconds: 11.6917345
+      wilson95:
+        - 0.9258998703338824
+        - 0.9999999999999999
+      config_digest: 3db97d1b17ee0f898f388fded023c71afc392d77caafd58747a4ef30476651dc
+    derived-fixed-lj75:
+      hits: 44
+      rows: 48
+      seeds: 2000-2047
+      budget: 4000000
+      reference: -397.492331
+      tolerance: 0.0001
+      call_par2: 2141186.8125
+      median_wall_seconds: 95.93954600000001
+      wilson95:
+        - 0.8044669820963272
+        - 0.9671162431819081
+      config_digest: 5f6f37b899038bb5ab76b62a2fc8b66541b19de4ce1baca57a839e51b9e3c546
+    derived-fixed-lj98:
+      hits: 44
+      rows: 48
+      seeds: 2000-2047
+      budget: 4000000
+      reference: -543.665361
+      tolerance: 0.0001
+      call_par2: 1694186.208333333
+      median_wall_seconds: 162.785916
+      wilson95:
+        - 0.8044669820963272
+        - 0.9671162431819081
+      config_digest: 1051df93c4e91093e0590e5a996d75aab7c25143572cc86db1ab3e734295cc20
+    recommended-entropy-lj38:
+      hits: 72
+      rows: 72
+      seeds: 2000-2071
+      budget: 400000
+      reference: -173.928427
+      tolerance: 0.0001
+      call_par2: 1514.777777777778
+      median_wall_seconds: 3.0419395
+      wilson95:
+        - 0.9493488274035422
+        - 1
+      config_digest: fbdeac23cbebc6a1e08110ba046eac78f20ceae3cfc95a70544e10e0e017b0c9
+    recommended-entropy-lj55:
+      hits: 48
+      rows: 48
+      seeds: 2000-2047
+      budget: 1000000
+      reference: -279.24847
+      tolerance: 0.0001
+      call_par2: 24189.3125
+      median_wall_seconds: 11.7466275
+      wilson95:
+        - 0.9258998703338824
+        - 0.9999999999999999
+      config_digest: 5ecfe384b696340547636e249f697fc7ba0ad00bf103c44346a39bc40729dadf
+    recommended-entropy-lj75:
+      hits: 40
+      rows: 48
+      seeds: 2000-2047
+      budget: 4000000
+      reference: -397.492331
+      tolerance: 0.0001
+      call_par2: 3019679.854166667
+      median_wall_seconds: 95.7472155
+      wilson95:
+        - 0.7042217159874441
+        - 0.9130448642351444
+      config_digest: 373951843defc1fe595bda903ea1f682d8c68beac037a3876dfd47accd914336
+    recommended-entropy-lj98:
+      hits: 45
+      rows: 48
+      seeds: 2000-2047
+      budget: 4000000
+      reference: -543.665361
+      tolerance: 0.0001
+      call_par2: 1898441.25
+      median_wall_seconds: 162.4073665
+      wilson95:
+        - 0.8316456194505365
+        - 0.9785167670916107
+      config_digest: d05244d626dd2f41a80e1628c9763d42b7b69a18198ca7e71bad8c3191a014b7
+    recommended-fixed-lj38:
+      hits: 72
+      rows: 72
+      seeds: 2000-2071
+      budget: 400000
+      reference: -173.928427
+      tolerance: 0.0001
+      call_par2: 1514.777777777778
+      median_wall_seconds: 3.1900255
+      wilson95:
+        - 0.9493488274035422
+        - 1
+      config_digest: 615196dcb5d96b54eb0d4c42c71dfb373ff1ebac211537e381deac6b87aeb6df
+    recommended-fixed-lj55:
+      hits: 48
+      rows: 48
+      seeds: 2000-2047
+      budget: 1000000
+      reference: -279.24847
+      tolerance: 0.0001
+      call_par2: 25651.54166666667
+      median_wall_seconds: 11.917129
+      wilson95:
+        - 0.9258998703338824
+        - 0.9999999999999999
+      config_digest: de7446860063b76cc4e7a521f32be3b5128d1aacf445144c239463eb02cde3da
+    recommended-fixed-lj75:
+      hits: 39
+      rows: 48
+      seeds: 2000-2047
+      budget: 4000000
+      reference: -397.492331
+      tolerance: 0.0001
+      call_par2: 3158341
+      median_wall_seconds: 94.5149385
+      wilson95:
+        - 0.680601328507153
+        - 0.8980860904515235
+      config_digest: 87d448bb86763bbb45b77b0df796f7a7e3da2566f23ed2ee358ab86d6d776bda
+    recommended-fixed-lj98:
+      hits: 45
+      rows: 48
+      seeds: 2000-2047
+      budget: 4000000
+      reference: -543.665361
+      tolerance: 0.0001
+      call_par2: 1898441.25
+      median_wall_seconds: 158.8658755
+      wilson95:
+        - 0.8316456194505365
+        - 0.9785167670916107
+      config_digest: cb126706f805faf523f4a076e7e502b0887388f5d3e33a0e3cc2bb78120178b0
+v1:
+  tip: 971589eb25db0715047cf22673a783ee7b3a7625
+  stream: 5d59155e45e36ddf4f92f5d77b21624a4d339b08
+  requires: afe320308ed5d223ceaaeb21507fb72ff2354d25
+  binary_sha256: e9a8c9eedd0046f71d721340057b63508f71024fb7ac92a4055a117d548395bd
+  binary_bytes: 2786336
+  binary_present: false
+  hardware: "Machine: 8 cores, Intel Xeon family 6 model 207 stepping 2, 1 thread per core, KVM, BogoMIPS 4800. Each process had `RAYON_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `NUMEXPR_NUM_THREADS=1`. Eight processes via `xargs -P 8`. Campaign `2026-10-26T11:18:20Z` to `2026-10-26T14:19:17Z`, exit 0, 864/864 JSON files, empty stderr."

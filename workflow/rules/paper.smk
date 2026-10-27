@@ -107,6 +107,12 @@ rule paper_tables:
         entropy_status=f"{RESULTS}/entropy/summary/status.json",
         entropy_summary=f"{RESULTS}/entropy/summary/summary.json",
         water_status=f"{RESULTS}/campaigns/water-v7/water_v7_bootstrap/status.json",
+        lj_board=config["lj"]["produced_board"],
+        entropy_input_status=f"{RESULTS}/inputs/entropy-t/status.json",
+        reference_input_status=f"{RESULTS}/inputs/reference-minima/status.json",
+        lj150_input_status=f"{RESULTS}/inputs/lj150-budget/status.json",
+        gofee_input_status=f"{RESULTS}/inputs/gofee-equal-wall/status.json",
+        calibration_status=f"{RESULTS}/calibration/lj38-seal/status.json",
     output:
         families_csv=f"{RESULTS}/paper/families.csv",
         families_tex=f"{RESULTS}/paper/families.tex",
@@ -118,6 +124,10 @@ rule paper_tables:
         entropy_tex=f"{RESULTS}/paper/entropy.tex",
         water_svg=f"{RESULTS}/paper/water_gap.svg",
         entropy_svg=f"{RESULTS}/paper/entropy_par2.svg",
+        lj_csv=f"{RESULTS}/paper/lj.csv",
+        lj_tex=f"{RESULTS}/paper/lj.tex",
+        inputs_csv=f"{RESULTS}/paper/inputs.csv",
+        inputs_tex=f"{RESULTS}/paper/inputs.tex",
         manifest=f"{RESULTS}/paper/MANIFEST.txt",
         sha256=f"{RESULTS}/paper/SHA256SUMS",
         terminal=f"{RESULTS}/paper/TERMINAL_OK",
@@ -147,6 +157,12 @@ rule paper_tables:
             " --entropy-status {input.entropy_status}"
             " --entropy-summary {input.entropy_summary}"
             " --water-status {input.water_status}"
+            " --lj-board {input.lj_board}"
+            " --entropy-input-status {input.entropy_input_status}"
+            " --reference-input-status {input.reference_input_status}"
+            " --lj150-input-status {input.lj150_input_status}"
+            " --gofee-input-status {input.gofee_input_status}"
+            " --calibration-status {input.calibration_status}"
             " --out-dir $(dirname {output.sha256})"
             " > {log} 2>&1"
         )

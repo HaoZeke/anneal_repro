@@ -1,0 +1,181 @@
+schema: 1
+rule: reference_minima
+status: complete
+rgpot_develop: a928c5336b35acb06a80cd2f48c6e97a3a2fa91a
+v3_commits_are_ancestors_of_develop: false
+commits:
+  stillinger_weber: ce0fce17813b71773a7121ead63435bac00f6ab8
+  tersoff: 505f9fcb81993c74d5a9915bfe207198e04f901a
+  sutton_chen: d9a1b24be6afd46ab4b904081ea77abb1d018bf3
+compiler: g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+flags:
+  - -std=c++20
+  - -O2
+  - -ffp-contract=off
+  - -fno-math-errno
+  - -Wall
+  - -Wextra
+  - -Werror
+openmp: false
+binaries:
+  sw_minima:
+    bytes: 156448
+    sha256: 1af2584e2faffce5519f294d18897a8ad94324b8fecd9aae319a63b99b55db83
+  tersoff_minima:
+    bytes: 169840
+    sha256: c837b01554162d0ae94f12458e1da2c6186f6b4e5a00b79f2669dcdeac9fa7b7
+  sc_minima:
+    bytes: 203400
+    sha256: bc0ee352e7a47ac5da56e1a22bb9da91f346417b2459722289a6a0f1f87e7818
+hardware:
+  vendor: GenuineIntel
+  model_name: Intel(R) Xeon(R) Processor
+  family: 6
+  model: 173
+  stepping: 1
+  cores: 8
+  threads_per_core: 1
+  sockets: 1
+  mhz: 2700
+  cache_kb: 491520
+  bogomips: 5400
+  hypervisor: KVM
+logs:
+  sc:
+    au_38_atoms: 38
+    au_38_initial_energy: -1.2942992049533953e+02
+    au_38_iterations: 0
+    au_38_max_force: 1.5800173689480175e-09
+    au_38_relaxed_energy: -1.2942992049533953e+02
+    au_38_scale: 4.0800000000000001e+00
+    au_75_atoms: 75
+    au_75_initial_energy: -2.6137819890673518e+02
+    au_75_iterations: 0
+    au_75_max_force: 2.7599208751727389e-09
+    au_75_relaxed_energy: -2.6137819890673518e+02
+    au_75_scale: 4.0800000000000001e+00
+    au_a: 4.0800000000000001e+00
+    au_c: 3.4408000000000001e+01
+    au_epsilon: 1.2793000000000001e-02
+    au_fcc_energy_per_atom: -3.7480855845335665e+00
+    au_fcc_lower_than_1em4_neighbours: 1
+    au_m: 8
+    au_n: 10
+    au_nearest_neighbor: 2.2988081376809641e+00
+    au_ratio_38_atoms: 38
+    au_ratio_38_initial_energy: 7.3876236095229819e+07
+    au_ratio_38_iterations: 1212
+    au_ratio_38_max_force: 2.9470852392146640e-07
+    au_ratio_38_relaxed_energy: -1.2942992049534001e+02
+    au_ratio_38_scale: 1.0408163265306123e+00
+    au_ratio_75_atoms: 75
+    au_ratio_75_initial_energy: 1.4918990490255833e+08
+    au_ratio_75_iterations: 1371
+    au_ratio_75_max_force: 2.9940977833658013e-07
+    au_ratio_75_relaxed_energy: -2.6137819890673256e+02
+    au_ratio_75_scale: 1.0408163265306123e+00
+    au_well_depth: 3.7480855845335665e+00
+    deposited_38_a: 1.0000000000000000e+00
+    deposited_38_c: 3.4408000000000001e+01
+    deposited_38_epsilon: 1.0000000000000000e+00
+    deposited_38_m: 8
+    deposited_38_n: 10
+    deposited_75_a: 1.0000000000000000e+00
+    deposited_75_c: 3.4408000000000001e+01
+    deposited_75_epsilon: 1.0000000000000000e+00
+    deposited_75_m: 8
+    deposited_75_n: 10
+    pt_38_atoms: 38
+    pt_38_initial_energy: -2.0065532816259454e+02
+    pt_38_iterations: 0
+    pt_38_max_force: 2.5494797781158013e-09
+    pt_38_relaxed_energy: -2.0065532816259454e+02
+    pt_75_atoms: 75
+    pt_75_initial_energy: -4.0521486898438894e+02
+    pt_75_iterations: 0
+    pt_75_max_force: 4.4533537968405312e-09
+    pt_75_relaxed_energy: -4.0521486898438894e+02
+    pt_a: 3.9199999999999999e+00
+    pt_c: 3.4408000000000001e+01
+    pt_epsilon: 1.9833000000000000e-02
+    pt_fcc_energy_per_atom: -5.8106606267532417e+00
+    pt_fcc_lower_than_1em4_neighbours: 1
+    pt_m: 8
+    pt_n: 10
+    pt_nearest_neighbor: 2.2086587989483770e+00
+    pt_well_depth: 5.8106606267532417e+00
+    reduced_38_atoms: 38
+    reduced_38_initial_energy: -1.0117245407280501e+04
+    reduced_38_iterations: 1072
+    reduced_38_max_force: 1.8195378625351921e-05
+    reduced_38_relaxed_energy: -1.0117245407280552e+04
+    reduced_75_atoms: 75
+    reduced_75_initial_energy: -2.0431345181484834e+04
+    reduced_75_iterations: 1070
+    reduced_75_max_force: 7.1143005655471825e-06
+    reduced_75_relaxed_energy: -2.0431345181484896e+04
+    reduced_a: 1.0000000000000000e+00
+    reduced_c: 3.4408000000000001e+01
+    reduced_epsilon: 1.0000000000000000e+00
+    reduced_fcc_energy_per_atom: -2.9297940940620390e+02
+    reduced_fcc_lower_than_1em4_neighbours: 1
+    reduced_m: 8
+    reduced_n: 10
+    reduced_nearest_neighbor: 5.6343336707866765e-01
+    reduced_well_depth: 2.9297940940620390e+02
+  sw:
+    diamond_a0_A: 5.4309497784052141e+00
+    diamond_atoms: 8
+    diamond_bond_A: 2.3516702373881913e+00
+    diamond_energy_eV: -3.4675827134138608e+01
+    diamond_energy_eV_per_atom: -4.3344783917673260e+00
+    diamond_energy_over_epsilon: -1.9999999999618430e+00
+    diamond_max_abs_gradient: 0.0000000000000000e+00
+    energy_at_a0_minus_1em4: -3.4675822572334830e+01
+    energy_at_a0_plus_1em4: -3.4675822574091846e+01
+    epsilon_eV: 2.1672391959250108e+00
+    lower_than_both_neighbours: 1
+    pair_minimum_u: 1.1224620482975474e+00
+    sigma_A: 2.0951000000000000e+00
+  tersoff:
+    c_lower_than_1em6_neighbours: 1
+    c_minimum_a0_A: 3.5656265476888152e+00
+    c_minimum_eV_per_atom: -7.3705142097444405e+00
+    c_minimum_energy_eV: -5.8964113677955524e+01
+    c_minimum_max_abs_gradient: 3.3306690738754696e-16
+    c_scan_a0_high_A: 3.9221600000000003e+00
+    c_scan_a0_low_A: 3.2090399999999999e+00
+    c_scan_points: 401
+    c_tabulated_a0_A: 3.5655999999999999e+00
+    c_tabulated_eV_per_atom: -7.3705142059855930e+00
+    c_tabulated_energy_eV: -5.8964113647884744e+01
+    c_tabulated_max_abs_gradient: 2.2204460492503131e-16
+    si_lower_than_1em6_neighbours: 1
+    si_minimum_a0_A: 5.4320052263840672e+00
+    si_minimum_eV_per_atom: -4.6295950127056082e+00
+    si_minimum_energy_eV: -3.7036760101644866e+01
+    si_minimum_max_abs_gradient: 5.5511151231257827e-17
+    si_scan_a0_high_A: 5.9752000000000010e+00
+    si_scan_a0_low_A: 4.8888000000000007e+00
+    si_scan_points: 401
+    si_tabulated_a0_A: 5.4320000000000004e+00
+    si_tabulated_eV_per_atom: -4.6295950126551038e+00
+    si_tabulated_energy_eV: -3.7036760101240830e+01
+    si_tabulated_max_abs_gradient: 8.5903506530371487e-15
+comparisons:
+  au38_minus_epsilon_times_reduced_initial: -0.0000000000000705897545927
+  au75_minus_epsilon_times_reduced_initial: 0.0000000000003217933451815
+  au_epsilon_minus_table_D_times_1em2: 0.000000000000000001
+  pt38_minus_epsilon_times_reduced_initial: -0.0000000000003636670000000
+  pt75_minus_epsilon_times_reduced_initial: -0.0000000000002272780000000
+  pt_epsilon_minus_table_D_times_1em2: 0.000000000000000000
+  sc38_initial_minus_doye: -0.000007280501
+  sc38_relaxed_minus_doye: -0.000007280552
+  sc75_initial_minus_doye: 0.000018515166
+  sc75_relaxed_minus_doye: 0.000018515104
+  sw_energy_over_epsilon_minus_eq_2_8: -0.0000069999618430
+  sw_energy_over_epsilon_minus_minus_two: 0.0000000000381570
+  tersoff_c_tabulated_minus_fitted_7_37: -0.0005142059855930
+  tersoff_c_tabulated_minus_test_pin: 0.0000000000000040
+  tersoff_si_tabulated_minus_fitted_4_63: 0.0004049873448962
+  tersoff_si_tabulated_minus_test_pin: -0.0000000000000018

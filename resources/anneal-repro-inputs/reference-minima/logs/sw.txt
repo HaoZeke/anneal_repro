@@ -1,0 +1,13 @@
+epsilon_eV 2.1672391959250108e+00
+sigma_A 2.0951000000000000e+00
+pair_minimum_u 1.1224620482975474e+00
+diamond_a0_A 5.4309497784052141e+00
+diamond_bond_A 2.3516702373881913e+00
+diamond_atoms 8
+diamond_energy_eV -3.4675827134138608e+01
+diamond_energy_eV_per_atom -4.3344783917673260e+00
+diamond_energy_over_epsilon -1.9999999999618430e+00
+diamond_max_abs_gradient 0.0000000000000000e+00
+energy_at_a0_minus_1em4 -3.4675822572334830e+01
+energy_at_a0_plus_1em4 -3.4675822574091846e+01
+lower_than_both_neighbours 1

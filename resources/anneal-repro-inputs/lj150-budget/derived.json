@@ -1,0 +1,78 @@
+{
+  "from_rows": {
+    "gmin-lj150-sym-starts-1-100.csv": {
+      "budgets": [
+        "4000000"
+      ],
+      "call_par2": 181008.77,
+      "hits": 100,
+      "id_span": "1-100",
+      "max_force_count": 789112.0,
+      "max_force_to_hit": 789112.0,
+      "max_wall_seconds": 39.600748,
+      "median_force_to_hit": 112051.0,
+      "median_wall_seconds": 5.6784285,
+      "min_wall_seconds": 0.26962,
+      "references": [
+        "-893.310258"
+      ],
+      "rows": 100,
+      "tolerances": [
+        "0.001"
+      ],
+      "wilson95_high": 1.0,
+      "wilson95_low": 0.9630065017930143
+    },
+    "lj150-derived-seeds-2000-2015.csv": {
+      "budgets": [
+        "4000000"
+      ],
+      "call_par2": 1786191.0625,
+      "hits": 15,
+      "id_span": "2000-2015",
+      "max_force_count": 4000000.0,
+      "max_force_to_hit": 3845404.0,
+      "max_wall_seconds": 2614.106275,
+      "median_force_to_hit": 844239.0,
+      "median_wall_seconds": 626.7371745,
+      "min_wall_seconds": 9.890247,
+      "references": [
+        "-893.310258"
+      ],
+      "rows": 16,
+      "tolerances": [
+        "0.001"
+      ],
+      "wilson95_high": 0.9888806552353576,
+      "wilson95_low": 0.7167126242970107
+    },
+    "lj150-recommended-seeds-2000-2015.csv": {
+      "budgets": [
+        "4000000"
+      ],
+      "call_par2": 3335967.9375,
+      "hits": 10,
+      "id_span": "2000-2015",
+      "max_force_count": 4000000.0,
+      "max_force_to_hit": 2617677.0,
+      "max_wall_seconds": 2813.43344,
+      "median_force_to_hit": 219501.5,
+      "median_wall_seconds": 535.652188,
+      "min_wall_seconds": 1.179655,
+      "references": [
+        "-893.310258"
+      ],
+      "rows": 16,
+      "tolerances": [
+        "0.001"
+      ],
+      "wilson95_high": 0.8151876744113636,
+      "wilson95_low": 0.38641040545502714
+    }
+  },
+  "other_record": {
+    "file": "asebh-go-v3/walls.md",
+    "lj150_sentence": "Lennard-Jones 150 is 50900 s. That is `10000000 * 0.005 + 900`."
+  },
+  "wall_cap_column_present": false
+}

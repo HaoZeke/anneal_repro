@@ -83,6 +83,7 @@ def main() -> int:
     parser.add_argument("--dest", type=Path, required=True)
     parser.add_argument("--target-dir", type=Path, required=True)
     parser.add_argument("--stamp", type=Path, required=True)
+    parser.add_argument("--patch", type=Path, required=True)
     args = parser.parse_args()
     if args.url != PIN_URL or args.commit != PIN_COMMIT:
         print("anneal source pin does not match the public develop commit", file=sys.stderr)
@@ -102,6 +103,13 @@ def main() -> int:
     if head != args.commit:
         print(f"checkout is {head}, pin is {args.commit}", file=sys.stderr)
         return 2
+    if not args.patch.is_file():
+        print(f"derived patch is missing: {args.patch}", file=sys.stderr)
+        return 2
+    # checkout --detach keeps a dirty example. Reset the tracked tree, then
+    # apply the derived-token patch. The unpatched example has no derived arm.
+    _run(["git", "checkout", "--force", "--detach", args.commit], cwd=dest)
+    _run(["git", "apply", "--whitespace=nowarn", str(args.patch.resolve())], cwd=dest)
     env = os.environ.copy()
     cargo, version = _cargo_binary()
     env["PATH"] = str(Path(cargo).parent) + os.pathsep + env.get("PATH", "")
@@ -137,9 +145,12 @@ def main() -> int:
             f"example=lj_cluster_search",
             f"features=bank-rpc",
             f"binary_sha256={_sha256(binary)}",
+            f"patch_sha256={_sha256(args.patch)}",
+            "unpatched_example_sha256=a75cc25553b01adf5c241d11b150eceafdc3036d50772d9656a7063b16c162da",
+            "unpatched_example_note=that binary accepts rec and has no derived token; bayes leaves the threshold at 0.05",
             "water_hexamer=not_built",
-            "water_hexamer_reason=ira feature needs IRA_LIB_DIR, which is not in this tree",
-            "search_rules=fail_closed",
+            "water_hexamer_reason=ira feature needs IRA_LIB_DIR; water cells stay closed until tblite and CREST pins match",
+            "search_rules=lj_cell_when_launch_searches",
             "",
         ]
     )

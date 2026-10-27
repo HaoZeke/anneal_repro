@@ -1,0 +1,77 @@
+schema: 1
+rule: lj38_occupancy_calibration
+status: complete
+anneal: 3381f5763f54a2eba142ac5d7eeed261bae57b28
+command: lj_census_calibration 38 200 3800000 0.01 lj38.jsonl lj38.json
+command_executed: true
+n: 38
+pairs: 200
+base_seed: 3800000
+sigma: 0.01
+threads:
+  RAYON_NUM_THREADS: 1
+  OMP_NUM_THREADS: 1
+  OPENBLAS_NUM_THREADS: 1
+  MKL_NUM_THREADS: 1
+  NUMEXPR_NUM_THREADS: 1
+started: 2026-10-26T22:54:47Z
+ended: 2026-10-26T22:55:10Z
+exit_code: 0
+attempts: 248
+source_rejections: 18
+quench_rejections: 0
+identity_rejections: 30
+signature_digest: 3eca1eff13e76455f08b747bc44d16c7cec151c3bd20b6a12226f845ae040ee5
+same_tail: "2.16629351691448827e-7"
+distinct_tail: "1.82862676467555087e-2"
+census_radius: "6.29391953012823502e-5"
+same_count: 200
+distinct_count: 200
+source_density: "6.99999999999999956e-1"
+source_min_separation: "8.49999999999999978e-1"
+perturbation_sigma: "1.00000000000000002e-2"
+descriptor_schema: anneal-universal-pes
+descriptor_version: 2
+featomic: false
+rustc: "1.88.0 (6b00bc388 2025-06-23)"
+cargo: cargo +1.88.0 build --release --example lj_census_calibration --features ira
+rustflags: unset
+binary_sha256: eaf025d6e81d1076fd65a1ab155911007d599ab67c3716b12181e79cac073541
+binary_bytes: 965232
+ira_repository: https://github.com/mammasmias/IterativeRotationsAssignments
+ira_commit: 4bb1319042d22181a7d86e342f809c055122865f
+ira_ref: master
+libira_sha256: c823944120a7d2cc536a23982fbefb7f75c6adef6d5689944405e1275453e583
+libira_bytes: 781208
+gfortran: "GNU Fortran (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
+ira_fflags: "-fPIC -cpp -O3 -ffree-line-length-512 -funroll-loops"
+ira_lapack: lap_local/lap.f at -fPIC -O0 -funroll-loops -g
+openmp: false
+point_file: lj38.points
+point_file_sha256: 61be40be128a801f1f2e8b8c7c047c87e66676d65831957424a132e95ab58454
+point_file_bytes: 2394
+point_file_url: https://www-wales.ch.cam.ac.uk/~jon/structures/LJ/points/38
+point_file_read_by_command: false
+pairs_sha256: 7b5c0c676712ec79773ded01c1cac93c083c57c5620673aa9b7cd8fcb1c96aae
+signature_sha256: 06f55922e72a9f3aa82aabc7d86ca264f4c5d0e3ab202874d9d8cb50dda811cc
+hardware:
+  vendor: GenuineIntel
+  model_name: "Intel(R) Xeon(R) Processor"
+  family: 6
+  model: 173
+  stepping: 1
+  cores: 8
+  threads_per_core: 1
+  sockets: 1
+  mhz: 2700
+  cache_kb: 491520
+  bogomips: 5400
+  hypervisor: KVM
+git_dependencies:
+  eindir-core: f3c42130bb389ba6cd6e4cfdc8b2e182f4a764e9
+  rgmin: 20832fd169932a1cd0d47ac84dc77fa9b435f940
+  rgsaddle: 84fe96bfc1ed163379c0af8bd664b74bf71407d1
+  potlib: 386c0342e008903472925ad78f8f32a91db51e14
+  linkcell:
+    - a46717c564d01ea4f3dab09c07bd2d215290b2ab
+    - 2e26b83c0c9bbc07d09eb056011dd8e2cec6f4a5

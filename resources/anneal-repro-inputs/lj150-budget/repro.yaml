@@ -1,0 +1,39 @@
+schema: 1
+rule: lj150_budget
+status: partial
+force_call_budget: 4000000
+force_call_budget_source: budget column of every copied row
+wall_time_cap_in_rows: false
+wall_seconds: elapsed time of the process
+reference: -893.310258
+tolerance: 0.001
+anneal_tip: da7f942298a666843fa61118fef786a0e2b73b4c
+anneal_requires: 70520413d6cae72bc8b7f9bcfcfbd7e6b8efe7ed
+rustc: 1.88.0
+hardware: "`RAYON_NUM_THREADS=1` and `OMP_NUM_THREADS=1` on every row. Six processes at a time. Host: 8-core Intel Xeon, family 6 model 207, 1 thread per core, KVM, BogoMIPS 4800.00. `nproc` reports 1 because of the cgroup quota. Processors 0-7 are online."
+recommended:
+  seeds: 2000-2015
+  hits: 10
+  rows: 16
+  call_par2: 3335967.9375
+  median_wall_seconds: 535.652188
+  max_wall_seconds: 2813.43344
+derived:
+  seeds: 2000-2015
+  hits: 15
+  rows: 16
+  call_par2: 1786191.0625
+  median_wall_seconds: 626.7371745
+  max_wall_seconds: 2614.106275
+gmin:
+  starts: 1-100
+  hits: 100
+  rows: 100
+  call_par2: 181008.77
+  median_wall_seconds: 5.6784285
+  max_wall_seconds: 39.600748
+other_record_not_these_rows:
+  file: asebh-go-v3/walls.md
+  wall_seconds: 50900
+  formula: "10000000 * 0.005 + 900"
+  introduced: 62c0d93f650b2bcf17480297c33c6a1fcc981c45

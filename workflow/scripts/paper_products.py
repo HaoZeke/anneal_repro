@@ -53,7 +53,6 @@ def command_gofee(args) -> int:
     for row in rows:
         grouped.setdefault((row["system"], row["code"]), []).append(row)
     competitors = []
-    caps = {}
     for system in sorted({row["system"] for row in rows}):
         codes = []
         for (row_system, code), group in grouped.items():
@@ -64,20 +63,14 @@ def command_gofee(args) -> int:
             codes.append(
                 {
                     "code": code,
-                    "median_energy": _even_median(energies),
-                    "median_wall_s": _even_median(walls),
+                    "median_energy": str(_even_median(energies)),
+                    "median_wall_s": str(_even_median(walls)),
                     "n": len(group),
                     "successes": sum(item["success"] == "1" for item in group),
                 }
             )
         if not codes:
             continue
-        strongest = min(codes, key=lambda item: item["median_energy"])
-        caps[system] = {
-            "code": strongest["code"],
-            "median_wall_s": str(strongest["median_wall_s"]),
-            "median_energy": str(strongest["median_energy"]),
-        }
         competitors.extend(
             {
                 "code": item["code"],
@@ -97,9 +90,13 @@ def command_gofee(args) -> int:
         "gofee_rows": "absent",
         "launched": False,
         "measurement": False,
-        "status": "competitors_only",
-        "wall_cap": caps,
-        "wall_cap_meaning": "median wall of the competitor with the lowest median energy",
+        "cpu_model_id": "207",
+        "provenance": "verified-from-handoff",
+        "single_cpu_model": True,
+        "status": "incomplete",
+        "wall_cap": {},
+        "wall_cap_formed": False,
+        "wall_cap_meaning": "no wall cap; partial medians are not the equal-wall cap",
     }
     args.small_dir.mkdir(parents=True, exist_ok=True)
     (args.small_dir / "competitors.json").write_text(
@@ -216,8 +213,9 @@ def command_family(args) -> int:
         for arm in config["ensemble"]["arms"]:
             add("ensemble", system, arm, config["lj"]["systems"][system]["energy"], config["ensemble"]["index_count"], config["ensemble"]["budget"])
     for system in config["occupancy"]["systems"]:
-        add("occupancy", system, "shared", config["lj"]["systems"][system]["energy"], config["occupancy"]["index_count"], config["occupancy"]["budgets"][system])
-    add("occupancy", "lj38", "shared", config["lj"]["systems"]["lj38"]["energy"], 1, 400000, "calibration_absent")
+        budget = config["occupancy"]["budgets"][system]
+        state = "absent" if int(budget) <= 0 else "not_run"
+        add("occupancy", system, "shared", config["lj"]["systems"][system]["energy"], config["occupancy"]["index_count"], budget, state)
     args.small_dir.mkdir(parents=True, exist_ok=True)
     (args.small_dir / "families.json").write_text(
         json.dumps(rows, indent=2, sort_keys=True) + "\n",
@@ -293,9 +291,14 @@ def command_tables(args) -> int:
     gofee = _read_status(args.gofee_status)
     entropy = _read_status(args.entropy_status)
     water = _read_status(args.water_status)
-    if water.get("status") != "reproduced" or not water.get("measurement"):
-        print("water table requires a reproduced measurement", file=sys.stderr)
+    if water.get("status") not in {"reproduced", "verified-from-handoff"} or not water.get("measurement"):
+        print("water table requires a sealed handoff measurement", file=sys.stderr)
         return 2
+    water_label = (
+        "verified-from-handoff"
+        if water.get("status") == "reproduced" and not water.get("launched")
+        else water.get("status")
+    )
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
     families = json.loads(args.families_json.read_text(encoding="utf-8"))
@@ -308,7 +311,7 @@ def command_tables(args) -> int:
         },
         {
             "quantity": "status",
-            "value": water["status"],
+            "value": water_label,
         },
     ]
     _csv(out / "water.csv", water_rows)
@@ -320,16 +323,16 @@ def command_tables(args) -> int:
                 "median_energy": item["median_energy"],
                 "median_wall_s": item["median_wall_s"],
                 "n": item["n"],
-                "status": "committed_competitor",
+                "status": "verified-from-handoff",
                 "system": item["system"],
                 "method": item["code"],
             }
         )
-    for system, cap in gofee["wall_cap"].items():
+    for system in ("lj38", "lj75"):
         gofee_rows.append(
             {
                 "median_energy": "",
-                "median_wall_s": cap["median_wall_s"],
+                "median_wall_s": "",
                 "n": 0,
                 "status": "absent",
                 "system": system,
@@ -356,13 +359,46 @@ def command_tables(args) -> int:
     _svg_text(
         out / "water_gap.svg",
         "Water v7 paired median (anneal minus CREST)",
-        [f"median {water['median_s']} s", "status reproduced", "launched false"],
+        [f"median {water['median_s']} s", f"status {water_label}", "launched false"],
     )
     entropy_lines = [
         f"LJ{item['n']} {item['preset']} {item['arm']} par2 {item['par2']}"
         for item in entropy_records
     ]
     _svg_text(out / "entropy_par2.svg", "Entropy-temperature PAR2", entropy_lines)
+    board = json.loads(args.lj_board.read_text(encoding="utf-8"))
+    lj_rows = board.get("rows") or [
+        {
+            "calls": "",
+            "energy": "",
+            "hit": "",
+            "preset": "",
+            "seed": "",
+            "status": board.get("status", "absent"),
+            "system": "",
+        }
+    ]
+    _csv(out / "lj.csv", lj_rows)
+    _tex(out / "lj.tex", "LJ cells produced by lj_cell.", lj_rows)
+    input_rows = []
+    for label, path in (
+        ("entropy_t_per_seed", args.entropy_input_status),
+        ("reference_minima", args.reference_input_status),
+        ("lj150_budget", args.lj150_input_status),
+        ("gofee_equal_wall_cost_shares", args.gofee_input_status),
+        ("lj_occupancy_calibration", args.calibration_status),
+    ):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        input_rows.append(
+            {
+                "rule": label,
+                "status": payload.get("status", "absent"),
+                "measurement": payload.get("measurement"),
+                "launched": payload.get("launched"),
+            }
+        )
+    _csv(out / "inputs.csv", input_rows)
+    _tex(out / "inputs.tex", "Recorded inputs and fail-closed remainders.", input_rows)
     manifest_lines = []
     for path in sorted(out.iterdir(), key=lambda item: item.name):
         if path.name in {"SHA256SUMS", "MANIFEST.txt", "TERMINAL_OK", "hw.json", "archive.sha256", "status.json"}:
@@ -378,8 +414,9 @@ def command_tables(args) -> int:
         "launched": False,
         "measurement": True,
         "status": "sealed",
+        "lj_status": board.get("status", "absent"),
         "water_median_s": water["median_s"],
-        "water_status": water["status"],
+        "water_status": water_label,
     }
     _seal_dir(out, status, args, "paper", "tables", 0)
     return 0
@@ -413,6 +450,12 @@ def main() -> int:
     tables.add_argument("--entropy-status", type=Path, required=True)
     tables.add_argument("--entropy-summary", type=Path, required=True)
     tables.add_argument("--water-status", type=Path, required=True)
+    tables.add_argument("--lj-board", type=Path, required=True)
+    tables.add_argument("--entropy-input-status", type=Path, required=True)
+    tables.add_argument("--reference-input-status", type=Path, required=True)
+    tables.add_argument("--lj150-input-status", type=Path, required=True)
+    tables.add_argument("--gofee-input-status", type=Path, required=True)
+    tables.add_argument("--calibration-status", type=Path, required=True)
     tables.add_argument("--out-dir", type=Path, required=True)
 
     args = parser.parse_args()

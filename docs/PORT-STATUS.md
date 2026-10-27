@@ -1,8 +1,16 @@
 # Port status
 
-Knowledge base `docs/snakemake-kb` at `0be756ee`, on main `89552d8d`.
-Search cells stay closed until `handoff/anneal-repro-inputs/` is in the tree
-(`repro_inputs_ready: false`). A dry-run is not a measurement.
+Knowledge base `docs/snakemake-kb` at `0be756ee`, on main `89552d8d`, and on
+`origin/docs/snakemake-kb`. A paper number in this file is
+`produced-by-rule`, `verified-from-handoff`, or `absent`.
+
+`produced-by-rule` means this tree launched the command and sealed the
+parsed result. `verified-from-handoff` means a committed file's digest
+matched and the search was not launched again. Campaign seals that recompute
+a CSV still store status `reproduced` internally. That word is a CSV check,
+and the paper label for it is `verified-from-handoff`. `absent` means the
+run or the paper quantity is not in this tree. `repro_inputs_ready` stays
+false. A dry-run is not a measurement.
 
 ## Knowledge-base findings
 
@@ -26,163 +34,228 @@ Search cells stay closed until `handoff/anneal-repro-inputs/` is in the tree
 `https://github.com/HaoZeke/anneal` at
 `3381f5763f54a2eba142ac5d7eeed261bae57b28` (tree
 `6a04394260ce3a593b1927efda8b0f708c6d1375`). `anneal_runner` clones that
-commit and builds `lj_cluster_search` with `--features bank-rpc`. Cargo 1.88
-produced that example. Its sha256 is
+commit, applies `resources/patches/lj_cluster_search_derived.patch`, and
+builds `lj_cluster_search` with `--features bank-rpc`.
+
+The unpatched example of that commit is sha256
 `a75cc25553b01adf5c241d11b150eceafdc3036d50772d9656a7063b16c162da`.
-`water_hexamer` is not built: the `ira` feature needs `IRA_LIB_DIR`, which
-is not in this tree. Search rules do not call the built binary.
+Its allowlist accepts `rec` and has no `derived` token. `recommended` is
+not in the allowlist and panics. Tokens that turn on `budget_window` and
+`bayes_screen` leave `bayes_threshold` at 0.05, and the later unconditional
+assignments clear those two flags. `Config::derived` is recommended plus
+`budget_window`, `bayes_screen`, and
+`bayes_threshold = (R-S)/(2R-S) = 7/15` for screen 25 and relax 200.
+
+The patched binary is sha256
+`bcf3eee232de1be48a3bbab907f42f6cc2e0822295867741f8a313c2b396bc30`.
+`lj_cell` calls that binary for both presets. `recommended` maps to argv
+token `rec`. `derived` maps to token `derived`, and the patch restores
+`budget_window`, `bayes_screen`, and `bayes_threshold` after the
+`RELAX_STEPS` override. Recommended seed 2000 stdout matches the unpatched
+binary. The vendored snapshot pin stays
+`4e11d29b375fb31bbd50f9c396e9e3124e6075b2`. `hw.json` `anneal_commit` is
+that package pin. The measurement identity is `status.json` `binary_sha256`.
 
 The thin `anneal-3381f576.bundle` is not a build source. It remains in the
 water-v7 handoff because `SHA256SUMS` lists it. Parent `33d553a5` is not
 required.
 
-The vendored snapshot pin stays `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
 `anneal/scripts/elja_jcc_lj_ensemble.sh` no longer falls back to `$HOME`.
 The two campaign-source manifests record that edited file. The hard-LJ patch
 itself is unchanged.
 
-## How to read a seal
+## How a seal names the machine
 
-`reproduced` means the numbers were recomputed from a committed CSV and
-matched the lock. The search was not launched. `verified-from-handoff` means
-the file's digest matched and the numbers were not recomputed here.
-`absent` means the CSV or the run is not in this tree. `cli_recorded` is a
-command ledger with no result rows.
+Every seal's `hw.json` sets `machine` to `not paper machine` and records
+`cpu_model` (the model-name line) and `cpu_model_id` (the numeric `model`
+line). This host's model-name line is generic and its numeric model is 173.
+That is not a claim that the host is the paper machine. GOFEE, entropy, and
+LJ150 campaign rows are family 6 model 207. Those rows stay labeled 207 and
+are not mixed into a model 173 measurement.
 
-## Water table and figure
+## Recorded inputs
 
-| Cell | Rule | Seal | Status |
-| --- | --- | --- | --- |
-| Paired median (anneal minus CREST) | `repro_campaign_execution` `water-v7/water_v7_bootstrap` | `results/campaigns/water-v7/water_v7_bootstrap/` | reproduced |
-| Figure `water_gap.svg` | `paper_tables` | `results/paper/` | reproduced |
-| Window 1 (v6) | `repro_campaign_execution` `water-v7/water_v6_window` | `results/campaigns/water-v7/water_v6_window/` | verified-from-handoff |
-| Window 2 | `repro_campaign_execution` `water-v7/water_v7_window2` | `results/campaigns/water-v7/water_v7_window2/` | verified-from-handoff |
-| Window 3 | `repro_campaign_execution` `water-v7/water_v7_window3` | `results/campaigns/water-v7/water_v7_window3/` | verified-from-handoff |
-| v4 anneal | `repro_campaign_execution` `water-v7/water_v4_anneal` | `results/campaigns/water-v7/water_v4_anneal/` | absent |
-| v4 CREST | `repro_campaign_execution` `water-v7/water_v4_crest` | `results/campaigns/water-v7/water_v4_crest/` | absent |
-| v5 anneal | `repro_campaign_execution` `water-v7/water_v5_anneal` | `results/campaigns/water-v7/water_v5_anneal/` | absent |
-| v5 CREST | `repro_campaign_execution` `water-v7/water_v5_crest` | `results/campaigns/water-v7/water_v5_crest/` | absent |
-| Water-handoff LJ38 recommended CSV | `repro_campaign_execution` `water-v7/lj38_recommended` | `results/campaigns/water-v7/lj38_recommended/` | verified-from-handoff |
-| Water-handoff LJ75 recommended CSV | `repro_campaign_execution` `water-v7/lj75_recommended` | `results/campaigns/water-v7/lj75_recommended/` | verified-from-handoff |
-
-## LJ library boards
-
-These recompute hits, PAR-2, and the README median from the handoff CSV.
-The per-seed `lj_cell` rules are a different row and stay absent.
-
-v4 CSVs match that handoff's `SHA256SUMS`. v5's `SHA256SUMS` lists bundles
-only; each CSV is locked by its declared sha256.
+`paper-input-stubs` tip `97eec31da28372b5a8ff4029f32a9f5e27c6dc8c` on base
+`89552d8dc4d4ff6fd4a01309c5491ff4dda69630` names five rules and exits 2.
+Those names are implemented in `workflow/rules/paper_inputs.smk` and included
+from `workflow/Snakefile`. The bundle is not vendored. `equal_wall.py` is
+not vendored: the campaign script embeds a workspace path and a store path.
 
 | Cell | Rule | Seal | Status |
 | --- | --- | --- | --- |
-| v4 LJ38 recommended | `repro_campaign_execution` `lj-v4/v4_lj38_recommended` | `results/campaigns/lj-v4/v4_lj38_recommended/` | reproduced |
-| v4 LJ38 derived | `repro_campaign_execution` `lj-v4/v4_lj38_derived` | `results/campaigns/lj-v4/v4_lj38_derived/` | reproduced |
-| v4 LJ55 recommended | `repro_campaign_execution` `lj-v4/v4_lj55_recommended` | `results/campaigns/lj-v4/v4_lj55_recommended/` | reproduced |
-| v4 LJ55 derived | `repro_campaign_execution` `lj-v4/v4_lj55_derived` | `results/campaigns/lj-v4/v4_lj55_derived/` | reproduced |
-| v4 LJ75 recommended | `repro_campaign_execution` `lj-v4/v4_lj75_recommended` | `results/campaigns/lj-v4/v4_lj75_recommended/` | reproduced |
-| v4 LJ75 derived | `repro_campaign_execution` `lj-v4/v4_lj75_derived` | `results/campaigns/lj-v4/v4_lj75_derived/` | reproduced |
-| v4 LJ98 recommended | `repro_campaign_execution` `lj-v4/v4_lj98_recommended` | `results/campaigns/lj-v4/v4_lj98_recommended/` | reproduced |
-| v4 LJ98 derived | `repro_campaign_execution` `lj-v4/v4_lj98_derived` | `results/campaigns/lj-v4/v4_lj98_derived/` | reproduced |
-| v4 LJ150 recommended | `repro_campaign_execution` `lj-v4/v4_lj150_recommended` | `results/campaigns/lj-v4/v4_lj150_recommended/` | reproduced |
-| v4 LJ150 derived | `repro_campaign_execution` `lj-v4/v4_lj150_derived` | `results/campaigns/lj-v4/v4_lj150_derived/` | reproduced |
-| v5 LJ38 recommended | `repro_campaign_execution` `lj-v5/v5_lj38_recommended` | `results/campaigns/lj-v5/v5_lj38_recommended/` | reproduced |
-| v5 LJ38 derived | `repro_campaign_execution` `lj-v5/v5_lj38_derived` | `results/campaigns/lj-v5/v5_lj38_derived/` | reproduced |
-| v5 LJ55 recommended | `repro_campaign_execution` `lj-v5/v5_lj55_recommended` | `results/campaigns/lj-v5/v5_lj55_recommended/` | reproduced |
-| v5 LJ55 derived | `repro_campaign_execution` `lj-v5/v5_lj55_derived` | `results/campaigns/lj-v5/v5_lj55_derived/` | reproduced |
-| v5 LJ75 recommended | `repro_campaign_execution` `lj-v5/v5_lj75_recommended` | `results/campaigns/lj-v5/v5_lj75_recommended/` | reproduced |
-| v5 LJ75 derived | `repro_campaign_execution` `lj-v5/v5_lj75_derived` | `results/campaigns/lj-v5/v5_lj75_derived/` | reproduced |
-| v5 LJ98 recommended | `repro_campaign_execution` `lj-v5/v5_lj98_recommended` | `results/campaigns/lj-v5/v5_lj98_recommended/` | reproduced |
-| v5 LJ98 derived | `repro_campaign_execution` `lj-v5/v5_lj98_derived` | `results/campaigns/lj-v5/v5_lj98_derived/` | reproduced |
+| Entropy-T v1 and v2 per-seed CSVs | `entropy_t_per_seed` | `results/inputs/entropy-t/` | verified-from-handoff |
+| Reference minima (SW, Tersoff, Sutton-Chen) | `reference_minima` | `results/inputs/reference-minima/` | verified-from-handoff |
+| LJ38 census radius | `lj_occupancy_calibration` | `results/calibration/lj38-seal/` | produced-by-rule |
+| LJ150 wall cap | `lj150_budget` | `results/inputs/lj150-budget/` | absent |
+| GOFEE equal-wall cost shares | `gofee_equal_wall_cost_shares` | `results/inputs/gofee-equal-wall/` | absent |
 
-`lj_cell` for LJ13, LJ38, LJ55, LJ75, LJ98, LJ102, LJ104, and LJ150, each in
-`recommended` and `derived`, seals
-`results/lj/<system>/<preset>/seed-<seed>/` and is absent. LJ150's search
-budget is still unset.
+Entropy v2 tip `28dba7d87c4ce239644dbbffcbbe8f81c4f9aeb6`, stream `77c4f216`,
+requires `afe32030`. Its binary sha256
+`3975a57cda67847105a523b7592fa0452dfd7d7048d92d03b80ec811aa456647` is not in
+the handoff. Entropy v1 tip `971589eb25db0715047cf22673a783ee7b3a7625`,
+stream `5d59155e`, binary sha256
+`e9a8c9eedd0046f71d721340057b63508f71024fb7ac92a4055a117d548395bd`, is not
+present either. The recorded command is
+`ljrunner N SEED BUDGET REFERENCE 0.0001 PRESET ARM`. The seal checked 1728
+rows. The searches were not rerun. Both campaigns are CPU model 207.
+
+`lj_occupancy_calibration` runs
+`lj_census_calibration 38 200 3800000 0.01` from the deposited binary
+sha256 `eaf025d6e81d1076fd65a1ab155911007d599ab67c3716b12181e79cac073541`
+with `libira.so` sha256
+`c823944120a7d2cc536a23982fbefb7f75c6adef6d5689944405e1275453e583`
+(IRA upstream `4bb1319042d22181a7d86e342f809c055122865f`). The command does
+not read `lj38.points`. The regenerated radius is
+`6.29391953012823502e-5`, with 200 of 248 pairs accepted. That JSON is
+`results/calibration/lj38.json` and is an `ancient()` input of
+`occupancy_ensemble` for LJ38. The occupancy ensemble budget for LJ38 is 0,
+so the ensemble stays fail-closed.
+
+LJ150 copied rows use force-call budget 4000000, seeds 2000-2015, reference
+`-893.310258`, tolerance 0.001. `wall_seconds` is elapsed time. The 50900s
+figure in another record is not this cap. The cell is not launched. CPU
+model 207.
+
+GOFEE has no `gofee.csv`, no anneal rows, and no `gp_fit_s`, `relax_s`,
+`potential_s`, or `other_s`. No wall cap was formed. Partial medians are
+not the cap. LJ38 GMIN in that CSV is 100 rows, 98 successes, median wall
+20.690307985 s. LJ75 is 172 of 200 rows, 0 successes, median wall
+86.791086985 s. One CPU model, 207. `gofee_cell` stays fail-closed.
+
+## LJ search cells
+
+`lj_cell` launches the patched example for LJ38 (budget 400000, seeds
+2000-2071), LJ55 (1000000, 2000-2047), LJ75 (4000000, 2000-2199), and LJ98
+(4000000, 2000-2047), presets `recommended` and `derived`. The hit rule in
+the seal is best energy `<=` reference `+ 0.001`, recomputed from the
+printed 6-decimal best. The binary's own solved flag is not the paper hit.
+`lj_cluster_search` charges the full budget. v5 `force_count` is the
+early-stop ledger from `lj_gate`, so call counts differ when the energies
+agree. LJ13, LJ102, and LJ104 stay outside this matrix.
+
+All 736 `lj_cell` seals are `produced-by-rule`. Each `status.json` records binary
+sha256 `bcf3eee232de1be48a3bbab907f42f6cc2e0822295867741f8a313c2b396bc30`.
+Each `hw.json` says `not paper machine` and CPU model id 173.
+
+| System | Preset | N | Rule hits | v5 hits | Energy mismatches | Call mismatches | Hit mismatches |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| LJ38 | recommended | 72 | 72 | 72 | 72 | 72 | 0 |
+| LJ38 | derived | 72 | 72 | 72 | 72 | 72 | 0 |
+| LJ55 | recommended | 48 | 48 | 48 | 48 | 48 | 0 |
+| LJ55 | derived | 48 | 48 | 48 | 48 | 48 | 0 |
+| LJ75 | recommended | 200 | 198 | 200 | 200 | 200 | 2 |
+| LJ75 | derived | 200 | 200 | 200 | 200 | 200 | 0 |
+| LJ98 | recommended | 48 | 30 | 48 | 19 | 48 | 18 |
+| LJ98 | derived | 48 | 39 | 46 | 12 | 46 | 11 |
+
+Across the 736 rows: 671 energy mismatches, 734 call mismatches, 31 hit
+mismatches. `resources/lj-produced/board.json` lists every seed. The example
+charges the full budget, so the charged call count is the budget on these
+rows and v5 `force_count` is the early-stop ledger. The two rows whose call
+counts match are LJ98 derived seeds 2028 and 2047. Both spent 4000000 calls.
+Seed 2028 is a rule hit (`-543.665361`) and a v5 miss (`-542.204764`). Seed
+2047 is a rule hit (`-543.665361`) and a v5 miss (`-541.894959`).
+
+On LJ38, LJ55, and LJ75 the example's printed best is the deposited
+minimum whenever the seed hits, and v5 stopped at the first energy inside
+the 0.001 window. LJ38 recommended seed 2000 is the pattern: rule best
+`-173.928427`, calls 400000, calls to the printed crossing 609; v5 best
+`-173.927711`, force_count 478, force_to_hit 478; both hit. The two LJ75
+recommended hit mismatches are seeds 2030 and 2121. The rule best is
+`-396.282249` (miss). v5 hit inside the window (`-397.491516` and
+`-397.491687`).
+
+LJ98 recommended misses 18 seeds that v5 hit: 2000, 2002, 2003, 2007, 2012,
+2013, 2015, 2017, 2020, 2023, 2027, 2028, 2031, 2035, 2038, 2041, 2042, 2043.
+LJ98 derived misses 9 seeds that v5 hit: 2008, 2009, 2012, 2018, 2021, 2025,
+2033, 2037, 2046. The rule hit on derived seeds 2028 and 2047 is the other
+direction, above. `calls_to_hit` is set only when the example prints a
+crossed line. 472 hits have no such line, so that field is null there.
+
+`paper_tables` reads `resources/lj-produced/board.json`, which
+`workflow/scripts/compare_lj_v5.py` writes from the seals. Smoke does not
+schedule the 736 searches.
+
+## Water table
+
+`paper_tables` writes `results/paper/water.csv` from the sealed bootstrap.
+The paired median (anneal minus CREST) is `-0.2252945` s. The campaign seal
+status is `reproduced` with `launched` false. The paper label is
+`verified-from-handoff`.
+
+`water_anneal` and `water_crest` were not run. conda-forge linux-64 tblite
+0.7.0 `libtblite.so.0.7.0` is 2728688 bytes, sha256
+`5f46cbe0364f5a7d0f381713df03861b06d5d84b0fa63c57be029aab94361725`. The
+scored library is 7588192 bytes, sha256
+`75ae1d12707103da5f4af620156435fbd7c0b0adb105bab29d156e13ab9b6845` (commit
+`fa8a4416`). conda-forge CREST 3.0.2 `bin/crest` is 28173672 bytes, sha256
+`66d3faee7167569a163ef0a86559e52bb0682addd496c3048161c131f83f4814`
+(`hc15f34f_0`), and 28491864 bytes, sha256
+`16c5de4578000dfd8ea5758da9f5c497778be0dd7a6a1c1e8933030479d0e56e`
+(`h8876d29_1`). The scored stub is 109464 bytes, sha256
+`40713e2d961d13fd58a23bb5995f3677b4c274f51ce6860ab38ddf730198121f` (commit
+`af7eb992`). `libcrest.so` sha256
+`0781808e15a83a8a3495ad870652e4ac91f9879ae4b99edde2dc0ce001994366` and
+`libxtb_engine.so` sha256
+`750f755b32fc73f37c0eaff5fa6b1f7aea69b330893f5b93ebf7910a2b70fd63` are not
+in those packages. `water_hexamer` was not built. The scored binary in the
+handoff is 7344648 bytes, sha256
+`963822955120cdf10df179450d4f79cbcb7d33319a02625a9663c1d1412fdb88`.
+
+| Cell | Rule | Status |
+| --- | --- | --- |
+| Paired median (anneal minus CREST) | `paper_tables` from `water_v7_bootstrap` | verified-from-handoff |
+| Figure `water_gap.svg` | `paper_tables` | verified-from-handoff |
+| Windows 1, 2, and 3 | `repro_campaign_execution` | verified-from-handoff |
+| v4 and v5 anneal and CREST rows | `repro_campaign_execution` | absent |
+| `water_anneal` and `water_crest` for H2O6 | `water_anneal`, `water_crest` | absent |
 
 ## GMIN competitor rows
 
-The recorded command is `python gmin_run_one.py {tag} {n} {index} {budget} {datafile} {coordspec}`
-with `OMP_NUM_THREADS=1` and the wrapper's binary path
-`/tmp/gmin-2014/wales/GMIN/bin/GMIN`. That binary is not in this tree and is
-not launched. `competitor_cell` for gmin, csa, bcga, deaven_ho, pt, pa, and
-minima_hopping on LJ38 and LJ75 stays absent
-(`results/competitors/<method>/<system>/seed-<seed>/`).
+The Wales tarball `https://www-wales.ch.cam.ac.uk/svn.tar.bz2` is 122734880
+bytes and matches sha256
+`e1a870ddbe16bb805581ff13c5749297a959bb2478b2e9421ba9b607328d3ccd`. This
+image has no `gfortran`, so the wrapper's GMIN binary was not
+built. The wrapper requires a `{coordspec}` and the handoff has no coords
+file. `competitor_cell` stays fail-closed. No GMIN energy was invented.
 
-| Cell | Rule | Seal | Status |
-| --- | --- | --- | --- |
-| v4 LJ38 CSM | `repro_campaign_execution` `lj-v4/v4_gmin_lj38_csm` | `results/campaigns/lj-v4/v4_gmin_lj38_csm/` | reproduced |
-| v4 LJ38 core orbits | `repro_campaign_execution` `lj-v4/v4_gmin_lj38_sym` | `results/campaigns/lj-v4/v4_gmin_lj38_sym/` | reproduced |
-| v4 LJ75 core orbits | `repro_campaign_execution` `lj-v4/v4_gmin_lj75_sym` | `results/campaigns/lj-v4/v4_gmin_lj75_sym/` | reproduced |
-| v4 LJ98 core orbits | `repro_campaign_execution` `lj-v4/v4_gmin_lj98_sym` | `results/campaigns/lj-v4/v4_gmin_lj98_sym/` | reproduced |
-| v4 LJ150 core orbits | `repro_campaign_execution` `lj-v4/v4_gmin_lj150_sym` | `results/campaigns/lj-v4/v4_gmin_lj150_sym/` | reproduced |
-| v4 wrapper, data files, and CHAIN | `repro_campaign_execution` `lj-v4/v4_gmin_sources` | `results/campaigns/lj-v4/v4_gmin_sources/` | cli_recorded |
-| v5 wrapper and data files | `repro_campaign_execution` `lj-v5/v5_gmin_wrapper` | `results/campaigns/lj-v5/v5_gmin_wrapper/` | cli_recorded |
-| v5 GMIN result rows | none | none | absent |
+v4 GMIN CSVs that match their declared sha256 stay `verified-from-handoff`
+under `repro_campaign_execution`. The v4 and v5 wrapper seals are command
+ledgers (`cli_recorded` inside the campaign seal) and are not
+`produced-by-rule`. v5 has no GMIN result CSV.
 
-## GOFEE equal-wall table
+## Metals and the other closed families
 
-`gofee_summary` seals `results/gofee/summary/`. The competitor medians are
-verified-from-handoff. The GOFEE method rows are absent. `gofee_cell` seals
-`results/gofee/<system>/seed-<seed>/` and is absent.
+`reference_minima` records the measured energies, and `metal_cell` stays
+fail-closed because its search binary is empty.
 
-| Cell | Rule | Seal | Status |
-| --- | --- | --- | --- |
-| LJ38 GMIN median energy and wall | `gofee_summary` | `results/gofee/summary/` | verified-from-handoff |
-| LJ75 GMIN median energy and wall | `gofee_summary` | `results/gofee/summary/` | verified-from-handoff |
-| LJ38 GOFEE | `gofee_cell` | `results/gofee/lj38/seed-<seed>/` | absent |
-| LJ75 GOFEE | `gofee_cell` | `results/gofee/lj75/seed-<seed>/` | absent |
+| System | Energy | Reference file |
+| --- | --- | --- |
+| Si Stillinger-Weber, n=8 | -34.675827134138608 | `structures/sw/si-sw-diamond-8.xyz` |
+| Si Tersoff, n=8 | -37.036760101644866 | `structures/tersoff/si-diamond-8.xyz` |
+| Pt Sutton-Chen, n=38 | -200.65532816259454 | `structures/sutton-chen/pt38-sc.xyz` |
+| Au Sutton-Chen, n=38 | -129.42992049533953 | `structures/sutton-chen/au38-sc.xyz` |
 
-## Entropy-temperature table and figure
+The reference seal also records Pt75 `-405.21486898438894`, Au75
+`-261.37819890673518`, and carbon Tersoff `-58.964113677955524`. Carbon is
+not a second config system. Binary sha256 values are SW
+`1af2584e2faffce5519f294d18897a8ad94324b8fecd9aae319a63b99b55db83`, Tersoff
+`c837b01554162d0ae94f12458e1da2c6186f6b4e5a00b79f2669dcdeac9fa7b7`, and
+Sutton-Chen
+`bc0ee352e7a47ac5da56e1a22bb9da91f346417b2459722289a6a0f1f87e7818`.
 
-`entropy_summary` seals `results/entropy/summary/` with status
-`committed_aggregate` and `per_seed_csv: reproduced`. The per-seed campaign
-recomputed hits and PAR-2 for all 16 CSVs against `summary.json`. The
-entropy handoff `SHA256SUMS` lists bundles only. `entropy_cell` is the
-unlaunched search and stays absent (`results/entropy/<system>/<preset>/<arm>/seed-<seed>/`).
+Morse, surfaces, ablation, the LJ ensemble, and the occupancy ensemble are
+`absent`. LJ75 and LJ98 occupancy calibrations remain the handed-off
+`results_jcc/calibration` files and were not regenerated.
 
-| Cell | Rule | Seal | Status |
-| --- | --- | --- | --- |
-| LJ38 recommended fixed | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ38 recommended entropy | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ38 derived fixed | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ38 derived entropy | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ55 recommended fixed | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ55 recommended entropy | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ55 derived fixed | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ55 derived entropy | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ75 recommended fixed | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ75 recommended entropy | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ75 derived fixed | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ75 derived entropy | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ98 recommended fixed | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ98 recommended entropy | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ98 derived fixed | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| LJ98 derived entropy | `repro_campaign_execution` `entropy-T-v2/per_seed` | `results/campaigns/entropy-T-v2/per_seed/` | reproduced |
-| Figure `entropy_par2.svg` | `paper_tables` | `results/paper/` | reproduced |
+## Library boards from handed-off CSVs
 
-## Other search cells
-
-All of these exit closed. `family_status` seals `results/status/` with
-`not_run`.
-
-| Cell | Rule | Seal | Status |
-| --- | --- | --- | --- |
-| Morse rho 6, 10, 14 at N 38, 55, 75 | `morse_cell` | `results/morse/rho-<rho>/n<size>/seed-<seed>/` | absent |
-| Metals Si Stillinger-Weber, Si Tersoff, Pt Sutton-Chen, Au Sutton-Chen | `metal_cell` | `results/metals/<system>/seed-<seed>/` | absent |
-| Surfaces CuH2 slab, CuH2 FCC slab, CuH2 tiny, Au(gxy), Au(gxy) A408 | `surface_cell` | `results/surfaces/<slab>/<adsorbate>/seed-<seed>/` | absent |
-| Molecular H2O2, H2O4, H2O6, anneal and CREST | `water_anneal`, `water_crest` | `results/molecular/<system>/<kind>/ensemble-<index>/` | absent |
-| Ablation `CATALOG_HISTO_SCREEN` on and off, LJ75 | `ablation` | `results/ablation/CATALOG_HISTO_SCREEN/lj75/<arm>/index-<index>/` | absent |
-| Ensemble shared and control for LJ75, LJ98, LJ102, LJ104 | `lj_ensemble` | `results/ensemble/<system>/<arm>/index-<index>/` | absent |
-| Occupancy LJ75 and LJ98 | `occupancy_ensemble` | `results/occupancy/<system>/index-<index>/` | absent |
-| Occupancy LJ38 | `family_status` | `results/status/` | absent (`calibration_absent`; no calibration JSON) |
+v4 and v5 LJ boards, and the entropy per-seed campaign under
+`resources/campaigns/entropy-T-v2`, recompute hits and PAR-2 from committed
+CSVs. Their paper label is `verified-from-handoff`. They are not the
+`lj_cell` rows above.
 
 ## CUTEst and SOTA figures
 
-The rules exist. Smoke does not execute them, and this port has not produced
-their seals.
-
-| Cell | Rule | Seal | Status |
-| --- | --- | --- | --- |
-| CUTEst performance, data, and Pareto figures | `cutest_figures` | `results/figures/cutest_performance_profile.png`, `cutest_data_profile.png`, `cutest_pareto.png` | absent |
-| CUTEst summary | `cutest_summary` | `results/cutest_summary.csv` | absent |
-| SOTA table (csv, org, tex) and summary | `sota_table`, `sota_summary` | `results/sota_table.csv`, `results/sota_summary.txt` | absent |
+`cutest_figures`, `cutest_summary`, `sota_table`, and `sota_summary` exist.
+Smoke does not execute them. Their seals are `absent`.

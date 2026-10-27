@@ -4,6 +4,7 @@
 rule anneal_runner:
     input:
         "workflow/scripts/fetch_anneal_source.py",
+        "resources/patches/lj_cluster_search_derived.patch",
     output:
         f"{RESULTS}/anneal-source/SOURCE.txt",
     log:
@@ -22,6 +23,7 @@ rule anneal_runner:
             " --url {params.url} --commit {params.commit}"
             " --dest {RESULTS}/src/anneal"
             " --target-dir {RESULTS}/anneal-target"
+            " --patch resources/patches/lj_cluster_search_derived.patch"
             " --stamp {output}"
             " > {log} 2>&1"
         )

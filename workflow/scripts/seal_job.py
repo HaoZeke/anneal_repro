@@ -55,20 +55,33 @@ def refuse_unsafe(root: Path) -> None:
             raise SystemExit(f"refusing symlink: {path}")
 
 
-def cpu_model() -> str:
-    """First unique model name. This is not a nodename."""
+def _cpuinfo_lines() -> list[str]:
     try:
         text = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return "unknown"
+        return []
+    return text.splitlines()
+
+
+def cpu_model() -> str:
+    """First unique model name. This is not a nodename."""
     seen: list[str] = []
-    for line in text.splitlines():
+    for line in _cpuinfo_lines():
         if not line.lower().startswith("model name"):
             continue
         value = line.split(":", 1)[1].strip()
         if value and value not in seen:
             seen.append(value)
     return seen[0] if seen else "unknown"
+
+
+def cpu_model_id() -> str:
+    """Numeric model field. A generic model name is not the paper machine."""
+    for line in _cpuinfo_lines():
+        key, _, value = line.partition(":")
+        if key.strip().lower() == "model":
+            return value.strip() or "unknown"
+    return "unknown"
 
 
 def snakemake_version() -> str:
@@ -204,6 +217,8 @@ def job_fields(
         "budget": budget,
         "config_sha256": _sha256_file(config_path),
         "cpu_model": cpu_model(),
+        "cpu_model_id": cpu_model_id(),
+        "machine": "not paper machine",
         "mem_mb": mem_mb,
         "mechanism": mechanism,
         "method": method,

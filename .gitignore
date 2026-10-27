@@ -6,6 +6,7 @@
 
 # Generated outputs
 /results/
+/config/lj-run.yaml
 /dist/
 *.tar.xz
 *.tar.xz.sha256

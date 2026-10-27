@@ -1,0 +1,81 @@
+schema: 1
+rule: gofee_equal_wall_cost_shares
+status: incomplete
+owned_by_another_run: true
+must_not_mix_cpu_models: true
+rerun: false
+reason: no gofee.csv, no anneal competitor rows, LJ75 GMIN has 172 of 200 starts
+wall_cap_formed: false
+acquisition_timer: false
+clocks_defined_by_script:
+  - gp_fit_s
+  - relax_s
+  - potential_s
+  - other_s
+other_s: wall_s - gp_fit_s - relax_s - potential_s
+nstart:
+  lj38: 100
+  lj75: 200
+gmin_seed: 20261018 + index
+gmin_caps:
+  lj38: 2000000
+  lj75: 1000000
+anneal_arms:
+  - recommended
+  - communicating
+anneal_budget: 400000
+anneal_rows: 0
+gofee_seed: 314159 + index
+window: 0.001
+references:
+  lj38: -173.928427
+  lj75: -397.492331
+partial_medians_are_not_the_cap: true
+lj38_gmin:
+  rows: 100
+  successes: 98
+  median_wall_s: 20.690307985
+  min_wall_s: 1.114665094
+  max_wall_s: 150.2577616
+lj75_gmin:
+  rows: 172
+  successes: 0
+  missing_indices:
+    - 171
+    - 172
+    - 173
+    - 174
+    - 176
+    - 177
+    - 178
+    - 179
+    - 180
+    - 181
+    - 182
+    - 183
+    - 184
+    - 185
+    - 186
+    - 187
+    - 188
+    - 189
+    - 190
+    - 191
+    - 192
+    - 193
+    - 194
+    - 195
+    - 196
+    - 197
+    - 198
+    - 199
+  median_wall_s: 86.79108698499999
+  min_wall_s: 37.65594936
+  max_wall_s: 97.97857247
+  energy_min: -396.2822416
+  energy_max: -396.1262536
+  force_calls: 1000000
+hardware_file: hardware.json
+hardware_model: 207
+packaged_on_model: 173
+same_hardware_cap: false

@@ -1,0 +1,42 @@
+--- a/examples/lj_cluster_search.rs
++++ b/examples/lj_cluster_search.rs
+@@ -75,6 +75,7 @@
+                 // can be reproduced by the command line that produced them.
+                 "base"
+                     | "rec"
++                    | "derived"
+                     | "askmc"
+                     | "shape"
+                     | "bfwt"
+@@ -1690,7 +1691,10 @@
+         .get(4)
+         .map(|v| v.split(',').collect())
+         .unwrap_or_default();
+-    let mut cfg = if named.iter().any(|o| *o == "comm" || *o == "communicating") {
++    let mut cfg = if named.iter().any(|o| *o == "derived") {
++        println!("  derived configuration");
++        Config::derived(n)
++    } else if named.iter().any(|o| *o == "comm" || *o == "communicating") {
+         println!("  communicating configuration");
+         Config::communicating(n)
+     } else if named.iter().any(|o| *o == "rec" || *o == "recommended") {
+@@ -2015,6 +2019,19 @@
+         cfg.relax_steps = k;
+         println!("  relax steps {k}");
+     }
++    // The token assignments above clear budget_window and bayes_screen when
++    // those names are absent. Config::derived is recommended plus those two
++    // flags and the cost-asymmetric threshold, so put the three back after
++    // the step counts are final. The unpatched example accepts no derived
++    // token, and `bayes` alone leaves the threshold at its 0.05 default.
++    if named.iter().any(|o| *o == "derived") {
++        cfg.budget_window = true;
++        cfg.bayes_screen = true;
++        cfg.bayes_threshold = anneal_core::screen::cost_asymmetric_threshold(
++            cfg.screen_steps,
++            cfg.relax_steps,
++        );
++    }
+     if let Ok(v) = std::env::var("SCREEN_MARGIN")
+         && let Ok(m) = v.parse::<f64>()
+     {

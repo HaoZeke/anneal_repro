@@ -24,13 +24,14 @@ rule lj_cell:
         runtime=1440,
     params:
         configs=CONFIG_ARGS,
+        launch=LAUNCH_CONFIG,
     run:
         shell(
             "python -m workflow.scripts.cells --family lj"
             " --system {wildcards.system} --preset {wildcards.preset} --seed {wildcards.seed}"
             " --small-dir $(dirname {output.sha256})"
             " --mem-mb {resources.mem_mb} --runtime-min {resources.runtime}"
-            " {params.configs} > {log} 2>&1"
+            " {params.configs} {params.launch} > {log} 2>&1"
         )
 
 

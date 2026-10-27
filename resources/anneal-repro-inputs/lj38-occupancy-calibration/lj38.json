@@ -1,0 +1,18 @@
+{
+  "artifact_schema_version": 1,
+  "system": "lj38",
+  "signature_digest": "3eca1eff13e76455f08b747bc44d16c7cec151c3bd20b6a12226f845ae040ee5",
+  "descriptor_schema": {"schema":"anneal-universal-pes","version":2,"hyperparameters":{"blocks":"pair-radial@2.5,6;three-body-angular@3,6;graph-topology@6;invariant-soap@3,6;invariant-ace-nu3@3,6;chiral-moment@3,6","geometry":"finite;length-scale=1","normalization":"contractive-l2-unit-v2"},"species_channels":[18]},
+  "source_policy": "seeded-random-cluster-quench-v1",
+  "source_density": 6.99999999999999956e-1,
+  "source_min_separation": 8.49999999999999978e-1,
+  "pair_count": 200,
+  "identity_contract": {"energy_abs_tolerance": 1e-7,"gradient_norm_tolerance": 1e-5,"ira_distance_tolerance": 1e-4},
+  "attempt_count": 248,
+  "source_rejections": 18,
+  "quench_rejections": 0,
+  "identity_rejections": 30,
+  "base_seed": 3800000,
+  "perturbation_sigma": 1.00000000000000002e-2,
+  "two_sample_calibration": {"same_tail": 2.16629351691448827e-7, "distinct_tail": 1.82862676467555087e-2, "census_radius": 6.29391953012823502e-5, "same_count": 200, "distinct_count": 200, "distinct_rule": "energy_abs_difference>1e-7"}
+}

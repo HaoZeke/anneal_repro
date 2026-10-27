@@ -19,8 +19,15 @@ repro_campaigns:
 lj:
   potential: rgpot
   binary: ""
+  # Patched example of 3381f576. The unpatched binary
+  # a75cc25553b01adf5c241d11b150eceafdc3036d50772d9656a7063b16c162da
+  # accepts rec and has no derived token.
+  binary_sha256: bcf3eee232de1be48a3bbab907f42f6cc2e0822295867741f8a313c2b396bc30
+  unpatched_binary_sha256: a75cc25553b01adf5c241d11b150eceafdc3036d50772d9656a7063b16c162da
+  produced_board: resources/lj-produced/board.json
   tolerance: 0.001
   presets: [recommended, derived]
+  launch_systems: [lj38, lj55, lj75, lj98]
   systems:
     lj13:
       n: 13
@@ -44,7 +51,7 @@ lj:
       n: 75
       energy: -397.492331
       seed_first: 2000
-      seed_count: 48
+      seed_count: 200
       budget: 4000000
     lj98:
       n: 98
@@ -67,10 +74,10 @@ lj:
     lj150:
       n: 150
       energy: -893.310258
-      seed_first: 0
-      seed_count: 8
+      seed_first: 2000
+      seed_count: 16
       budget: 0
-      budget_status: unset_in_handoff
+      budget_status: partial
 
 morse:
   potential: rgpot
@@ -104,20 +111,24 @@ metals:
   systems:
     si_sw:
       potential_name: stillinger_weber
-      reference: ""
-      energy: null
+      reference: resources/anneal-repro-inputs/reference-minima/structures/sw/si-sw-diamond-8.xyz
+      energy: "-34.675827134138608"
+      n: 8
     si_tersoff:
       potential_name: tersoff
-      reference: ""
-      energy: null
+      reference: resources/anneal-repro-inputs/reference-minima/structures/tersoff/si-diamond-8.xyz
+      energy: "-37.036760101644866"
+      n: 8
     pt_sc:
       potential_name: sutton_chen
-      reference: ""
-      energy: null
+      reference: resources/anneal-repro-inputs/reference-minima/structures/sutton-chen/pt38-sc.xyz
+      energy: "-200.65532816259454"
+      n: 38
     au_sc:
       potential_name: sutton_chen
-      reference: ""
-      energy: null
+      reference: resources/anneal-repro-inputs/reference-minima/structures/sutton-chen/au38-sc.xyz
+      energy: "-129.42992049533953"
+      n: 38
 
 surfaces:
   potential: rgpot
@@ -147,6 +158,21 @@ molecular:
   potential: rgpot
   anneal_binary: ""
   crest_binary: ""
+  # conda-forge has the version numbers and not the pinned bytes.
+  # linux-64 tblite 0.7.0 libtblite.so.0.7.0 is 2728688 bytes,
+  # sha256 5f46cbe0364f5a7d0f381713df03861b06d5d84b0fa63c57be029aab94361725.
+  # The scored library is 7588192 bytes,
+  # sha256 75ae1d12707103da5f4af620156435fbd7c0b0adb105bab29d156e13ab9b6845.
+  # crest 3.0.2 hc15f34f_0 is 28173672 bytes,
+  # sha256 66d3faee7167569a163ef0a86559e52bb0682addd496c3048161c131f83f4814.
+  # crest 3.0.2 h8876d29_1 is 28491864 bytes,
+  # sha256 16c5de4578000dfd8ea5758da9f5c497778be0dd7a6a1c1e8933030479d0e56e.
+  # The scored stub is 109464 bytes,
+  # sha256 40713e2d961d13fd58a23bb5995f3677b4c274f51ce6860ab38ddf730198121f.
+  # libcrest.so 0781808e15a83a8a3495ad870652e4ac91f9879ae4b99edde2dc0ce001994366
+  # and libxtb_engine.so 750f755b32fc73f37c0eaff5fa6b1f7aea69b330893f5b93ebf7910a2b70fd63
+  # are not in those packages. water_anneal and water_crest stay closed.
+  closed_reason: "tblite 0.7.0 and CREST 3.0.2 on conda-forge do not match the pinned library and stub hashes, so water_anneal and water_crest stay fail-closed"
   seed_first: 0
   ensemble_count: 24
   budget: 400000
@@ -217,7 +243,7 @@ competitors:
   methods:
     - name: gmin
       binary: ""
-      note: "gmin_run_one.py is the ledger wrapper recorded on the lj-v4 and lj-v5 campaign seals. The GMIN binary is not in this tree, so competitor_cell stays closed."
+      note: "gmin_run_one.py is the ledger wrapper. The Wales svn tarball matches e1a870ddbe16bb805581ff13c5749297a959bb2478b2e9421ba9b607328d3ccd. gfortran is absent here, so bin/GMIN was not built, and no coordspec file is in the handoff. competitor_cell stays fail-closed."
     - name: csa
       binary: ""
       note: "anneal exposes csa_cluster from the LJ examples. No built CLI is in this tree."
@@ -257,17 +283,20 @@ ensemble:
 
 occupancy:
   potential: rgpot
-  # lj38 is omitted: its calibration JSON is not in this tree.
-  systems: [lj75, lj98]
+  # LJ38 takes the calibration rule output. The ensemble itself is not launched.
+  systems: [lj38, lj75, lj98]
   index_count: 1
   mem_mb: 0
   budgets:
+    lj38: 0
     lj75: 4000000
     lj98: 4000000
   seed_bases:
+    lj38: 0
     lj75: 2100000
     lj98: 2200000
   calibration:
+    lj38: results/calibration/lj38.json
     lj75: results_jcc/calibration/lj75.json
     lj98: results_jcc/calibration/lj98.json
   source_tree: ""

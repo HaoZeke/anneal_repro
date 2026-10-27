@@ -39,6 +39,28 @@ def test_vendor_pin_reads_the_subrepo_commit():
     assert commit == "4e11d29b375fb31bbd50f9c396e9e3124e6075b2"
 
 
+def test_an_allowed_launch_is_not_stopped_by_the_handoff_gate():
+    reason = block_reason(
+        {
+            "inputs_ready": False,
+            "launch_allowed": True,
+            "potential": "rgpot",
+            "binary": "",
+            "budget": 10,
+            "out_root": "results/raw",
+        }
+    )
+    assert reason == "rgpot binary is not configured"
+
+
+def test_calibration_rule_does_not_read_the_point_file():
+    text = (ROOT / "workflow" / "rules" / "paper_inputs.smk").read_text(encoding="utf-8")
+    rule = text.split("rule lj_occupancy_calibration:", 1)[1].split("rule ", 1)[0]
+    assert "lj38.points" not in rule
+    script = (ROOT / "workflow" / "scripts" / "lj_occupancy_calibration.py").read_text(encoding="utf-8")
+    assert "lj38.points" not in script.split("def main", 1)[1]
+
+
 def test_closed_inputs_stop_before_the_binary_check():
     reason = block_reason(
         {

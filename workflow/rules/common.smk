@@ -115,6 +115,11 @@ def _config_path(path):
 
 CONFIG_FILES = [_config_path(path) for path in workflow.configfiles]
 CONFIG_ARGS = " ".join(f"--configfile {path}" for path in CONFIG_FILES)
+# A gitignored overlay, when present, is last so it can open a local launch.
+_LAUNCH_OVERLAY = Path("config/lj-run.yaml")
+LAUNCH_CONFIG = (
+    f"--configfile {_LAUNCH_OVERLAY.as_posix()}" if _LAUNCH_OVERLAY.is_file() else ""
+)
 
 
 def active_count(count):
@@ -166,6 +171,18 @@ def campaign_seal_paths():
         f"{RESULTS}/campaigns/{item['campaign']}/{item['execution']}/SHA256SUMS"
         for item in config["campaign_pairs"]
     ]
+
+
+def lj_paper_paths():
+    paths = []
+    launch = set(config["lj"].get("launch_systems") or [])
+    for system, block in config["lj"]["systems"].items():
+        if system not in launch:
+            continue
+        for preset in config["lj"]["presets"]:
+            for seed in seed_values(block["seed_first"], block["seed_count"]):
+                paths.append(f"{RESULTS}/lj/{system}/{preset}/seed-{seed}/SHA256SUMS")
+    return paths
 
 
 def lj_seal_paths():
@@ -311,6 +328,11 @@ def paper_committed_targets():
         f"{RESULTS}/status/SHA256SUMS",
         f"{RESULTS}/gofee/summary/SHA256SUMS",
         f"{RESULTS}/entropy/summary/SHA256SUMS",
+        f"{RESULTS}/inputs/entropy-t/SHA256SUMS",
+        f"{RESULTS}/inputs/reference-minima/SHA256SUMS",
+        f"{RESULTS}/inputs/lj150-budget/SHA256SUMS",
+        f"{RESULTS}/inputs/gofee-equal-wall/SHA256SUMS",
+        f"{RESULTS}/calibration/lj38-seal/SHA256SUMS",
         f"{RESULTS}/paper/SHA256SUMS",
         f"{RESULTS}/paper/MANIFEST.txt",
     ]

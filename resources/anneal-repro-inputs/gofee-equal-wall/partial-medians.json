@@ -1,0 +1,68 @@
+{
+  "budgets_json_present": false,
+  "codes": [
+    "GMIN"
+  ],
+  "conflict_csv_bytes_equal_competitors": true,
+  "gofee_csv_present": false,
+  "groups": {
+    "lj38/GMIN/bh": {
+      "errors": 0,
+      "index_max": 99,
+      "index_min": 0,
+      "max_wall_s": 150.2577616,
+      "median_wall_s": 20.690307985,
+      "min_wall_s": 1.114665094,
+      "missing_indices_against_nstart": [],
+      "rows": 100,
+      "rows_without_error": 100,
+      "successes": 98
+    },
+    "lj75/GMIN/bh": {
+      "errors": 0,
+      "index_max": 175,
+      "index_min": 0,
+      "max_wall_s": 97.97857247,
+      "median_wall_s": 86.79108698499999,
+      "min_wall_s": 37.65594936,
+      "missing_indices_against_nstart": [
+        171,
+        172,
+        173,
+        174,
+        176,
+        177,
+        178,
+        179,
+        180,
+        181,
+        182,
+        183,
+        184,
+        185,
+        186,
+        187,
+        188,
+        189,
+        190,
+        191,
+        192,
+        193,
+        194,
+        195,
+        196,
+        197,
+        198,
+        199
+      ],
+      "rows": 172,
+      "rows_without_error": 172,
+      "successes": 0
+    }
+  },
+  "rows": 272,
+  "systems": [
+    "lj38",
+    "lj75"
+  ]
+}
