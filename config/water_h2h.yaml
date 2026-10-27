@@ -1,0 +1,51 @@
+anneal_dir: anneal
+anneal_commit: 3b1bc3ad00b53efdfb0e1ba9ba1faa41f8750763
+results_dir: results/water-h2h-v12
+out_root: results/water-h2h-out
+source_tree: anneal
+crest_bin: CREST_BIN
+water:
+  start_xyz: inputs/water.xyz
+  binary: target/release/examples/water_hexamer
+  isomer_dir: ISOMER_DIR
+  xtb_engine: XTB_ENGINE
+  ld_library_path: LD_LIBRARY_PATH
+  tblite_build: fa8a4416e8fe093d0075bc10ac875494c2a449a9
+  libcrest: LIBCREST
+  libtblite: LIBTBLITE
+  libira: LIBIRA
+  budget: 4000
+  gate_A: 0.784715
+  seeds:
+    - 0
+    - 1
+    - 2
+    - 3
+    - 4
+    - 5
+    - 6
+    - 7
+    - 8
+    - 9
+    - 10
+    - 11
+    - 12
+    - 13
+    - 14
+    - 15
+    - 16
+    - 17
+    - 18
+    - 19
+    - 20
+    - 21
+    - 22
+    - 23
+    - 24
+    - 25
+    - 26
+    - 27
+    - 28
+    - 29
+    - 30
+    - 31

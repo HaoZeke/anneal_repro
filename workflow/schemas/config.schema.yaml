@@ -1,0 +1,88 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+type: object
+additionalProperties: false
+required:
+  - anneal_dir
+  - anneal_commit
+  - results_dir
+  - out_root
+  - source_tree
+  - crest_bin
+  - water
+properties:
+  anneal_dir:
+    type: string
+    minLength: 1
+  anneal_commit:
+    type: string
+    pattern: "^[0-9a-f]{40}$"
+    description: Git object name of the anneal commit that built water_hexamer.
+  results_dir:
+    type: string
+    minLength: 1
+  out_root:
+    type: string
+    minLength: 1
+    description: Output directory. A relative path is resolved from the working directory. No default.
+  source_tree:
+    type: string
+    minLength: 1
+  crest_bin:
+    type: string
+    minLength: 1
+  water:
+    type: object
+    additionalProperties: false
+    required:
+      - start_xyz
+      - binary
+      - isomer_dir
+      - xtb_engine
+      - ld_library_path
+      - tblite_build
+      - libcrest
+      - libtblite
+      - libira
+      - budget
+      - gate_A
+      - seeds
+    properties:
+      start_xyz:
+        type: string
+        minLength: 1
+      binary:
+        type: string
+        minLength: 1
+      isomer_dir:
+        type: string
+        minLength: 1
+      xtb_engine:
+        type: string
+        minLength: 1
+      ld_library_path:
+        type: string
+        minLength: 1
+      tblite_build:
+        type: string
+        pattern: "^[0-9a-f]{40}$"
+      libcrest:
+        type: string
+        minLength: 1
+      libtblite:
+        type: string
+        minLength: 1
+      libira:
+        type: string
+        minLength: 1
+      budget:
+        type: integer
+        minimum: 1
+      gate_A:
+        type: number
+        exclusiveMinimum: 0
+      seeds:
+        type: array
+        minItems: 1
+        items:
+          type: integer
+          minimum: 0
