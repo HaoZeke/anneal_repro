@@ -1,0 +1,461 @@
+--- a/src/methods/cluster_hopping.rs
++++ b/src/methods/cluster_hopping.rs
+@@ -710,6 +710,15 @@
+         self.spent
+     }
+ 
++    /// Adds charged evaluations on top of the budget the ledger was created with.
++    ///
++    /// The water driver's external answer polish is not part of the hop.
++    /// Nothing in the search calls this, so an unset polish leaves the
++    /// budget the ledger was created with.
++    pub fn grant(&mut self, extra: usize) {
++        self.budget = self.budget.saturating_add(extra);
++    }
++
+     /// Record one charged relaxation after its caller-owned convergence check.
+     ///
+     /// `gradient` is fresh validated evidence. Its absence classifies the
+--- a/examples/water_hexamer.rs
++++ b/examples/water_hexamer.rs
+@@ -36,8 +36,10 @@
+     sorted_oxygen_distances, water_groups, water_species,
+ };
+ use anneal_core::methods::cluster_hopping::{
+-    CheckpointAction, Config, Ledger, MoveLibrary, QuenchStatus, repack_rigid_groups,
++    CheckpointAction, Config, Ledger, MoveLibrary, Outcome, QuenchStatus, OVERLAP_SEPARATION,
++    repack_rigid_groups, structure_is_sane,
+ };
++use anneal_core::methods::cluster_search::RelaxStats;
+ use anneal_core::methods::cluster_search::{search_from, search_from_with_checkpoint};
+ use eindir_core::gradient::{DifferentiableObjective, Gradient};
+ use eindir_core::{Bounds, Objective};
+@@ -214,6 +216,45 @@
+     );
+ }
+ 
++fn campaign_budget(engine: &str, smoke: bool) -> usize {
++    if smoke {
++        return SMOKE_BUDGET;
++    }
++    if let Ok(text) = std::env::var("WATER_FORCE_BUDGET") {
++        let budget: usize = text
++            .parse()
++            .unwrap_or_else(|error| panic!("WATER_FORCE_BUDGET {text:?}: {error}"));
++        assert!(budget > 0, "WATER_FORCE_BUDGET must be positive");
++        return budget;
++    }
++    match engine {
++        "gfn2" => GFN2_HEXAMER_BUDGET,
++        "pbe" => PBE_HEXAMER_BUDGET,
++        "petmad" => PETMAD_HEXAMER_BUDGET,
++        other => panic!("unknown engine {other}"),
++    }
++}
++
++fn seed_block(smoke: bool) -> (u64, u64) {
++    if smoke {
++        return (WATER_HEXAMER_SEED_START, 1);
++    }
++    let first = match std::env::var("WATER_SEED_FIRST") {
++        Ok(text) => text
++            .parse()
++            .unwrap_or_else(|error| panic!("WATER_SEED_FIRST {text:?}: {error}")),
++        Err(_) => WATER_HEXAMER_SEED_START,
++    };
++    let count = match std::env::var("WATER_SEED_COUNT") {
++        Ok(text) => text
++            .parse()
++            .unwrap_or_else(|error| panic!("WATER_SEED_COUNT {text:?}: {error}")),
++        Err(_) => WATER_HEXAMER_SEED_COUNT,
++    };
++    assert!(count > 0, "WATER_SEED_COUNT must be positive");
++    (first, count)
++}
++
+ fn run_arm(engine: &str, arm_name: &str, smoke: bool) -> String {
+     let arm = match arm_name {
+         "recommended" => WaterSearchArm::Recommended,
+@@ -222,18 +263,8 @@
+         "good_turing" => WaterSearchArm::GoodTuring,
+         other => panic!("unknown arm {other}"),
+     };
+-    let budget = if smoke {
+-        SMOKE_BUDGET
+-    } else {
+-        match engine {
+-            "gfn2" => GFN2_HEXAMER_BUDGET,
+-            "pbe" => PBE_HEXAMER_BUDGET,
+-            "petmad" => PETMAD_HEXAMER_BUDGET,
+-            other => panic!("unknown engine {other}"),
+-        }
+-    };
+-    let seed0 = WATER_HEXAMER_SEED_START;
+-    let seeds = if smoke { 1 } else { WATER_HEXAMER_SEED_COUNT };
++    let budget = campaign_budget(engine, smoke);
++    let (seed0, seeds) = seed_block(smoke);
+     let mut text = String::new();
+     text.push_str(&format!(
+         "\nengine: {engine}\narm: {arm_name}\nbudget: {budget}\nseeds: {seed0}..{}\n",
+@@ -292,13 +323,28 @@
+     text.push_str(&evaluate_references(&objective, &references));
+     let template = reference_coordinates(WATER_HEXAMER_MOLECULES).expect("template");
+     for seed in seed0..seed0 + seeds {
+-        let mut rng = StdRng::seed_from_u64(seed);
+-        let start = repack_rigid_groups(
+-            ArrayView1::from(&template),
+-            &groups,
+-            cfg.length_scale,
+-            &mut rng,
+-        );
++        // WATER_START_XYZ is the geometry CREST copies. Both anneal configs
++        // leave from those coordinates. The seed still selects the hops.
++        // Unset, the start is the repacked isolated-water line.
++        let (start, start_source) = if let Ok(path) = std::env::var("WATER_START_XYZ") {
++            let text = std::fs::read_to_string(&path)
++                .unwrap_or_else(|error| panic!("WATER_START_XYZ {path}: {error}"));
++            let coordinates = parse_xyz(&text).unwrap_or_else(|| {
++                panic!("WATER_START_XYZ {path} is not an 18-atom water xyz")
++            });
++            (Array1::from_vec(coordinates), "file")
++        } else {
++            let mut rng = StdRng::seed_from_u64(seed);
++            (
++                repack_rigid_groups(
++                    ArrayView1::from(&template),
++                    &groups,
++                    cfg.length_scale,
++                    &mut rng,
++                ),
++                "repack",
++            )
++        };
+         let start_intact =
+             monomers_intact(start.as_slice().unwrap_or(&[]), WATER_HEXAMER_MOLECULES)
+                 .unwrap_or(false);
+@@ -325,7 +371,7 @@
+         }
+         let mut ledger = Ledger::new(budget);
+         let wall = Instant::now();
+-        let (outcome, stats) = if arm == WaterSearchArm::GoodTuring {
++        let (mut outcome, mut stats) = if arm == WaterSearchArm::GoodTuring {
+             let mut census = BasinCensus::new(
+                 sorted_oxygen_distances(&template, WATER_HEXAMER_MOLECULES)
+                     .expect("descriptor")
+@@ -401,6 +447,26 @@
+                 }
+             }
+         };
++        // 876a2d92, opt-in. Unset, the search geometry is the one reported
++        // and this block does not run. Set to 1, a geometry already inside
++        // the IRA gate is left alone. Otherwise Euclidean LBFGS stops at the
++        // first accepted iterate inside the gate, and CREST --opt extreme
++        // runs only when the geometry is still outside. A CREST geometry
++        // that leaves the gate is not kept.
++        let external_status = if std::env::var("WATER_POLISH_EXTERNAL").ok().as_deref() == Some("1")
++        {
++            external_polish(
++                &objective,
++                &mut ledger,
++                &mut outcome,
++                &mut stats,
++                seed,
++                &reference_views,
++                gate,
++            )
++        } else {
++            "none"
++        };
+         let wall_s = wall.elapsed().as_secs_f64();
+         let best = outcome.best;
+         let intact = outcome
+@@ -466,8 +532,9 @@
+         } else {
+             0.0
+         };
++        let hit = if isomer_reason == "inside gate" { 1 } else { 0 };
+         text.push_str(&format!(
+-            "seed: {seed}\nstart_monomers_intact: {start_intact}\nbest_energy: {best}\nbest_monomers_intact: {intact}\nisomer: {isomer_name}\nisomer_rmsd_A: {isomer_rmsd}\nisomer_gate_A: {gate_text}\nisomer_reason: {isomer_reason}\nforce_calls: {}\nwall_seconds: {wall_s:.6}\nforce_calls_per_second: {per_second:.6}\nhops: {}\nbasins: {}\nconverged: {}\nquenches: {}\nhits: unscored\nwilson_95: unscored\nmedian_par2_force: unscored\nmedian_par2_wall: unscored\nunscored_reason: smoke or one arm, success rate waits on the full seed block\n",
++            "seed: {seed}\nstart_source: {start_source}\nstart_monomers_intact: {start_intact}\nbest_energy: {best}\nbest_monomers_intact: {intact}\nisomer: {isomer_name}\nisomer_rmsd_A: {isomer_rmsd}\nisomer_gate_A: {gate_text}\nisomer_reason: {isomer_reason}\nexternal_polish: {external_status}\nforce_calls: {}\nwall_seconds: {wall_s:.6}\nforce_calls_per_second: {per_second:.6}\nhops: {}\nbasins: {}\nconverged: {}\nquenches: {}\nhit: {hit}\n",
+             ledger.spent(),
+             outcome.hops,
+             outcome.basins,
+@@ -822,6 +889,278 @@
+     found
+ }
+ 
++/// Euclidean force tolerance of the reference prism reoptimisation, eV/Å.
++///
++/// CREST `--opt extreme` compares the Euclidean gradient with 5e-5 Eh/Bohr.
++/// `876a2d92` stores the same conversion on `Config::answer_gradient`. This
++/// tree's search records at 1e-3 and has no such field. The polish reads
++/// the constant directly, and only when `WATER_POLISH_EXTERNAL=1`.
++fn answer_gradient_ev_per_angstrom() -> f64 {
++    const HARTREE_EV: f64 = 27.211386245988;
++    const BOHR_ANGSTROM: f64 = 0.529177210903;
++    const PRISM_REOPT_GRADIENT_EH_PER_BOHR: f64 = 5.0e-5;
++    PRISM_REOPT_GRADIENT_EH_PER_BOHR * HARTREE_EV / BOHR_ANGSTROM
++}
++
++const ANSWER_POLISH_STEPS: usize = 360;
++const ANSWER_LINE_EVALS: usize = 21;
++
++fn incumbent_inside(
++    state: Option<&[f64]>,
++    references: &[(&str, &[f64])],
++    gate: Option<f64>,
++) -> bool {
++    let Some(state) = state else {
++        return false;
++    };
++    if monomers_intact(state, WATER_HEXAMER_MOLECULES) != Ok(true) {
++        return false;
++    }
++    assign_isomer(state, WATER_HEXAMER_MOLECULES, references, gate)
++        .ok()
++        .is_some_and(|matched| matched.name.is_some())
++}
++
++fn gradient_euclidean_norm(gradient: &ndarray::Array1<f64>) -> f64 {
++    if gradient.iter().any(|value| !value.is_finite()) {
++        return f64::INFINITY;
++    }
++    gradient.dot(gradient).sqrt()
++}
++
++fn reported_geometry_ok(state: ndarray::ArrayView1<f64>) -> bool {
++    structure_is_sane(state, OVERLAP_SEPARATION)
++}
++
++fn polish_recorded_answer_until<O, A>(
++    objective: &O,
++    ledger: &mut Ledger,
++    outcome: &mut Outcome,
++    stats: &mut RelaxStats,
++    mut accept: A,
++) where
++    O: DifferentiableObjective<f64> + ?Sized,
++    A: FnMut(&[f64]) -> bool,
++{
++    let tolerance = answer_gradient_ev_per_angstrom();
++    if !(tolerance > 0.0) {
++        return;
++    }
++    let Some(start) = outcome.best_state.clone() else {
++        return;
++    };
++    let spent_before = ledger.spent();
++    ledger.grant(
++        ANSWER_POLISH_STEPS
++            .saturating_mul(ANSWER_LINE_EVALS)
++            .saturating_add(1),
++    );
++    let mut opt = rgmin::Lbfgs::default();
++    opt.gtol = tolerance;
++    opt.norm = rgmin::GradNorm::Euclidean;
++    opt.max_line_evals = ANSWER_LINE_EVALS;
++    let mut accepted_early = false;
++    let (_relaxed_energy, state, _, _) = opt.minimize_recognized(
++        start.view(),
++        ANSWER_POLISH_STEPS,
++        |point| {
++            if !ledger.charge() {
++                return None;
++            }
++            stats.full_charged += 1;
++            Some(objective.value_and_gradient(point))
++        },
++        |_iteration, _value, point| {
++            let Some(coordinates) = point.as_slice() else {
++                return None;
++            };
++            if !accept(coordinates) {
++                return None;
++            }
++            accepted_early = true;
++            Some((0.0, point.to_owned()))
++        },
++    );
++    if !reported_geometry_ok(state.view()) {
++        outcome.charged = ledger.spent();
++        return;
++    }
++    if !ledger.charge() {
++        outcome.charged = ledger.spent();
++        return;
++    }
++    stats.check_charged += 1;
++    let (fresh, gradient) = objective.value_and_gradient(state.view());
++    let converged = fresh.is_finite()
++        && gradient.len() == state.len()
++        && (accepted_early || gradient_euclidean_norm(&gradient) < tolerance);
++    if converged && reported_geometry_ok(state.view()) {
++        outcome.best = fresh;
++        outcome.best_state = Some(state.clone());
++        ledger.best = fresh;
++        ledger.best_state = Some(state.clone());
++        ledger.record_quench_boundary(spent_before, fresh, state, Some(gradient));
++        if !accepted_early {
++            stats.converged += 1;
++        }
++    }
++    outcome.charged = ledger.spent();
++}
++
++fn external_polish<O>(
++    objective: &O,
++    ledger: &mut Ledger,
++    outcome: &mut Outcome,
++    stats: &mut RelaxStats,
++    seed: u64,
++    references: &[(&str, &[f64])],
++    gate: Option<f64>,
++) -> &'static str
++where
++    O: DifferentiableObjective<f64> + ?Sized,
++{
++    let inside = |outcome: &Outcome| {
++        incumbent_inside(
++            outcome.best_state.as_ref().and_then(|state| state.as_slice()),
++            references,
++            gate,
++        )
++    };
++    if inside(outcome) {
++        return "inside";
++    }
++    polish_recorded_answer_until(objective, ledger, outcome, stats, |coordinates| {
++        incumbent_inside(Some(coordinates), references, gate)
++    });
++    if inside(outcome) {
++        return "lbfgs";
++    }
++    crest_then_library(objective, ledger, outcome, stats, seed, references, gate)
++}
++
++fn crest_then_library<O>(
++    objective: &O,
++    ledger: &mut Ledger,
++    outcome: &mut Outcome,
++    stats: &mut RelaxStats,
++    seed: u64,
++    references: &[(&str, &[f64])],
++    gate: Option<f64>,
++) -> &'static str
++where
++    O: DifferentiableObjective<f64> + ?Sized,
++{
++    let kept_energy = outcome.best;
++    let kept_state = outcome.best_state.clone();
++    let kept_inside = incumbent_inside(
++        kept_state.as_ref().and_then(|state| state.as_slice()),
++        references,
++        gate,
++    );
++    let restore = |outcome: &mut Outcome, ledger: &mut Ledger| {
++        outcome.best = kept_energy;
++        outcome.best_state = kept_state.clone();
++        if let Some(state) = kept_state.as_ref() {
++            ledger.best = kept_energy;
++            ledger.best_state = Some(state.clone());
++        }
++    };
++    let leaves_gate = |outcome: &Outcome| {
++        kept_inside
++            && !incumbent_inside(
++                outcome.best_state.as_ref().and_then(|state| state.as_slice()),
++                references,
++                gate,
++            )
++    };
++    let Some(crest) = std::env::var("CREST_BIN")
++        .ok()
++        .filter(|path| PathBuf::from(path).is_file())
++    else {
++        return "unavailable";
++    };
++    let Some(coordinates) = kept_state
++        .as_ref()
++        .and_then(|state| state.as_slice().map(|slice| slice.to_vec()))
++    else {
++        return "lbfgs";
++    };
++    let dir = std::env::temp_dir().join(format!("water-polish-{seed}-{}", std::process::id()));
++    let _ = std::fs::remove_dir_all(&dir);
++    if std::fs::create_dir_all(&dir).is_err() {
++        return "lbfgs";
++    }
++    let produced = crest_extreme(&crest, &dir, &coordinates);
++    let _ = std::fs::remove_dir_all(&dir);
++    let Some(polished) = produced else {
++        return "lbfgs";
++    };
++    ledger.grant(1);
++    if !ledger.charge() {
++        return "lbfgs";
++    }
++    stats.check_charged += 1;
++    let point = Array1::from_vec(polished);
++    let (energy, gradient) = objective.value_and_gradient(point.view());
++    let gnorm = gradient_euclidean_norm(&gradient);
++    let usable = energy.is_finite()
++        && point.iter().all(|value| value.is_finite())
++        && monomers_intact(point.as_slice().unwrap_or(&[]), WATER_HEXAMER_MOLECULES) == Ok(true);
++    if !usable {
++        return "lbfgs";
++    }
++    outcome.best = energy;
++    outcome.best_state = Some(point.clone());
++    ledger.best = energy;
++    ledger.best_state = Some(point.clone());
++    let tolerance = answer_gradient_ev_per_angstrom();
++    let status = if gnorm < tolerance {
++        "crest"
++    } else {
++        polish_recorded_answer_until(objective, ledger, outcome, stats, |_| false);
++        "crest+lbfgs"
++    };
++    if leaves_gate(outcome) {
++        restore(outcome, ledger);
++        return "lbfgs";
++    }
++    status
++}
++
++fn crest_extreme(crest: &str, dir: &std::path::Path, coordinates: &[f64]) -> Option<Vec<f64>> {
++    let mut text = String::from("18\nwater hexamer polish\n");
++    for molecule in 0..WATER_HEXAMER_MOLECULES {
++        for (offset, symbol) in [(0, "O"), (3, "H"), (6, "H")] {
++            let base = 9 * molecule + offset;
++            text.push_str(&format!(
++                "{symbol} {:.10} {:.10} {:.10}\n",
++                coordinates[base],
++                coordinates[base + 1],
++                coordinates[base + 2]
++            ));
++        }
++    }
++    std::fs::write(dir.join("start.xyz"), text).ok()?;
++    let mut library = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
++    if let Some(parent) = PathBuf::from(crest).parent() {
++        if !library.is_empty() {
++            library.push(':');
++        }
++        library.push_str(&parent.display().to_string());
++    }
++    let output = std::process::Command::new(crest)
++        .args(["start.xyz", "--opt", "extreme", "-T", "1"])
++        .current_dir(dir)
++        .env("LD_LIBRARY_PATH", library)
++        .output()
++        .ok()?;
++    if !output.status.success() {
++        return None;
++    }
++    let polished = std::fs::read_to_string(dir.join("crestopt.xyz")).ok()?;
++    parse_xyz(&polished)
++}
++
+ fn parse_xyz(text: &str) -> Option<Vec<f64>> {
+     let mut lines = text.lines();
+     let count: usize = lines.next()?.trim().parse().ok()?;

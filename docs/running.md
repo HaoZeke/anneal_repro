@@ -40,10 +40,14 @@ does not restate it. `lj_cell` builds `lj_board` from that tree.
 threshold. `build_gmin` compiles OptBench `wales-27058.tar.bz2` with Ubuntu
 gfortran 13.3.0. `build_water_env` builds tblite
 `fa8a4416`, CREST `af7eb992` as a shared meson stub, and `water_hexamer`
-from `3381f576` with `water-start.patch`. That water stack is a new
-environment: this image has conda-forge gfortran 14.3.0 and rustc 1.88.0.
-The scored start `e03358dd` is not in the handoff. Both arms use
-`water-v10.xyz`, and the isomer gate is the one this binary prints.
+from the workspace anneal pin `36086e98` plus `water-36086.patch`. That
+patch reads `WATER_START_XYZ` as absolute coordinates and adds the
+opt-in `876a2d92` answer polish. Unset, the search is the `36086e98`
+search. The water stack is a new environment: this image has conda-forge
+gfortran 14.3.0 and rustc 1.88.0. The scored start `e03358dd` is not in
+the handoff and cannot be recovered. Both arms use `water-v10.xyz`. The
+isomer gate is half the minimum inter-reference IRA RMSD of the GFN2
+relaxations on this tblite, and both arms use the value the binary prints.
 
 LJ systems, presets, and seed counts live in `config/benchmarks.yaml`. Adding
 a system there extends the LJ family without editing the rule. Potentials are

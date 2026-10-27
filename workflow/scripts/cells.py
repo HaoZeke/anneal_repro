@@ -197,6 +197,8 @@ def spec_for(config: dict, family: str, wildcards: dict) -> dict:
             launch_allowed=launch,
             closed_reason=closed,
             environment="new",
+            window=wildcards.get("window") or "",
+            arm=wildcards.get("arm") or "",
         )
         return spec
     if family == "competitor":
@@ -424,6 +426,7 @@ def parse_water_anneal(text: str) -> dict:
         "isomer_gate_A": fields.get("isomer_gate_A", ""),
         "start_source": fields.get("start_source", ""),
         "wall_seconds": fields.get("wall_seconds", ""),
+        "external_polish": fields.get("external_polish", ""),
     }
 
 
@@ -523,6 +526,7 @@ def prepare(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--adsorbate", default="")
     parser.add_argument("--con", default="")
     parser.add_argument("--ensemble", default="0")
+    parser.add_argument("--window", default="")
     parser.add_argument("--method", default="")
     parser.add_argument("--arm", default="")
     parser.add_argument("--index", default="0")
@@ -567,14 +571,25 @@ def main(argv: list[str] | None = None) -> int:
     # Presets of one seed must not share a raw directory. Two lj_cell jobs
     # would otherwise overwrite stdout before the archive is packed.
     slot = str(spec.get("preset") or spec.get("mechanism") or "cell")
-    raw_dir = (
-        Path(spec["out_root"])
-        / "cells"
-        / args.family
-        / spec["system"]
-        / slot
-        / str(spec["seed"])
-    )
+    if args.family in {"water_anneal", "water_crest"} and spec.get("window"):
+        raw_dir = (
+            Path(spec["out_root"])
+            / "cells"
+            / "water"
+            / spec["system"]
+            / spec["window"]
+            / (spec.get("arm") or args.family)
+            / str(spec["seed"])
+        )
+    else:
+        raw_dir = (
+            Path(spec["out_root"])
+            / "cells"
+            / args.family
+            / spec["system"]
+            / slot
+            / str(spec["seed"])
+        )
     raw_dir.mkdir(parents=True, exist_ok=True)
     run_cwd = None
     if args.family in {"water_anneal", "water_crest"}:
@@ -592,8 +607,15 @@ def main(argv: list[str] | None = None) -> int:
             env["WATER_ISOMER_DIR"] = str(Path(isomer).resolve())
         run_cwd = raw_dir
         xyz = Path(spec["water_xyz"])
+        env.pop("WATER_POLISH_EXTERNAL", None)
+        env.pop("CREST_BIN", None)
+        env.pop("WATER_GOFEE_DIR", None)
         if args.family == "water_anneal":
             env["WATER_START_XYZ"] = str(xyz.resolve())
+            if spec.get("arm") == "polish":
+                crest_bin = Path(spec["binary"]).resolve().parent / "crest"
+                env["WATER_POLISH_EXTERNAL"] = "1"
+                env["CREST_BIN"] = str(crest_bin)
         else:
             (raw_dir / "water.xyz").write_bytes(xyz.read_bytes())
             env["CREST_ENGRAD_CAP"] = str(spec["budget"])
@@ -661,6 +683,13 @@ def main(argv: list[str] | None = None) -> int:
             status="produced-by-rule",
             tolerance=format(tolerance, "f"),
             binary_sha256=digest,
+            notes=(
+                "Call PAR-2 58029.630 is this OptBench binary "
+                "(wales-27058, Ubuntu gfortran 13.3.0, bundled BLAS). "
+                "80459.495 is the later Wales svn tree sha256 "
+                "e1a870ddbe16bb805581ff13c5749297a959bb2478b2e9421ba9b607328d3ccd, "
+                "conda-forge gfortran 14.3 and OpenBLAS, on the same keywords."
+            ),
         )
     if args.family == "water_anneal":
         parsed = parse_water_anneal(completed.stdout.decode("utf-8", errors="replace"))
@@ -677,7 +706,10 @@ def main(argv: list[str] | None = None) -> int:
             isomer_reason=parsed["isomer_reason"],
             isomer_gate_A=parsed["isomer_gate_A"],
             start_source=parsed["start_source"],
+            external_polish=parsed["external_polish"],
             wall_seconds=parsed["wall_seconds"],
+            window=spec.get("window") or "",
+            arm=spec.get("arm") or "anneal",
             start_sha256=hashlib.sha256(start_bytes).hexdigest(),
             hardware_sha256=hardware_sha,
             measurement=True,
@@ -703,6 +735,8 @@ def main(argv: list[str] | None = None) -> int:
         classify_env["WATER_SEED_COUNT"] = "1"
         classify_env["WATER_SEED_FIRST"] = "0"
         classify_env.pop("WATER_START_XYZ", None)
+        classify_env.pop("WATER_POLISH_EXTERNAL", None)
+        classify_env.pop("CREST_BIN", None)
         classify_env.pop("CREST_ENGRAD_CAP", None)
         classified = subprocess.run(
             [str(anneal_bin), "gfn2", "good_turing"],
@@ -729,6 +763,8 @@ def main(argv: list[str] | None = None) -> int:
             frames_hit=frame_hits,
             isomer_gate_A=gate,
             wall_seconds=f"{process_wall:.6f}",
+            window=spec.get("window") or "",
+            arm=spec.get("arm") or "crest",
             start_sha256=hashlib.sha256(start_bytes).hexdigest(),
             hardware_sha256=hardware_sha,
             measurement=True,

@@ -14,7 +14,7 @@ mkdir -p "$cache" "$dest/bin" "$dest/lib" "$dest/include"
 
 tblite_commit=fa8a4416e8fe093d0075bc10ac875494c2a449a9
 crest_commit=af7eb9927e2b36e24b14055f9eba3bea5be0014e
-anneal_commit=3381f5763f54a2eba142ac5d7eeed261bae57b28
+anneal_commit=36086e988c5a71c156ffcbde152bf321a6f5ef25
 ira_base=4bb1319042d22181a7d86e342f809c055122865f
 ira_commit=82f278c6cdf8abfafc7d2db85266207661ddaaa1
 patch=$root/workflow/molecular/crest-tblite-link.patch
@@ -69,16 +69,23 @@ fetch() {
 
 fetch https://github.com/tblite/tblite "$tblite_commit" "$cache/tblite"
 fetch https://github.com/crest-lab/crest "$crest_commit" "$cache/crest"
-fetch https://github.com/HaoZeke/anneal "$anneal_commit" "$cache/anneal-3381"
 fetch https://github.com/mammasmias/IterativeRotationsAssignments "$ira_base" "$cache/ira"
 if git -C "$cache/ira" apply --check "$ira_patch" 2>/dev/null; then
   git -C "$cache/ira" apply "$ira_patch"
 fi
-# Both arms leave from one xyz. 3381 repacks an in-memory line unless this
-# patch reads WATER_START_XYZ. A tree that already has the patch is left as it is.
-start_patch=$root/workflow/molecular/water-start.patch
-if git -C "$cache/anneal-3381" apply --check "$start_patch" 2>/dev/null; then
-  git -C "$cache/anneal-3381" apply "$start_patch"
+# The workspace anneal tree is the audited 36086e98 pin. It does not read
+# WATER_START_XYZ and it has no external answer polish. The patch adds the
+# absolute start file and the opt-in 876a2d92 polish. Unset, the search is
+# the 36086e98 search from that file.
+water_patch=$root/workflow/molecular/water-36086.patch
+anneal_src=$cache/anneal-36086
+water_patch_sha=$(sha256sum "$water_patch" | awk '{print $1}')
+if [ "$(cat "$anneal_src/.water-patch-sha" 2>/dev/null || true)" != "$water_patch_sha" ]; then
+  rm -rf "$anneal_src"
+  mkdir -p "$anneal_src"
+  tar -C "$root/anneal" --exclude target --exclude .git -cf - . | tar -C "$anneal_src" -xf -
+  patch -p1 -d "$anneal_src" < "$water_patch"
+  echo "$water_patch_sha" > "$anneal_src/.water-patch-sha"
 fi
 
 tblite_so=$(find "$dest" -name libtblite.so.0.7.0 -print -quit || true)
@@ -189,12 +196,12 @@ export CC=/usr/bin/gcc
 # the conda-forge libgfortran without using conda-forge's ld.
 gfortran_lib=$(cd "$(dirname "$GFORTRAN")/../lib" && pwd)
 export LIBRARY_PATH="/usr/lib/x86_64-linux-gnu:${gfortran_lib}"
-export CARGO_TARGET_DIR="$cache/anneal-target"
+export CARGO_TARGET_DIR="$cache/anneal-36086-target"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 export IRA_LIB_DIR="$dest/lib"
 (
-  cd "$cache/anneal-3381"
-  cargo build --release --offline --example water_hexamer --features rgpot-ex,featomic,bank-rpc,ira
+  cd "$anneal_src"
+  cargo build --release --offline --locked --example water_hexamer --features rgpot-ex,featomic,bank-rpc,ira
 )
 cp "$CARGO_TARGET_DIR/release/examples/water_hexamer" "$dest/bin/water_hexamer"
 chmod +x "$dest/bin/water_hexamer"
@@ -219,6 +226,13 @@ chmod +x "$dest/bin/water_hexamer"
   echo "crest_toml_f_why=tblite fa8a4416 built this toml-f; CREST's wrap says head and that head does not match"
   echo "crest_ninja_hunk=not applied; it hard-codes the scored gcc 13 and /usr/lib/x86_64-linux-gnu/openblas-pthread link line"
   echo "anneal_water_commit=$anneal_commit"
+  echo "anneal_water_tree=workspace anneal pin, not a git checkout of 3381f576"
+  echo "water_patch=workflow/molecular/water-36086.patch"
+  echo "water_patch_sha256=$water_patch_sha"
+  echo "water_start=WATER_START_XYZ absolute coordinates; repack only when unset"
+  echo "water_polish=876a2d92d0594225054eb37679918a42dd23badb behavior, opt-in WATER_POLISH_EXTERNAL=1"
+  echo "water_polish_note=876a2d92 does not apply onto 36086e98; the driver behavior is ported and the search is unchanged when the variable is unset"
+  echo "scored_water_xyz=e03358dd is absent and cannot be recovered"
   echo "ira_commit=$ira_commit"
   echo "ira_requires=$ira_base"
   echo "gfortran=$($GFORTRAN --version | awk 'NR==1{print}')"
@@ -232,7 +246,7 @@ chmod +x "$dest/bin/water_hexamer"
   echo "water_xyz_sha256=$(sha256sum "$root/workflow/molecular/water-v10.xyz" | awk '{print $1}')"
   echo "scored_water_xyz_sha256=e03358ddb1c1f063a7f659ca78cbe62150775442aae2c5de2e757fdb41dcd647"
   echo "scored_water_xyz=absent from the handoff; both arms use water-v10.xyz"
-  echo "water_start_patch=workflow/molecular/water-start.patch"
+  echo "water_start_patch=workflow/molecular/water-36086.patch"
   echo "isomer_dir=workflow/molecular/isomers/gfn2"
   echo "reason=gfortran, rustc, the crest link line, and ddx differ from the scored host, and the v7 start bytes are absent, so these bytes are a new environment"
   sha256sum "$dest/bin/crest" "$dest/lib/libcrest.so" "$tblite_so" "$dest/lib/libxtb_engine.so" "$dest/lib/libira.so" "$dest/bin/water_hexamer"
