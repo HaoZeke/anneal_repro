@@ -536,7 +536,10 @@ audit figure. Every one of the 200 call counts matches
 `produced-by-rule`. Hits are 200/200. Call PAR-2 is 58029.630, the same
 as `results/campaigns/lj-v4/v4_gmin_lj75_sym/summary.json`. The 80459.495
 figure is the svn binary on this host. Each seal's `notes` records both
-numbers. Oakley, Johnston and Wales,
+numbers. The 48-seed `paper_controls` ratio on `66f64a69` is in the
+hit-scoring campaign section. 27107.045 stays the 200-seed `lj_cell` figure.
+
+Oakley, Johnston and Wales,
 *Phys. Chem. Chem. Phys.* **2013**, *15*, 3965, Table 1, uses core-orbit
 `SYMMETRISE` for LJ75. `SYMMETRISECSM` is the LJ38 row, and the paper
 says that projection is not competitive once the cluster is larger. The
@@ -579,6 +582,156 @@ v4 and v5 LJ boards, and the entropy per-seed campaign under
 `resources/campaigns/entropy-T-v2`, recompute hits and PAR-2 from committed
 CSVs. Their paper label is `verified-from-handoff`. They are not the
 `lj_cell` rows above.
+
+## Hit scoring on 66f64a69
+
+The handoff tarball sha256 is
+`9e3e56a836e4dc49f54fd227907e4b5dd99989f46ec5ed7d644fd0d3a5c2c554`.
+`sha256sum -c SHA256SUMS` matches. The eleven anneal bundles fetch in
+order onto `36086e988c5a71c156ffcbde152bf321a6f5ef25` and the tip is
+`66f64a691a77335bc89ff20a100f3c010257855f`. Each commit has author and
+committer Rohit Goswami `<rgoswami@ieee.org>`, `%G?` is `N`, `git cat-file
+-p` has no `gpgsig`, and `git interpret-trailers --parse` is empty.
+`36086e98` is an ancestor of the tip.
+
+`66f64a69` is not a scoring-only change for every system. For an LJ
+`recommended` or `derived` `paper_controls` run it is. Those presets leave
+`Config::answer_gradient` at its default `0.0`, and `paper_controls` does
+not set it. The post-search reoptimisation returns immediately unless that
+field is positive and tighter than `record_gradient`. What can move a
+trajectory, and what cannot:
+
+| Commit | What changed | LJ `recommended` / `derived` |
+| --- | --- | --- |
+| `3cf6d4e1` | Packing-bank distance check is one `let` chain. The update-or-return condition is the same. UI stderr fixtures only. | Does not move a trajectory. |
+| `ef05587d` | `observe_witness`, `target_found_below`, witness ceiling. Callers are `water_hexamer` only. | Does not move an LJ trajectory. |
+| `1d4dc2ea` | Names the prism reoptimisation tolerance and a witness Good-Turing stop. | Does not move an LJ trajectory. Water can use both. |
+| `ea216b41` | `Ledger::replace_best` and `Ledger::grant`. `answer_gradient` defaults to 0. | No caller on the LJ search while the tolerance stays 0. |
+| `a7b06876` | After the search, Euclidean LBFGS to `answer_gradient`, with the extra calls granted. | Does not run when `answer_gradient` is 0. |
+| `d40f9f8f` | `WATER_START_XYZ` whose centred monomers match the built-in water is repacked from that template. An overlapped start is walked apart. | LJ does not read that file. Water does. |
+| `cfe6f72b` | Stretched O-H bonds are held off the external polish. | Water polish only. |
+| `cb1d8ece` | CREST `--opt extreme` after LBFGS when the answer is outside the IRA gate. | Water polish only. |
+| `c4fcd7b8` | The outside polish is printed on the seed report. | Report only. |
+| `dabee1ce` | The gated polish keeps the first accepted iterate inside the gate, including a start that is already inside. | Runs only when `answer_gradient` is positive. Water sets that field when `WATER_POLISH_EXTERNAL=1`. |
+| `66f64a69` | Every improving `Ledger::record` is an encounter. `force_to_hit` reads that list, at `Ledger::spent` from the record. The search loop still pushes its own rows and does not read the encounter list back. | Changes the score. Does not change proposals, the RNG, or the incumbent geometry. |
+
+The audited paper pin stays `36086e98`. `lj_cell` is not retargeted.
+`lj_hit_scoring` builds `paper_controls` from `workflow/lj_hit_scoring/66f64a69.patch`
+plus a `PAPER_ONE_SEED` filter that skips other seeds in the same process.
+Release LTO is off. This host's rustc is 1.88.0. The reference run's binary was rustc
+1.99.1, sha256
+`4e0539cd0f5ac82c8379e504595c76e952185825d05ca9acc516000956727ee0`,
+on CPU model 207 with no OpenBLAS. `paper_controls` does not link a BLAS.
+
+## Where the LJ numbers came from
+
+A v12 `paper_controls` log is not the source of any row below. The reference run's
+report is that a clean build of `2f126af0` hashes to `38c4e951...` rather
+than the v12 pin `e0cf4f4c...`, and that fresh reruns disagree with those
+logs on 13 LJ75 recommended seeds and 8 LJ75 derived seeds. Nothing in
+the seals or the paper tables is relabelled, because none of those rows
+were labelled as that log.
+
+`results/paper/lj.tex` has no numeric LJ row. `board.json` has no `rows`
+field, so the table's status is `absent`. The `lj_cell` numbers live in
+`resources/lj-produced/board.json` and in the LJ search section above.
+
+| Number | Where it is printed | Source | Binary sha256 |
+| --- | --- | --- | --- |
+| LJ38 recommended PAR-2 805.5972222222222, 72/72 | `lj_cell` seal, `board.json` | Snakemake `lj_cell` on `36086e98`, `lj_board` | `ebefa9557ae57fd7d898842fa05af7503e204c34555a6935bf04073412ab3d05` |
+| LJ38 derived PAR-2 813.375, 72/72 | same | same | same |
+| LJ55 recommended PAR-2 17128.583333333332, 48/48 | same | same | same |
+| LJ55 derived PAR-2 25385.270833333332, 48/48 | same | same | same |
+| LJ75 recommended PAR-2 32363.98, 200/200 | same | same | same |
+| LJ75 derived PAR-2 27107.045, 200/200 | `lj_cell` seal and the GMIN headline | same `lj_cell` run. The v5 CSV expect is the same digits and is a separate handoff row, not this seal | same |
+| LJ98 recommended PAR-2 928259.9583333334, 47/48 | `lj_cell` seal | same | same |
+| LJ98 derived PAR-2 1313909.1041666667, 47/48 | same | same | same |
+| GMIN LJ75 call PAR-2 58029.630, 200/200 | `competitor_cell` | Snakemake on the OptBench binary, not an anneal log | `ea3b030cb10381bb9092f1fbc6310b469ddcae982f7a9eed87380b137915fdd4` |
+| Wales svn LJ75 call PAR-2 80459.495 | seal `notes` only | later Wales tree on this host, not v12 | `e1a870ddbe16bb805581ff13c5749297a959bb2478b2e9421ba9b607328d3ccd` |
+| LJ38 seed 2000 best `-173.9277113610126`, calls 478, both presets | `lj_trace.tex` | Snakemake `lj_trace` on `36086e98` plus `trace-entropy.patch` | `b76ae2e70931c362fdf50bbe42455e04dfd1a0bf5729270044cb80ceff5bc0f4` |
+| entropy_t PAR-2 in `entropy_t.tex` (16 cells, for example LJ75 derived fixed 2654280.250000) | `entropy_t.tex` | Snakemake `entropy_t` on that same `ljrunner` | same `b76ae2e7...` |
+| entropy.tex PAR-2 (16 cells, for example LJ75 recommended fixed 3158341.0, derived fixed 2141186.8125) | `entropy.tex` | `verified-from-handoff` Reference entropy-T v2 CSVs. `entropy_summary` does not launch a search. Not a v12 log. Binary hash is not in the handoff | not recorded |
+| v5 board expects, including LJ75 derived `27107.045` and LJ55 derived `21955.083` | `resources/campaigns/lj-v5/repro.yaml` | `verified-from-handoff`, `launches_searches: false`. LJ55 derived does not match the `lj_cell` seal. Not a v12 log | not recorded |
+
+`entropy_t_per_seed` stays `verified-from-handoff`. The rule grid above is
+a different binary and is not a relabel of those CSVs.
+
+## The 66f64a69 campaign
+
+`lj_hit_scoring` ran all 240 `paper_controls` seeds on this host. The
+binary sha256 is
+`d339e585ddf407c7ef2d41c97e8200cf04be084c91d6fe82b824e9fdc0965904`,
+rustc `1.88.0 (6b00bc388 2025-06-23)`, one thread, hardware digest
+`03c00a95136bbd5214f87f60db5709519d2cd728a6cbe1e33b4c10cf5c0f12ec`
+(Intel Xeon family 6 model 173 stepping 1). The reference run's scored binary is
+`4e0539cd0f5ac82c8379e504595c76e952185825d05ca9acc516000956727ee0`,
+rustc 1.99.1, CPU model 207. `paper_controls` does not link a BLAS.
+
+Every seed matches the reference run's `lj/` log on `best`, `force_count`,
+`force_to_hit`, and `hit`. The differing-seed list is empty.
+
+| Block | Hits | Median `force_to_hit` | PAR-2 |
+| --- | --- | --- | --- |
+| LJ38 recommended | 72/72 | 1814.5 | `43691/24` = 1820.4583333333333 |
+| LJ38 derived | 72/72 | 1886.0 | `66079/36` = 1835.5277777777778 |
+| LJ75 recommended | 38/48 | 1214956.5 | `66055079/24` = 2752294.9583333335 |
+| LJ75 derived | 43/48 | 1631324 | `18740629/8` = 2342578.625 |
+
+The median is `statistics.median` of `force_to_hit` over hits. PAR-2
+charges twice the budget on a miss.
+
+The GMIN comparison uses these 48-seed LJ75 figures against the OptBench
+call PAR-2 58029.630 (binary `ea3b030c...`) and the svn call PAR-2
+80459.495 (binary `e1a870dd...`). Derived over OptBench is
+`40.36866381881118318348747011`. Recommended over OptBench is
+`47.42913160627309416471091291`. Both ratios are above 40, against
+OptBench and against the svn figure, so the under-half claim fails for
+this 48-seed block. The 200-seed headline stays 27107.045 against
+58029.630. That ratio is under one half, and the number keeps the
+`lj_cell` source in the table above.
+
+## Water on 66f64a69
+
+`d40f9f8f` repacks a `WATER_START_XYZ` whose centred monomers match the
+built-in template, then walks an overlapped start apart. The independent
+sample always sets that file, and the `36086e98` port uses the file
+coordinates. `cfe6f72b`, `cb1d8ece`, and `dabee1ce` change the external
+polish, which runs only when `WATER_POLISH_EXTERNAL=1` sets
+`answer_gradient`. The independent sample needed a rerun on `66f64a69`.
+
+`water_66` ran seeds 0-95 at budget 4000, gate `0.784112`, hardware
+`03c00a95...`. The binary is `results/water-env/bin/water_hexamer_66`,
+sha256
+`64579967def34252c36a1a2262e5cb26352bd6deac5edc8f09ff94dd4d978b0d`.
+The sealed `water_hexamer` stays
+`1c9c975172d057ca390d471a661034023601f868c87895ae987449b964a18b03`.
+CREST seals are the existing independent runs, binary
+`57857d81dd5bc363081c285d756b18aad02679abce52ae797a38069ab774324b`,
+51/96 hits. The default arm leaves `WATER_POLISH_EXTERNAL` unset and
+spends 4000 calls on every seed. The fair arm measures the polish, then
+reruns the search in a fresh process so the total stays at most 4000.
+Eight fair seeds finish under 4000. The maximum fair `force_count` is
+4000.
+
+| Arm | Hits | Both | Only anneal | Only CREST | Neither | McNemar exact p | Newcombe 95% (6 d.p.) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| default | 50/96 | 31 | 19 | 20 | 26 | 1.0 | (−0.136774, 0.116457) |
+| fair (a) | 83/96 | 42 | 41 | 9 | 4 | 5.614100093254137e-06 | (0.198386, 0.452391) |
+
+The full Newcombe intervals are (−0.13677376874763675, 0.11645658719981747)
+and (0.19838588484583589, 0.4523914446184444). The difference is anneal
+minus CREST: −1/96 on the default arm and 32/96 on the fair arm.
+
+Every seed's best energy differs from the sealed `36086e98` default.
+Fifty seeds keep the same hit. Forty-six flip. Sealed hit, then the new
+hit: 0 T→F, 1 T→F, 6 T→F, 7 T→F, 11 F→T, 12 T→F, 14 F→T, 17 T→F,
+19 T→F, 20 T→F, 21 F→T, 22 F→T, 23 F→T, 24 T→F, 25 F→T, 26 T→F, 27 F→T,
+29 F→T, 32 F→T, 33 F→T, 41 F→T, 42 T→F, 43 T→F, 44 T→F, 46 T→F, 47 T→F,
+52 T→F, 54 T→F, 55 T→F, 58 T→F, 59 T→F, 60 T→F, 67 F→T, 76 T→F, 78 F→T,
+79 F→T, 80 F→T, 81 T→F, 82 F→T, 84 T→F, 85 T→F, 86 T→F, 88 F→T, 92 T→F,
+93 F→T, 95 T→F. `start_spread_steps` is 0 on 65 seeds and positive on
+the other 31, and the best energy still moves on the spread-0 seeds.
+The sealed independent rows stay the `36086e98` measurement.
 
 ## CUTEst and SOTA figures
 

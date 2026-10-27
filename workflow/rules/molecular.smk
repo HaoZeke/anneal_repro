@@ -144,6 +144,47 @@ rule water_budget:
         " --hardware {output.hardware}"
 
 
+rule build_water_66:
+    input:
+        "workflow/lj_hit_scoring/66f64a69.patch",
+        "workflow/lj_hit_scoring/water-within-budget.patch",
+        "workflow/lj_hit_scoring/build_water_66.sh",
+    output:
+        f"{RESULTS}/water-env/bin/water_hexamer_66",
+    log:
+        f"{RESULTS}/logs/build/water_hexamer_66.log",
+    resources:
+        mem_mb=8000,
+        runtime=60,
+    shell:
+        "bash workflow/lj_hit_scoring/build_water_66.sh {output} > {log} 2>&1"
+
+
+rule water_66:
+    input:
+        "workflow/scripts/water_66_campaign.py",
+        "workflow/scripts/water_66_summary.py",
+        "workflow/scripts/water_independent_summary.py",
+        "workflow/molecular/water-v10.xyz",
+        binary=f"{RESULTS}/water-env/bin/water_hexamer_66",
+    output:
+        summary=f"{RESULTS}/molecular/h2o6/hit-scoring-66/summary.json",
+        hardware=f"{RESULTS}/molecular/h2o6/hit-scoring-66/hardware.json",
+    log:
+        f"{RESULTS}/logs/water-66.log",
+    resources:
+        mem_mb=16000,
+        runtime=180,
+    shell:
+        "python -m workflow.scripts.water_66_campaign > {log} 2>&1"
+        " && python -m workflow.scripts.water_66_summary"
+        " --root {RESULTS}/molecular/h2o6/hit-scoring-66"
+        " --crest {RESULTS}/molecular/h2o6/independent/crest"
+        " --sealed-default {RESULTS}/molecular/h2o6/independent/anneal"
+        " --summary {output.summary} --hardware {output.hardware}"
+        " >> {log} 2>&1"
+
+
 rule water_campaign:
     input:
         water_campaign_output(),

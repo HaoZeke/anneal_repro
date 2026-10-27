@@ -1,0 +1,63 @@
+schema: 1
+target_repository: HaoZeke/anneal_repro
+note: >
+  paper_controls at 66f64a69. LJ38 is 72 seeds at 400000 force calls.
+  LJ75 is 48 seeds at 4000000. Presets are recommended and derived.
+  One thread. This file does not replace the 36086e98 lj_cell seals.
+campaigns:
+- id: lj38_recommended
+  kind: paper_controls
+  launches_searches: true
+  anneal_commit: 66f64a691a77335bc89ff20a100f3c010257855f
+  system: lj38
+  preset: recommended
+  seed_first: 2000
+  seed_count: 72
+  budget: 400000
+  reference_log: resources/anneal-hit-scoring-v1/lj/lj38-recommended.txt
+  expect:
+    hits: 72
+    n: 72
+    median_force_to_hit: '1814.5'
+- id: lj38_derived
+  kind: paper_controls
+  launches_searches: true
+  anneal_commit: 66f64a691a77335bc89ff20a100f3c010257855f
+  system: lj38
+  preset: derived
+  seed_first: 2000
+  seed_count: 72
+  budget: 400000
+  reference_log: resources/anneal-hit-scoring-v1/lj/lj38-derived.txt
+  expect:
+    hits: 72
+    n: 72
+    median_force_to_hit: '1886.0'
+- id: lj75_recommended
+  kind: paper_controls
+  launches_searches: true
+  anneal_commit: 66f64a691a77335bc89ff20a100f3c010257855f
+  system: lj75
+  preset: recommended
+  seed_first: 2000
+  seed_count: 48
+  budget: 4000000
+  reference_log: resources/anneal-hit-scoring-v1/lj/lj75-recommended.txt
+  expect:
+    hits: 38
+    n: 48
+    median_force_to_hit: '1214956.5'
+- id: lj75_derived
+  kind: paper_controls
+  launches_searches: true
+  anneal_commit: 66f64a691a77335bc89ff20a100f3c010257855f
+  system: lj75
+  preset: derived
+  seed_first: 2000
+  seed_count: 48
+  budget: 4000000
+  reference_log: resources/anneal-hit-scoring-v1/lj/lj75-derived.txt
+  expect:
+    hits: 43
+    n: 48
+    median_force_to_hit: '1631324'

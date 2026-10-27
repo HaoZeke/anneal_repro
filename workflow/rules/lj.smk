@@ -92,6 +92,80 @@ rule lj_ensemble:
         )
 
 
+# 66f64a69 paper_controls. Separate from lj_cell, which stays on 36086e98.
+rule build_paper_controls_66:
+    input:
+        "anneal/.gitrepo",
+        "workflow/lj_hit_scoring/66f64a69.patch",
+        "workflow/lj_hit_scoring/paper-one-seed.patch",
+        "workflow/lj_hit_scoring/build_paper_controls.sh",
+    output:
+        f"{RESULTS}/bin/paper_controls_66f64a69",
+    log:
+        f"{RESULTS}/logs/build/paper_controls_66f64a69.log",
+    resources:
+        mem_mb=8000,
+        runtime=60,
+    shell:
+        "bash workflow/lj_hit_scoring/build_paper_controls.sh {output} > {log} 2>&1"
+
+
+rule lj_hit_scoring_cell:
+    input:
+        "workflow/scripts/lj_hit_scoring_cell.py",
+        "workflow/scripts/lj_hit_scoring_summary.py",
+        binary=f"{RESULTS}/bin/paper_controls_66f64a69",
+    output:
+        status=f"{RESULTS}/lj-hit-scoring/{{system}}/{{preset}}/seed-{{seed}}/status.json",
+        hw=f"{RESULTS}/lj-hit-scoring/{{system}}/{{preset}}/seed-{{seed}}/hw.json",
+    log:
+        f"{RESULTS}/logs/lj-hit-scoring/{{system}}/{{preset}}/seed-{{seed}}.log",
+    wildcard_constraints:
+        system="lj38|lj75",
+        preset="recommended|derived",
+        seed=r"\d+",
+    threads: 1
+    resources:
+        mem_mb=4000,
+        runtime=40,
+    shell:
+        "python -m workflow.scripts.lj_hit_scoring_cell"
+        " --binary {input.binary} --system {wildcards.system}"
+        " --preset {wildcards.preset} --seed {wildcards.seed}"
+        " --out-dir $(dirname {output.status}) > {log} 2>&1"
+
+
+rule lj_hit_scoring:
+    input:
+        expand(
+            f"{RESULTS}/lj-hit-scoring/{{system}}/{{preset}}/seed-{{seed}}/status.json",
+            system=["lj38"],
+            preset=["recommended", "derived"],
+            seed=list(range(2000, 2072)),
+        ),
+        expand(
+            f"{RESULTS}/lj-hit-scoring/{{system}}/{{preset}}/seed-{{seed}}/status.json",
+            system=["lj75"],
+            preset=["recommended", "derived"],
+            seed=list(range(2000, 2048)),
+        ),
+        "workflow/scripts/lj_hit_scoring_summary.py",
+        "resources/anneal-hit-scoring-v1/lj/lj38-recommended.txt",
+        "resources/anneal-hit-scoring-v1/lj/lj38-derived.txt",
+        "resources/anneal-hit-scoring-v1/lj/lj75-recommended.txt",
+        "resources/anneal-hit-scoring-v1/lj/lj75-derived.txt",
+    output:
+        summary=f"{RESULTS}/lj-hit-scoring/summary.json",
+        hardware=f"{RESULTS}/lj-hit-scoring/hardware.json",
+    resources:
+        mem_mb=2000,
+        runtime=10,
+    shell:
+        "python -m workflow.scripts.lj_hit_scoring_summary"
+        " --root {RESULTS}/lj-hit-scoring"
+        " --summary {output.summary} --hardware {output.hardware}"
+
+
 rule occupancy_ensemble:
     input:
         code="workflow/scripts/cells.py",

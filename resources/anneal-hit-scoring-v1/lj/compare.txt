@@ -1,0 +1,54 @@
+lj38-recommended commit=66f64a691a77335bc89ff20a100f3c010257855f seeds=72 hits=72 median_force_to_hit=1814.5 old_off_hits=71 old_on_hits=71 reference=-173.928427 hit_tolerance=0.001 budget=400000 seed_start=2000 seed_count=72
+  best_and_force_count_match_off_and_on within_tolerance_are_hits
+  seeds_whose_force_to_hit_or_hit_differ_from_off: 2009
+lj38-derived commit=66f64a691a77335bc89ff20a100f3c010257855f seeds=72 hits=72 median_force_to_hit=1886.0 old_off_hits=72 old_on_hits=72 reference=-173.928427 hit_tolerance=0.001 budget=400000 seed_start=2000 seed_count=72
+  best_and_force_count_match_off_and_on within_tolerance_are_hits
+  seeds_whose_force_to_hit_or_hit_differ_from_off: none
+lj75-recommended commit=66f64a691a77335bc89ff20a100f3c010257855f seeds=48 hits=38 median_force_to_hit=1214956.5 old_off_hits=6 old_on_hits=6 reference=-397.492331 hit_tolerance=0.001 budget=4000000 seed_start=2000 seed_count=48
+  PROBLEMS
+  seed 2001 best -396.238512 off -397.492331
+  seed 2001 best -396.238512 on -397.492331
+  seed 2003 best -396.282249 off -397.492331
+  seed 2003 best -396.282249 on -397.492331
+  seed 2005 best -396.238512 off -397.492331
+  seed 2005 best -396.238512 on -397.492331
+  seed 2006 best -396.282249 off -397.492331
+  seed 2006 best -396.282249 on -397.492331
+  seed 2008 best -395.353437 off -397.492331
+  seed 2008 best -395.353437 on -397.492331
+  seed 2012 best -397.492331 off -396.282249
+  seed 2012 best -397.492331 on -396.282249
+  seed 2014 best -397.492331 off -396.238512
+  seed 2014 best -397.492331 on -396.238512
+  seed 2017 best -396.282249 off -397.492331
+  seed 2017 best -396.282249 on -397.492331
+  seed 2019 best -396.037195 off -396.238512
+  seed 2019 best -396.037195 on -396.238512
+  seed 2027 best -396.282249 off -397.492331
+  seed 2027 best -396.282249 on -397.492331
+  seed 2029 best -396.238512 off -397.492331
+  seed 2029 best -396.238512 on -397.492331
+  seed 2043 best -396.282249 off -397.492331
+  seed 2043 best -396.282249 on -397.492331
+  seed 2046 best -397.492331 off -396.282249
+  seed 2046 best -397.492331 on -396.282249
+  seeds_whose_force_to_hit_or_hit_differ_from_off: 2000, 2002, 2004, 2007, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2018, 2020, 2021, 2022, 2023, 2024, 2025, 2026, 2028, 2030, 2031, 2032, 2033, 2034, 2035, 2036, 2037, 2038, 2039, 2040, 2041, 2042, 2043, 2044, 2045, 2046, 2047
+lj75-derived commit=66f64a691a77335bc89ff20a100f3c010257855f seeds=48 hits=43 median_force_to_hit=1631324 old_off_hits=3 old_on_hits=3 reference=-397.492331 hit_tolerance=0.001 budget=4000000 seed_start=2000 seed_count=48
+  PROBLEMS
+  seed 2009 best -397.492331 off -395.493599
+  seed 2009 best -397.492331 on -395.493599
+  seed 2017 best -396.238512 off -397.492331
+  seed 2017 best -396.238512 on -397.492331
+  seed 2024 best -397.492331 off -396.282249
+  seed 2024 best -397.492331 on -396.282249
+  seed 2026 best -395.969248 off -394.560154
+  seed 2026 best -395.969248 on -394.560154
+  seed 2031 best -397.492331 off -395.130087
+  seed 2031 best -397.492331 on -395.130087
+  seed 2035 best -396.238512 off -397.492331
+  seed 2035 best -396.238512 on -397.492331
+  seed 2038 best -395.088394 off -397.492331
+  seed 2038 best -395.088394 on -397.492331
+  seed 2039 best -396.126269 off -394.637268
+  seed 2039 best -396.126269 on -394.637268
+  seeds_whose_force_to_hit_or_hit_differ_from_off: 2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2027, 2028, 2029, 2030, 2031, 2032, 2033, 2034, 2035, 2036, 2037, 2040, 2041, 2042, 2043, 2044, 2045, 2046, 2047

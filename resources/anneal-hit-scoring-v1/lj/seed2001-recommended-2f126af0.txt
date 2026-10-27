@@ -1,0 +1,24 @@
+label: untagged
+driver: paper_controls
+commit: 2f126af0410a822395a740f9a5a1700adb7984ac
+cpu_model: Intel(R) Xeon(R) Processor
+system: lj75
+arm: recommended
+n: 75
+seed_start: 2000
+seed_count: 48
+paper_seed_count: 48
+paper_budget: 4000000
+smoke_budget: 200
+config_digest: c6ea56e5733fdfbd92a74ba6ad9992a93d48dee9e5f89ae567b1139f56f08d61
+engine_kind: lennard-jones-reduced-v1
+engine_digest: 0efc374877f13ea6db8de7e8b9dbad99dbc0d0239c10c2bd70791e3cbedb3be8
+reference: -397.492331
+hit_tolerance: 0.001
+seed: 2001
+force_count: 4000000
+force_to_hit: -
+wall_seconds: 280.908135
+best: -396.238512
+hit: false
+generations: 0

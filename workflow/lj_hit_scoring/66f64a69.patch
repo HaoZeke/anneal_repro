@@ -1,0 +1,2253 @@
+diff --git a/docs/newsfragments/+answer-polish-outside-gate.fixed.rst b/docs/newsfragments/+answer-polish-outside-gate.fixed.rst
+new file mode 100644
+index 00000000..8ac03944
+--- /dev/null
++++ b/docs/newsfragments/+answer-polish-outside-gate.fixed.rst
+@@ -0,0 +1 @@
++``WATER_POLISH_EXTERNAL=1`` runs the Euclidean answer polish only when the search geometry is outside the IRA gate, and stops that polish at the first accepted iterate inside the gate. CREST ``--opt extreme`` runs only on that outside path. Unset, ``answer_gradient`` stays zero and the reported geometry is unchanged.
+diff --git a/docs/newsfragments/+crest-polish-stays-inside.fixed.rst b/docs/newsfragments/+crest-polish-stays-inside.fixed.rst
+new file mode 100644
+index 00000000..197b30d8
+--- /dev/null
++++ b/docs/newsfragments/+crest-polish-stays-inside.fixed.rst
+@@ -0,0 +1 @@
++``WATER_POLISH_EXTERNAL=1`` stops the Euclidean polish after CREST at the first accepted iterate inside the IRA gate and keeps the lowest-energy geometry that is already inside that gate. A polish that starts inside the gate cannot report a geometry outside it.
+diff --git a/docs/newsfragments/+orbit-encounter-is-scored.fixed.rst b/docs/newsfragments/+orbit-encounter-is-scored.fixed.rst
+new file mode 100644
+index 00000000..48edc340
+--- /dev/null
++++ b/docs/newsfragments/+orbit-encounter-is-scored.fixed.rst
+@@ -0,0 +1 @@
++An orbit-completion quench that lowers the incumbent is an encounter. The charged count on that row is the ledger's spent when the incumbent was stored, which is what a first-encounter hit reads.
+diff --git a/examples/water_hexamer.rs b/examples/water_hexamer.rs
+index 6394e394..bfd9564c 100644
+--- a/examples/water_hexamer.rs
++++ b/examples/water_hexamer.rs
+@@ -10,6 +10,17 @@
+ //! Hit columns that need a same-level reference energy stay unscored.
+ //! Isomer names are assigned only when `WATER_ISOMER_DIR` holds
+ //! same-level geometries in O, H, H order.
++//!
++//! `WATER_FORCE_BUDGET`, `WATER_SEED_FIRST` and `WATER_SEED_COUNT` select a
++//! block. `WATER_START_XYZ`, when set, is the rigid-monomer template. A file
++//! whose centred monomers match the built-in water is repacked from that
++//! template. `WATER_POLISH_EXTERNAL=1` polishes with Euclidean LBFGS only
++//! when the search geometry is outside the IRA gate, and stops at the first
++//! accepted iterate inside the gate. CREST `--opt extreme` runs only if that
++//! polish is still outside. The polish after a usable CREST geometry uses
++//! that same stop and keeps the lowest-energy geometry that is inside the
++//! gate. Unset, the search is the paper driver: no answer polish, no CREST,
++//! and the O-H wall stays off.
+ 
+ #[path = "common/pipe_engine.rs"]
+ mod pipe_engine;
+@@ -22,8 +33,9 @@ use std::sync::Mutex;
+ use std::time::Instant;
+ 
+ use anneal_core::catalog::census::{
+-    BasinCensus, PRODUCTION_MAX_UNSEEN_MASS, PRODUCTION_MINIMUM_VISITS,
++    BasinCensus, PRODUCTION_MAX_UNSEEN_MASS, PRODUCTION_MINIMUM_VISITS, WITNESS_TRIPLETON_CEILING,
+ };
++use anneal_core::catalog::leftover_esty_upper;
+ use anneal_core::catalog::molecular::{
+     EINDIR_REV, EINDIR_VERSION, ENGINE_KIND, GFN2_ACCURACY, GFN2_HEXAMER_BUDGET,
+     GFN2_MAX_ITERATIONS, GFN2_METHOD, GOOD_TURING_CHECKPOINT_INTERVAL, MolecularCatalogPresetError,
+@@ -32,13 +44,18 @@ use anneal_core::catalog::molecular::{
+     PETMAD_ENGINE_KIND, PETMAD_HEXAMER_BUDGET, PETMAD_MODEL_NAME, RGPOT_REV, RGPOT_VERSION,
+     VACUUM_BOX, WATER_HEXAMER_MOLECULES, WATER_HEXAMER_SEED_COUNT, WATER_HEXAMER_SEED_START,
+     WATER_ISOMER_NAMES, WaterSearchArm, assign_isomer, classify_geometry, configure_water_arm,
+-    good_turing_stop_reason, isomer_reference_gate, monomers_intact, reference_coordinates,
++    good_turing_stop_reason, good_turing_target_stop_at, isomer_reference_gate, isomer_witness,
++    monomers_intact, reference_coordinates, reference_prism_gradient_ev_per_angstrom,
+     sorted_oxygen_distances, water_groups, water_species,
+ };
+ use anneal_core::methods::cluster_hopping::{
+-    CheckpointAction, Config, Ledger, MoveLibrary, QuenchStatus, repack_rigid_groups,
++    CheckpointAction, Config, Ledger, MoveLibrary, Outcome, QuenchStatus, SearchError,
++    repack_rigid_groups,
++};
++use anneal_core::methods::cluster_search::{
++    RelaxStats, last_search_phase, polish_recorded_answer_until, search_from,
++    search_from_with_checkpoint,
+ };
+-use anneal_core::methods::cluster_search::{search_from, search_from_with_checkpoint};
+ use eindir_core::gradient::{DifferentiableObjective, Gradient};
+ use eindir_core::{Bounds, Objective};
+ use libloading::{Library, Symbol};
+@@ -49,6 +66,17 @@ use rgpot_eindir::{RgpotObjective, emit_engine_manifest};
+ 
+ const SMOKE_BUDGET: usize = 12;
+ 
++/// Onset of the template O-H wall. Intact GFN2 minima sit near 0.97 A, so the
++/// wall is zero there. It is applied only when `WATER_POLISH_EXTERNAL=1`.
++const OH_WALL_ONSET_A: f64 = 1.15;
++
++/// Stiffness of that wall, in eV per square angstrom.
++const OH_WALL_EV_PER_A2: f64 = 200.0;
++
++fn external_polish_on() -> bool {
++    std::env::var("WATER_POLISH_EXTERNAL").ok().as_deref() == Some("1")
++}
++
+ #[repr(C)]
+ struct MtaConfig {
+     model_path: *const c_char,
+@@ -101,12 +129,21 @@ impl ForceObjective {
+ 
+     fn value_and_gradient(&self, x: ArrayView1<f64>) -> (f64, Array1<f64>) {
+         let coordinates: Vec<f64> = x.iter().copied().collect();
+-        let (energy, gradient) = (self.eval.lock().expect("engine lock").as_mut())(&coordinates);
+-        if gradient.len() == self.dim {
+-            (energy, Array1::from_vec(gradient))
+-        } else {
+-            (f64::NAN, Array1::from_elem(self.dim, f64::NAN))
++        let (energy, mut gradient) =
++            (self.eval.lock().expect("engine lock").as_mut())(&coordinates);
++        if gradient.len() != self.dim || !energy.is_finite() {
++            return (f64::NAN, Array1::from_elem(self.dim, f64::NAN));
+         }
++        if external_polish_on() {
++            let (wall, wall_gradient) = oh_wall(&coordinates);
++            if wall != 0.0 {
++                for (component, extra) in gradient.iter_mut().zip(wall_gradient) {
++                    *component += extra;
++                }
++            }
++            return (energy + wall, Array1::from_vec(gradient));
++        }
++        (energy, Array1::from_vec(gradient))
+     }
+ }
+ 
+@@ -214,7 +251,287 @@ fn selection(arg: &str, choices: &[(&str, &str)]) -> Vec<String> {
+     );
+ }
+ 
++fn campaign_budget(engine: &str, smoke: bool) -> usize {
++    if smoke {
++        return SMOKE_BUDGET;
++    }
++    if let Ok(text) = std::env::var("WATER_FORCE_BUDGET") {
++        let budget: usize = text
++            .parse()
++            .unwrap_or_else(|error| panic!("WATER_FORCE_BUDGET {text:?}: {error}"));
++        assert!(budget > 0, "WATER_FORCE_BUDGET must be positive");
++        return budget;
++    }
++    match engine {
++        "gfn2" => GFN2_HEXAMER_BUDGET,
++        "pbe" => PBE_HEXAMER_BUDGET,
++        "petmad" => PETMAD_HEXAMER_BUDGET,
++        other => panic!("unknown engine {other}"),
++    }
++}
++
++fn seed_block(smoke: bool) -> (u64, u64) {
++    if smoke {
++        return (WATER_HEXAMER_SEED_START, 1);
++    }
++    let first = match std::env::var("WATER_SEED_FIRST") {
++        Ok(text) => text
++            .parse()
++            .unwrap_or_else(|error| panic!("WATER_SEED_FIRST {text:?}: {error}")),
++        Err(_) => WATER_HEXAMER_SEED_START,
++    };
++    let count = match std::env::var("WATER_SEED_COUNT") {
++        Ok(text) => text
++            .parse()
++            .unwrap_or_else(|error| panic!("WATER_SEED_COUNT {text:?}: {error}")),
++        Err(_) => WATER_HEXAMER_SEED_COUNT,
++    };
++    assert!(count > 0, "WATER_SEED_COUNT must be positive");
++    (first, count)
++}
++
++fn monomer_centred(coordinates: &[f64], molecule: usize) -> [[f64; 3]; 3] {
++    let base = 9 * molecule;
++    let mut atoms = [[0.0; 3]; 3];
++    let mut com = [0.0; 3];
++    for atom in 0..3 {
++        for axis in 0..3 {
++            let value = coordinates[base + 3 * atom + axis];
++            atoms[atom][axis] = value;
++            com[axis] += value;
++        }
++    }
++    for value in &mut com {
++        *value /= 3.0;
++    }
++    for atom in &mut atoms {
++        for axis in 0..3 {
++            atom[axis] -= com[axis];
++        }
++    }
++    atoms
++}
++
++fn water_template_matches(parsed: &[f64], builtin: &[f64]) -> bool {
++    if parsed.len() != builtin.len() || builtin.len() != 9 * WATER_HEXAMER_MOLECULES {
++        return false;
++    }
++    let reference = monomer_centred(builtin, 0);
++    for molecule in 0..WATER_HEXAMER_MOLECULES {
++        let found = monomer_centred(parsed, molecule);
++        for atom in 0..3 {
++            for axis in 0..3 {
++                if (found[atom][axis] - reference[atom][axis]).abs() > 1e-6 {
++                    return false;
++                }
++            }
++        }
++    }
++    true
++}
++
++fn prepared_water_start(
++    parsed: Option<&[f64]>,
++    builtin: &[f64],
++    groups: &[Vec<usize>],
++    length_scale: f64,
++    seed: u64,
++) -> (Array1<f64>, usize) {
++    let template = match parsed {
++        Some(coordinates) if water_template_matches(coordinates, builtin) => builtin,
++        Some(coordinates) => coordinates,
++        None => builtin,
++    };
++    let mut rng = StdRng::seed_from_u64(seed);
++    let packed = repack_rigid_groups(ArrayView1::from(template), groups, length_scale, &mut rng);
++    separate_overlapped_start(packed, WATER_HEXAMER_MOLECULES)
++}
++
++fn separate_overlapped_start(mut start: Array1<f64>, n_molecules: usize) -> (Array1<f64>, usize) {
++    let Ok(groups) = water_groups(n_molecules) else {
++        return (start, 0);
++    };
++    let mut steps = 0usize;
++    for _ in 0..64 {
++        let intact = start
++            .as_slice()
++            .and_then(|coordinates| monomers_intact(coordinates, n_molecules).ok())
++            .unwrap_or(false);
++        if intact {
++            return (start, steps);
++        }
++        steps += 1;
++        let mut coms = vec![[0.0; 3]; groups.len()];
++        for (group_index, atoms) in groups.iter().enumerate() {
++            if atoms.is_empty() {
++                continue;
++            }
++            for &atom in atoms {
++                for axis in 0..3 {
++                    coms[group_index][axis] += start[3 * atom + axis];
++                }
++            }
++            let count = atoms.len() as f64;
++            for value in &mut coms[group_index] {
++                *value /= count;
++            }
++        }
++        let mut global = [0.0; 3];
++        for com in &coms {
++            for axis in 0..3 {
++                global[axis] += com[axis];
++            }
++        }
++        let count = groups.len().max(1) as f64;
++        for value in &mut global {
++            *value /= count;
++        }
++        for (group_index, atoms) in groups.iter().enumerate() {
++            let mut direction = [0.0; 3];
++            for axis in 0..3 {
++                direction[axis] = coms[group_index][axis] - global[axis];
++            }
++            let mut norm = direction.iter().map(|value| value * value).sum::<f64>();
++            if norm < 1e-8 {
++                direction = [
++                    (group_index % 3) as f64 - 1.0,
++                    (group_index / 3) as f64 - 1.0,
++                    0.4,
++                ];
++                norm = direction.iter().map(|value| value * value).sum::<f64>();
++            }
++            let scale = 0.25 / norm.sqrt();
++            for &atom in atoms {
++                for axis in 0..3 {
++                    start[3 * atom + axis] += direction[axis] * scale;
++                }
++            }
++        }
++    }
++    (start, steps)
++}
++
++fn covalent_oh_span(coordinates: &[f64]) -> (f64, f64) {
++    if coordinates.len() != 9 * WATER_HEXAMER_MOLECULES {
++        return (f64::NAN, f64::NAN);
++    }
++    let mut min = f64::INFINITY;
++    let mut max = 0.0_f64;
++    for molecule in 0..WATER_HEXAMER_MOLECULES {
++        let oxygen = 9 * molecule;
++        for hydrogen in [oxygen + 3, oxygen + 6] {
++            let mut square = 0.0;
++            for axis in 0..3 {
++                let delta = coordinates[hydrogen + axis] - coordinates[oxygen + axis];
++                square += delta * delta;
++            }
++            let distance = square.sqrt();
++            min = min.min(distance);
++            max = max.max(distance);
++        }
++    }
++    (min, max)
++}
++
++fn oh_wall(coordinates: &[f64]) -> (f64, Vec<f64>) {
++    let mut energy = 0.0;
++    let mut gradient = Vec::new();
++    if coordinates.len() != 9 * WATER_HEXAMER_MOLECULES {
++        return (0.0, gradient);
++    }
++    for molecule in 0..WATER_HEXAMER_MOLECULES {
++        let oxygen = 9 * molecule;
++        for hydrogen in [oxygen + 3, oxygen + 6] {
++            let mut square = 0.0;
++            for axis in 0..3 {
++                let delta = coordinates[hydrogen + axis] - coordinates[oxygen + axis];
++                square += delta * delta;
++            }
++            let distance = square.sqrt();
++            if !distance.is_finite() || distance <= OH_WALL_ONSET_A || distance < 1e-12 {
++                continue;
++            }
++            let excess = distance - OH_WALL_ONSET_A;
++            energy += OH_WALL_EV_PER_A2 * excess * excess;
++            if gradient.is_empty() {
++                gradient.resize(coordinates.len(), 0.0);
++            }
++            let slope = 2.0 * OH_WALL_EV_PER_A2 * excess / distance;
++            for axis in 0..3 {
++                let component = (coordinates[hydrogen + axis] - coordinates[oxygen + axis]) * slope;
++                gradient[hydrogen + axis] += component;
++                gradient[oxygen + axis] -= component;
++            }
++        }
++    }
++    (energy, gradient)
++}
++
++fn write_geometry(seed: u64, coordinates: &[f64], energy: f64) {
++    let Ok(dir) = std::env::var("WATER_GEOM_DIR") else {
++        return;
++    };
++    if coordinates.len() != 9 * WATER_HEXAMER_MOLECULES {
++        return;
++    }
++    if std::fs::create_dir_all(&dir).is_err() {
++        return;
++    }
++    let mut text = format!("18\nseed {seed} energy {energy:.10}\n");
++    for molecule in 0..WATER_HEXAMER_MOLECULES {
++        for (offset, symbol) in [(0, "O"), (3, "H"), (6, "H")] {
++            let base = 9 * molecule + offset;
++            text.push_str(&format!(
++                "{symbol} {:.10} {:.10} {:.10}\n",
++                coordinates[base],
++                coordinates[base + 1],
++                coordinates[base + 2]
++            ));
++        }
++    }
++    let _ = std::fs::write(PathBuf::from(dir).join(format!("seed-{seed}.xyz")), text);
++}
++
++fn incumbent_inside(
++    state: Option<&[f64]>,
++    references: &[(&str, &[f64])],
++    gate: Option<f64>,
++) -> bool {
++    let Some(state) = state else {
++        return false;
++    };
++    if monomers_intact(state, WATER_HEXAMER_MOLECULES) != Ok(true) {
++        return false;
++    }
++    assign_isomer(state, WATER_HEXAMER_MOLECULES, references, gate)
++        .ok()
++        .is_some_and(|matched| matched.name.is_some())
++}
++
++#[derive(Clone, Copy, Default)]
++struct ExternalPhase {
++    setup_seconds: f64,
++    check_seconds: f64,
++    check_calls: usize,
++    second_seconds: f64,
++    second_calls: usize,
++}
++
++thread_local! {
++    static LAST_EXTERNAL_PHASE: std::cell::Cell<ExternalPhase> =
++        std::cell::Cell::new(ExternalPhase::default());
++}
++
++fn remember_external_phase(phase: ExternalPhase) {
++    LAST_EXTERNAL_PHASE.with(|cell| cell.set(phase));
++}
++
++fn last_external_phase() -> ExternalPhase {
++    LAST_EXTERNAL_PHASE.with(|cell| cell.get())
++}
++
+ fn run_arm(engine: &str, arm_name: &str, smoke: bool) -> String {
++    let arm_started = Instant::now();
+     let arm = match arm_name {
+         "recommended" => WaterSearchArm::Recommended,
+         "communicating" => WaterSearchArm::Communicating,
+@@ -222,18 +539,10 @@ fn run_arm(engine: &str, arm_name: &str, smoke: bool) -> String {
+         "good_turing" => WaterSearchArm::GoodTuring,
+         other => panic!("unknown arm {other}"),
+     };
+-    let budget = if smoke {
+-        SMOKE_BUDGET
+-    } else {
+-        match engine {
+-            "gfn2" => GFN2_HEXAMER_BUDGET,
+-            "pbe" => PBE_HEXAMER_BUDGET,
+-            "petmad" => PETMAD_HEXAMER_BUDGET,
+-            other => panic!("unknown engine {other}"),
+-        }
+-    };
+-    let seed0 = WATER_HEXAMER_SEED_START;
+-    let seeds = if smoke { 1 } else { WATER_HEXAMER_SEED_COUNT };
++    let budget = campaign_budget(engine, smoke);
++    let (seed0, seeds) = seed_block(smoke);
++    let external_on = external_polish_on();
++    let witness_ceiling = std::env::var("WATER_WITNESS_TRIPLETON").ok().as_deref() == Some("1");
+     let mut text = String::new();
+     text.push_str(&format!(
+         "\nengine: {engine}\narm: {arm_name}\nbudget: {budget}\nseeds: {seed0}..{}\n",
+@@ -245,6 +554,10 @@ fn run_arm(engine: &str, arm_name: &str, smoke: bool) -> String {
+     let groups = water_groups(WATER_HEXAMER_MOLECULES).expect("hexamer groups");
+     let mut cfg = Config::recommended_molecular(species, groups.clone(), 1.0);
+     configure_water_arm(&mut cfg, arm);
++    if external_on {
++        cfg.answer_gradient = reference_prism_gradient_ev_per_angstrom();
++    }
++    text.push_str(&format!("witness_tripleton_ceiling: {witness_ceiling}\n"));
+     cfg.move_library = MoveLibrary::Molecular {
+         groups: groups.clone(),
+         reactive: false,
+@@ -280,6 +593,7 @@ fn run_arm(engine: &str, arm_name: &str, smoke: bool) -> String {
+     text.push_str(&deposited_calculator(engine));
+     text.push_str(&assign_references(&references, &reference_views, gate));
+     text.push_str(&classify_gofee(&reference_views, gate));
++    let load_started = Instant::now();
+     let loaded = load_engine(engine, n_atoms);
+     let Ok(objective) = loaded else {
+         text.push_str(&format!(
+@@ -289,16 +603,55 @@ fn run_arm(engine: &str, arm_name: &str, smoke: bool) -> String {
+         return text;
+     };
+     text.push_str("engine_loaded: true\n");
+-    text.push_str(&evaluate_references(&objective, &references));
++    let engine_load_s = load_started.elapsed().as_secs_f64();
++    text.push_str(&format!("phase_engine_load_seconds: {engine_load_s:.6}\n"));
++    let references_started = Instant::now();
++    let (reference_report, prism_energy) = evaluate_references(&objective, &references);
++    let reference_eval_s = references_started.elapsed().as_secs_f64();
++    text.push_str(&format!(
++        "phase_reference_eval_seconds: {reference_eval_s:.6}\n"
++    ));
++    text.push_str(&reference_report);
+     let template = reference_coordinates(WATER_HEXAMER_MOLECULES).expect("template");
++    let forced_start = match std::env::var("WATER_START_XYZ") {
++        Ok(path) => match read_start_xyz(&path) {
++            Some(coordinates) => {
++                text.push_str(&format!("start_xyz: {path}\nstart_xyz_status: read\n"));
++                Some(coordinates)
++            }
++            None => {
++                text.push_str(&format!(
++                    "start_xyz: {path}\nstart_xyz_status: rejected\nsearch: not started\n"
++                ));
++                return text;
++            }
++        },
++        Err(_) => {
++            text.push_str("start_xyz: unset\nstart_xyz_status: built-in\n");
++            None
++        }
++    };
+     for seed in seed0..seed0 + seeds {
+-        let mut rng = StdRng::seed_from_u64(seed);
+-        let start = repack_rigid_groups(
+-            ArrayView1::from(&template),
+-            &groups,
+-            cfg.length_scale,
+-            &mut rng,
+-        );
++        let (start, spread_steps) = if external_on || forced_start.is_some() {
++            prepared_water_start(
++                forced_start.as_deref(),
++                &template,
++                &groups,
++                cfg.length_scale,
++                seed,
++            )
++        } else {
++            let mut rng = StdRng::seed_from_u64(seed);
++            (
++                repack_rigid_groups(
++                    ArrayView1::from(&template),
++                    &groups,
++                    cfg.length_scale,
++                    &mut rng,
++                ),
++                0,
++            )
++        };
+         let start_intact =
+             monomers_intact(start.as_slice().unwrap_or(&[]), WATER_HEXAMER_MOLECULES)
+                 .unwrap_or(false);
+@@ -324,8 +677,55 @@ fn run_arm(engine: &str, arm_name: &str, smoke: bool) -> String {
+             }
+         }
+         let mut ledger = Ledger::new(budget);
++        remember_external_phase(ExternalPhase::default());
++        let before_wall_s = arm_started.elapsed().as_secs_f64();
+         let wall = Instant::now();
+-        let (outcome, stats) = if arm == WaterSearchArm::GoodTuring {
++        let (
++            mut outcome,
++            mut stats,
++            mut first_hit_calls,
++            mut first_hit_wall,
++            mut first_hit_isomer,
++            mut first_prism_calls,
++            mut first_prism_wall,
++        ) = if arm == WaterSearchArm::GoodTuring && external_on {
++            let ceiling = if witness_ceiling {
++                WITNESS_TRIPLETON_CEILING
++            } else {
++                PRODUCTION_MAX_UNSEEN_MASS
++            };
++            match witnessed_good_turing(
++                &objective,
++                &cfg,
++                &mut ledger,
++                start.view(),
++                seed,
++                &template,
++                &reference_views,
++                gate,
++                ceiling,
++                witness_ceiling,
++                &wall,
++            ) {
++                Ok((outcome, stats, trace, retired, marks)) => {
++                    text.push_str(&trace);
++                    text.push_str(&format!("good_turing_saturated: {retired}\n"));
++                    (
++                        outcome,
++                        stats,
++                        marks.first_hit_calls,
++                        marks.first_hit_wall,
++                        marks.first_hit_isomer,
++                        marks.first_prism_calls,
++                        marks.first_prism_wall,
++                    )
++                }
++                Err(error) => {
++                    text.push_str(&format!("search_error: {error}\n"));
++                    return text;
++                }
++            }
++        } else if arm == WaterSearchArm::GoodTuring {
+             let mut census = BasinCensus::new(
+                 sorted_oxygen_distances(&template, WATER_HEXAMER_MOLECULES)
+                     .expect("descriptor")
+@@ -385,7 +785,7 @@ fn run_arm(engine: &str, arm_name: &str, smoke: bool) -> String {
+                         "good_turing_saturated: {}\n",
+                         good_turing_stop_reason(&census).is_some()
+                     ));
+-                    result
++                    (result.0, result.1, None, None, None, None, None)
+                 }
+                 Err(error) => {
+                     text.push_str(&format!("search_error: {error}\n"));
+@@ -394,21 +794,90 @@ fn run_arm(engine: &str, arm_name: &str, smoke: bool) -> String {
+             }
+         } else {
+             match search_from(&objective, &cfg, &mut ledger, start.view(), seed) {
+-                Ok(result) => result,
++                Ok(result) => (result.0, result.1, None, None, None, None, None),
+                 Err(error) => {
+                     text.push_str(&format!("search_error: {error}\n"));
+                     return text;
+                 }
+             }
+         };
++        let mut deferred_polish_s = 0.0;
++        let mut deferred_polish_calls = 0usize;
++        let answer_polish = if !external_on {
++            "library"
++        } else if incumbent_inside(
++            outcome
++                .best_state
++                .as_ref()
++                .and_then(|state| state.as_slice()),
++            &reference_views,
++            gate,
++        ) {
++            "inside"
++        } else {
++            let spent_before_polish = ledger.spent();
++            let polish_started = Instant::now();
++            polish_recorded_answer_until(
++                &objective,
++                &cfg,
++                &mut ledger,
++                &mut outcome,
++                &mut stats,
++                |coordinates| incumbent_inside(Some(coordinates), &reference_views, gate),
++            );
++            deferred_polish_s = polish_started.elapsed().as_secs_f64();
++            deferred_polish_calls = ledger.spent().saturating_sub(spent_before_polish);
++            "outside"
++        };
++        let polished_inside = answer_polish != "library"
++            && incumbent_inside(
++                outcome
++                    .best_state
++                    .as_ref()
++                    .and_then(|state| state.as_slice()),
++                &reference_views,
++                gate,
++            );
++        let (external_calls, external_wall, external_status) =
++            if answer_polish == "outside" && !polished_inside {
++                crest_then_library(
++                    &objective,
++                    &cfg,
++                    &mut ledger,
++                    &mut outcome,
++                    &mut stats,
++                    seed,
++                    &reference_views,
++                    gate,
++                )
++            } else if polished_inside {
++                (
++                    0,
++                    0.0,
++                    if answer_polish == "inside" {
++                        "inside"
++                    } else {
++                        "lbfgs"
++                    },
++                )
++            } else {
++                (0, 0.0, "none")
++            };
+         let wall_s = wall.elapsed().as_secs_f64();
++        let after_wall = Instant::now();
++        let search_phase = last_search_phase();
++        let external_phase = last_external_phase();
+         let best = outcome.best;
+-        let intact = outcome
++        let best_slice = outcome
+             .best_state
+             .as_ref()
+-            .and_then(|state| state.as_slice())
++            .and_then(|state| state.as_slice());
++        let (start_oh_min, start_oh_max) = covalent_oh_span(start.as_slice().unwrap_or(&[]));
++        let (best_oh_min, best_oh_max) = covalent_oh_span(best_slice.unwrap_or(&[]));
++        let intact = best_slice
+             .and_then(|state| monomers_intact(state, WATER_HEXAMER_MOLECULES).ok())
+             .unwrap_or(false);
++        write_geometry(seed, best_slice.unwrap_or(&[]), best);
+         let (isomer_name, isomer_rmsd, isomer_reason) = if !intact {
+             (
+                 "unassigned".to_owned(),
+@@ -474,6 +943,65 @@ fn run_arm(engine: &str, arm_name: &str, smoke: bool) -> String {
+             stats.converged,
+             stats.total()
+         ));
++        let hit = if isomer_reason == "inside gate" {
++            "1"
++        } else if gate.is_none() || reference_views.is_empty() {
++            "unscored"
++        } else {
++            "0"
++        };
++        let first_hit_calls_text = first_hit_calls
++            .take()
++            .map(|value| value.to_string())
++            .unwrap_or_else(|| "none".to_owned());
++        let first_hit_wall_text = first_hit_wall
++            .take()
++            .map(|value| format!("{value:.6}"))
++            .unwrap_or_else(|| "none".to_owned());
++        let first_hit_isomer_text = first_hit_isomer.take().unwrap_or_else(|| "none".to_owned());
++        let first_prism_calls_text = first_prism_calls
++            .take()
++            .map(|value| value.to_string())
++            .unwrap_or_else(|| "none".to_owned());
++        let first_prism_wall_text = first_prism_wall
++            .take()
++            .map(|value| format!("{value:.6}"))
++            .unwrap_or_else(|| "none".to_owned());
++        let prism_views: Vec<(&str, &[f64])> = reference_views
++            .iter()
++            .copied()
++            .filter(|(name, _)| *name == "prism")
++            .collect();
++        let prism_rmsd = best_slice.and_then(|state| {
++            assign_isomer(state, WATER_HEXAMER_MOLECULES, &prism_views, None)
++                .ok()
++                .and_then(|matched| matched.rmsd)
++        });
++        let prism_rmsd_text = prism_rmsd
++            .map(|value| format!("{value:.6}"))
++            .unwrap_or_else(|| "none".to_owned());
++        let prism_delta_text = prism_energy
++            .map(|reference| format!("{:.12}", best - reference))
++            .unwrap_or_else(|| "none".to_owned());
++        let after_wall_s = after_wall.elapsed().as_secs_f64();
++        // Cold start and the search that produces the answer. Reference
++        // evaluations are deposited-isomer scoring and are not in this wall.
++        // The final IRA assignment is phase_after_wall and is not in it.
++        // CREST's matched wall is its process wall minus the post-cap
++        // ensemble optimisation, which this arm does not run.
++        let matched_wall_s = before_wall_s - reference_eval_s + wall_s;
++        text.push_str(&format!(
++            "start_spread_steps: {spread_steps}\nstart_oh_min_A: {start_oh_min:.6}\nstart_oh_max_A: {start_oh_max:.6}\nbest_oh_min_A: {best_oh_min:.6}\nbest_oh_max_A: {best_oh_max:.6}\nhit: {hit}\nfirst_hit_calls: {first_hit_calls_text}\nfirst_hit_wall_seconds: {first_hit_wall_text}\nfirst_hit_isomer: {first_hit_isomer_text}\nfirst_prism_calls: {first_prism_calls_text}\nfirst_prism_wall_seconds: {first_prism_wall_text}\nprism_rmsd_A: {prism_rmsd_text}\nprism_delta_eV: {prism_delta_text}\nanswer_gradient: {}\nexternal_polish: {external_status}\nexternal_polish_calls: {external_calls}\nexternal_polish_wall_seconds: {external_wall:.6}\nphase_engine_load_seconds: {engine_load_s:.6}\nphase_reference_eval_seconds: {reference_eval_s:.6}\nphase_before_wall_seconds: {before_wall_s:.6}\nphase_search_seconds: {search_s:.6}\nphase_lbfgs_seconds: {lbfgs_s:.6}\nphase_lbfgs_calls: {lbfgs_calls}\nphase_answer_polish: {answer_polish}\nphase_external_setup_seconds: {setup_s:.6}\nphase_crest_check_seconds: {check_s:.6}\nphase_crest_check_calls: {check_calls}\nphase_lbfgs2_seconds: {lbfgs2_s:.6}\nphase_lbfgs2_calls: {lbfgs2_calls}\nphase_after_wall_seconds: {after_wall_s:.6}\nphase_matched_wall_seconds: {matched_wall_s:.6}\n",
++            cfg.answer_gradient,
++            search_s = search_phase.search_seconds,
++            lbfgs_s = search_phase.polish_seconds + deferred_polish_s,
++            lbfgs_calls = search_phase.polish_calls + deferred_polish_calls,
++            setup_s = external_phase.setup_seconds,
++            check_s = external_phase.check_seconds,
++            check_calls = external_phase.check_calls,
++            lbfgs2_s = external_phase.second_seconds,
++            lbfgs2_calls = external_phase.second_calls,
++        ));
+     }
+     text
+ }
+@@ -532,8 +1060,12 @@ fn assign_references(
+     text
+ }
+ 
+-fn evaluate_references(objective: &ForceObjective, references: &[(String, Vec<f64>)]) -> String {
++fn evaluate_references(
++    objective: &ForceObjective,
++    references: &[(String, Vec<f64>)],
++) -> (String, Option<f64>) {
+     let mut text = String::new();
++    let mut prism_energy = None;
+     for (name, coordinates) in references {
+         let (energy, gradient) = objective.value_and_gradient(ArrayView1::from(coordinates));
+         let mut max_force: f64 = 0.0;
+@@ -542,11 +1074,14 @@ fn evaluate_references(objective: &ForceObjective, references: &[(String, Vec<f6
+             let norm = (atom[0] * atom[0] + atom[1] * atom[1] + atom[2] * atom[2]).sqrt();
+             max_force = max_force.max(norm);
+         }
++        if name == "prism" {
++            prism_energy = Some(energy);
++        }
+         text.push_str(&format!(
+             "reference_energy: {name} {energy:.12} max_force {max_force:.6}\n"
+         ));
+     }
+-    text
++    (text, prism_energy)
+ }
+ 
+ fn load_deposited(engine: &str, n_atoms: usize) -> Result<ForceObjective, String> {
+@@ -842,3 +1377,414 @@ fn parse_xyz(text: &str) -> Option<Vec<f64>> {
+     }
+     (coordinates.len() == 9 * WATER_HEXAMER_MOLECULES).then_some(coordinates)
+ }
++
++struct HitMarks {
++    first_hit_calls: Option<usize>,
++    first_hit_wall: Option<f64>,
++    first_hit_isomer: Option<String>,
++    first_prism_calls: Option<usize>,
++    first_prism_wall: Option<f64>,
++}
++
++fn witnessed_good_turing<O>(
++    objective: &O,
++    cfg: &Config,
++    ledger: &mut Ledger,
++    start: ArrayView1<f64>,
++    seed: u64,
++    template: &[f64],
++    reference_views: &[(&str, &[f64])],
++    gate: Option<f64>,
++    ceiling: f64,
++    require_incumbent: bool,
++    wall: &Instant,
++) -> Result<(Outcome, RelaxStats, String, bool, HitMarks), SearchError>
++where
++    O: DifferentiableObjective<f64> + ?Sized,
++{
++    let mut census = BasinCensus::new(
++        sorted_oxygen_distances(template, WATER_HEXAMER_MOLECULES)
++            .expect("descriptor")
++            .len(),
++        OXYGEN_DISTANCE_CENSUS_RADIUS_A,
++    )
++    .expect("census");
++    let mut retired = false;
++    let mut trace = String::new();
++    let mut marks = HitMarks {
++        first_hit_calls: None,
++        first_hit_wall: None,
++        first_hit_isomer: None,
++        first_prism_calls: None,
++        first_prism_wall: None,
++    };
++    let mut checkpoint = |snapshot: anneal_core::methods::cluster_hopping::ChainCheckpoint<'_>| {
++        let window_calls: usize = snapshot
++            .quench_boundaries()
++            .iter()
++            .map(|boundary| boundary.charged_calls())
++            .sum();
++        let mut calls = snapshot.charged().saturating_sub(window_calls);
++        for boundary in snapshot.quench_boundaries() {
++            calls = calls.saturating_add(boundary.charged_calls());
++            if boundary.status() != QuenchStatus::Validated {
++                continue;
++            }
++            let state = boundary.state();
++            let Some(state) = state.as_slice() else {
++                continue;
++            };
++            let Ok(descriptor) = sorted_oxygen_distances(state, WATER_HEXAMER_MOLECULES) else {
++                continue;
++            };
++            let matched = assign_isomer(state, WATER_HEXAMER_MOLECULES, reference_views, gate).ok();
++            let witness_name = matched.as_ref().and_then(|item| item.name.clone());
++            let Some(witness) = witness_name.as_deref().and_then(isomer_witness) else {
++                continue;
++            };
++            if census.observe_witness(&descriptor, Some(witness)).is_err() {
++                continue;
++            }
++            if let Some(matched) = matched.as_ref() {
++                if marks.first_hit_calls.is_none()
++                    && let Some(name) = matched.name.clone()
++                {
++                    marks.first_hit_calls = Some(calls);
++                    marks.first_hit_wall = Some(wall.elapsed().as_secs_f64());
++                    marks.first_hit_isomer = Some(name);
++                }
++                if marks.first_prism_calls.is_none() && matched.name.as_deref() == Some("prism") {
++                    marks.first_prism_calls = Some(calls);
++                    marks.first_prism_wall = Some(wall.elapsed().as_secs_f64());
++                }
++            }
++            let visits = census.total_visits();
++            let singletons = census.singleton_count();
++            let doubletons = census.doubleton_count();
++            let mass = census
++                .unseen_mass()
++                .map(|value| value.to_string())
++                .unwrap_or_else(|| "none".to_owned());
++            let hatch = ((singletons + 1) as f64 / (visits + 1) as f64).to_string();
++            let upper = leftover_esty_upper(visits, singletons, doubletons)
++                .map(|value| value.to_string())
++                .unwrap_or_else(|| "none".to_owned());
++            let witness_label = witness_name.unwrap_or_else(|| "none".to_owned());
++            trace.push_str(&format!(
++                "good_turing_trace: force_calls={calls} visits={visits} unseen_mass={mass} singletons={singletons} doubletons={doubletons} hatch={hatch} esty_upper={upper} witness={witness_label} max_unseen_mass={ceiling}\n"
++            ));
++        }
++        let mut stop = good_turing_target_stop_at(&census, ceiling);
++        if stop.is_some() && require_incumbent {
++            let best_state = snapshot.best_state();
++            let best = best_state.as_ref().and_then(|state| state.as_slice());
++            if !incumbent_inside(best, reference_views, gate) {
++                stop = None;
++            }
++        }
++        if let Some(reason) = stop {
++            retired = true;
++            CheckpointAction::Retire {
++                reason: reason.to_owned(),
++            }
++        } else {
++            CheckpointAction::Continue
++        }
++    };
++    let (outcome, stats) = search_from_with_checkpoint(
++        objective,
++        cfg,
++        ledger,
++        start,
++        seed,
++        GOOD_TURING_CHECKPOINT_INTERVAL,
++        &mut checkpoint,
++    )?;
++    Ok((outcome, stats, trace, retired, marks))
++}
++
++fn crest_then_library<O>(
++    objective: &O,
++    cfg: &Config,
++    ledger: &mut Ledger,
++    outcome: &mut Outcome,
++    stats: &mut RelaxStats,
++    seed: u64,
++    references: &[(&str, &[f64])],
++    gate: Option<f64>,
++) -> (usize, f64, &'static str)
++where
++    O: DifferentiableObjective<f64> + ?Sized,
++{
++    let kept_energy = outcome.best;
++    let kept_state = outcome.best_state.clone();
++    let kept_inside = incumbent_inside(
++        kept_state.as_ref().and_then(|state| state.as_slice()),
++        references,
++        gate,
++    );
++    // Lowest-energy geometry already inside the gate. The call that reaches
++    // CREST is outside, so this starts empty unless a caller handed in an
++    // inside geometry. A usable CREST geometry that is inside is recorded
++    // before the second polish, and that snapshot is what a later outside
++    // point is not allowed to replace.
++    let mut best_inside: Option<(f64, Array1<f64>)> = if kept_inside {
++        kept_state.clone().map(|state| (kept_energy, state))
++    } else {
++        None
++    };
++    let consider_inside = |best_inside: &mut Option<(f64, Array1<f64>)>,
++                           energy: f64,
++                           state: &Array1<f64>,
++                           inside: bool| {
++        if !inside || !energy.is_finite() {
++            return;
++        }
++        let replace = best_inside.as_ref().is_none_or(|(kept, _)| energy < *kept);
++        if replace {
++            *best_inside = Some((energy, state.clone()));
++        }
++    };
++    let Some(crest) = std::env::var("CREST_BIN")
++        .ok()
++        .filter(|path| PathBuf::from(path).is_file())
++    else {
++        return (0, 0.0, "unavailable");
++    };
++    let Some(coordinates) = kept_state
++        .as_ref()
++        .and_then(|state| state.as_slice().map(|slice| slice.to_vec()))
++    else {
++        return (0, 0.0, "lbfgs");
++    };
++    let setup_started = Instant::now();
++    let dir = std::env::temp_dir().join(format!("water-polish-{seed}-{}", std::process::id()));
++    let _ = std::fs::remove_dir_all(&dir);
++    if std::fs::create_dir_all(&dir).is_err() {
++        return (0, 0.0, "lbfgs");
++    }
++    let mut phase = ExternalPhase {
++        setup_seconds: setup_started.elapsed().as_secs_f64(),
++        ..ExternalPhase::default()
++    };
++    let started = Instant::now();
++    let produced = crest_extreme(&crest, &dir, &coordinates);
++    let external_wall = started.elapsed().as_secs_f64();
++    let _ = std::fs::remove_dir_all(&dir);
++    let Some((polished, calls)) = produced else {
++        remember_external_phase(phase);
++        return (0, external_wall, "lbfgs");
++    };
++    let check_started = Instant::now();
++    let spent_before_check = ledger.spent();
++    ledger.grant(1);
++    if !ledger.charge() {
++        phase.check_seconds = check_started.elapsed().as_secs_f64();
++        phase.check_calls = ledger.spent().saturating_sub(spent_before_check);
++        remember_external_phase(phase);
++        return (calls, external_wall, "lbfgs");
++    }
++    stats.check_charged += 1;
++    let point = Array1::from_vec(polished);
++    let (energy, gradient) = objective.value_and_gradient(point.view());
++    phase.check_seconds = check_started.elapsed().as_secs_f64();
++    phase.check_calls = ledger.spent().saturating_sub(spent_before_check);
++    let gnorm = if gradient.iter().any(|value| !value.is_finite()) {
++        f64::INFINITY
++    } else {
++        gradient.dot(&gradient).sqrt()
++    };
++    let usable = energy.is_finite()
++        && point.iter().all(|value| value.is_finite())
++        && monomers_intact(point.as_slice().unwrap_or(&[]), WATER_HEXAMER_MOLECULES) == Ok(true);
++    if !usable {
++        remember_external_phase(phase);
++        return (calls, external_wall, "lbfgs");
++    }
++    outcome.best = energy;
++    outcome.best_state = Some(point.clone());
++    ledger.replace_best(energy, point.view());
++    consider_inside(
++        &mut best_inside,
++        energy,
++        &point,
++        incumbent_inside(point.as_slice(), references, gate),
++    );
++    let status = if gnorm < cfg.answer_gradient {
++        "crest"
++    } else {
++        let second_started = Instant::now();
++        let spent_before_second = ledger.spent();
++        polish_recorded_answer_until(objective, cfg, ledger, outcome, stats, |coordinates| {
++            incumbent_inside(Some(coordinates), references, gate)
++        });
++        phase.second_seconds = second_started.elapsed().as_secs_f64();
++        phase.second_calls = ledger.spent().saturating_sub(spent_before_second);
++        if let Some(state) = outcome.best_state.clone() {
++            consider_inside(
++                &mut best_inside,
++                outcome.best,
++                &state,
++                incumbent_inside(state.as_slice(), references, gate),
++            );
++        }
++        "crest+lbfgs"
++    };
++    remember_external_phase(phase);
++    if let Some((inside_energy, inside_state)) = best_inside {
++        let now_inside = incumbent_inside(
++            outcome
++                .best_state
++                .as_ref()
++                .and_then(|state| state.as_slice()),
++            references,
++            gate,
++        );
++        if !now_inside || outcome.best > inside_energy {
++            outcome.best = inside_energy;
++            outcome.best_state = Some(inside_state.clone());
++            ledger.replace_best(inside_energy, inside_state.view());
++        }
++    }
++    (calls, external_wall, status)
++}
++
++fn crest_extreme(
++    crest: &str,
++    dir: &std::path::Path,
++    coordinates: &[f64],
++) -> Option<(Vec<f64>, usize)> {
++    let mut text = String::from("18\nwater hexamer polish\n");
++    for molecule in 0..WATER_HEXAMER_MOLECULES {
++        for (offset, symbol) in [(0, "O"), (3, "H"), (6, "H")] {
++            let base = 9 * molecule + offset;
++            text.push_str(&format!(
++                "{symbol} {:.10} {:.10} {:.10}\n",
++                coordinates[base],
++                coordinates[base + 1],
++                coordinates[base + 2]
++            ));
++        }
++    }
++    std::fs::write(dir.join("start.xyz"), text).ok()?;
++    let mut library = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
++    if let Some(parent) = PathBuf::from(crest).parent() {
++        if !library.is_empty() {
++            library.push(':');
++        }
++        library.push_str(&parent.display().to_string());
++    }
++    let output = std::process::Command::new(crest)
++        .args(["start.xyz", "--opt", "extreme", "-T", "1"])
++        .current_dir(dir)
++        .env("LD_LIBRARY_PATH", library)
++        .output()
++        .ok()?;
++    if !output.status.success() {
++        return None;
++    }
++    let log = String::from_utf8_lossy(&output.stdout);
++    let calls = log
++        .lines()
++        .rev()
++        .find_map(|line| {
++            line.trim()
++                .strip_prefix("* Total number of energy+grad calls:")
++                .and_then(|rest| rest.trim().parse().ok())
++        })
++        .unwrap_or(0);
++    let polished = std::fs::read_to_string(dir.join("crestopt.xyz")).ok()?;
++    parse_xyz(&polished).map(|coordinates| (coordinates, calls))
++}
++
++fn read_start_xyz(path: &str) -> Option<Vec<f64>> {
++    let text = std::fs::read_to_string(path).ok()?;
++    let coordinates = parse_xyz(&text)?;
++    monomers_intact(&coordinates, WATER_HEXAMER_MOLECULES)
++        .ok()
++        .filter(|intact| *intact)?;
++    Some(coordinates)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{
++        WATER_HEXAMER_MOLECULES, parse_xyz, prepared_water_start, reference_coordinates,
++        water_groups, water_species,
++    };
++    use anneal_core::methods::cluster_hopping::Config;
++
++    fn xyz_roundtrip(coordinates: &[f64]) -> Vec<f64> {
++        let mut text = format!("{}\nround trip\n", coordinates.len() / 3);
++        for molecule in 0..WATER_HEXAMER_MOLECULES {
++            for (offset, symbol) in [(0, "O"), (3, "H"), (6, "H")] {
++                let base = 9 * molecule + offset;
++                text.push_str(&format!(
++                    "{symbol} {:.6} {:.6} {:.6}\n",
++                    coordinates[base],
++                    coordinates[base + 1],
++                    coordinates[base + 2]
++                ));
++            }
++        }
++        parse_xyz(&text).expect("parsed xyz")
++    }
++
++    fn rough_grid() -> Vec<f64> {
++        let water = [
++            [0.0, 0.0, 0.0],
++            [0.7572, 0.5865, 0.0],
++            [-0.7572, 0.5865, 0.0],
++        ];
++        let mut coordinates = Vec::with_capacity(9 * WATER_HEXAMER_MOLECULES);
++        for molecule in 0..WATER_HEXAMER_MOLECULES {
++            let column = (molecule % 3) as f64;
++            let row = (molecule / 3) as f64;
++            for atom in &water {
++                coordinates.extend_from_slice(&[
++                    atom[0] + 2.8 * column,
++                    atom[1] + 2.8 * row,
++                    atom[2],
++                ]);
++            }
++        }
++        coordinates
++    }
++
++    #[test]
++    fn parsed_template_prepares_like_the_builtin() {
++        let builtin = reference_coordinates(WATER_HEXAMER_MOLECULES).expect("template");
++        let parsed_line = xyz_roundtrip(&builtin);
++        let parsed_grid = xyz_roundtrip(&rough_grid());
++        let groups = water_groups(WATER_HEXAMER_MOLECULES).expect("groups");
++        let species = water_species(WATER_HEXAMER_MOLECULES).expect("species");
++        let cfg = Config::recommended_molecular(species, groups.clone(), 1.0);
++        let mut distorted = parsed_grid.clone();
++        distorted[0] += 0.1;
++        for seed in [0_u64, 15] {
++            let (from_builtin, steps_builtin) =
++                prepared_water_start(None, &builtin, &groups, cfg.length_scale, seed);
++            let (from_line, steps_line) = prepared_water_start(
++                Some(&parsed_line),
++                &builtin,
++                &groups,
++                cfg.length_scale,
++                seed,
++            );
++            let (from_grid, steps_grid) = prepared_water_start(
++                Some(&parsed_grid),
++                &builtin,
++                &groups,
++                cfg.length_scale,
++                seed,
++            );
++            let (from_other, _) =
++                prepared_water_start(Some(&distorted), &builtin, &groups, cfg.length_scale, seed);
++            assert_eq!(steps_builtin, steps_line);
++            assert_eq!(steps_builtin, steps_grid);
++            assert_eq!(from_builtin, from_line);
++            assert_eq!(from_builtin, from_grid);
++            assert_ne!(from_builtin, from_other);
++        }
++    }
++}
+diff --git a/src/catalog.rs b/src/catalog.rs
+index 4533c614..781427ed 100644
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -38,7 +38,7 @@ pub use calibration::{
+ pub use census::{
+     BasinCensus, BasinId, CensusEntry, CensusError, CensusObservation, PRODUCTION_MAX_UNSEEN_MASS,
+     PRODUCTION_MINIMUM_VISITS, PRODUCTION_SINGLETON_BUDGET, PRODUCTION_UNSEEN_MASS_DEN,
+-    PRODUCTION_UNSEEN_MASS_NUM, gt_min_visits,
++    PRODUCTION_UNSEEN_MASS_NUM, WITNESS_TRIPLETON_CEILING, WitnessId, gt_min_visits,
+ };
+ pub use event::{Event, EventCatalog, TopologyRecord};
+ pub use hyperband::{
+diff --git a/src/catalog/census.rs b/src/catalog/census.rs
+index 83c35f50..a99d1740 100644
+--- a/src/catalog/census.rs
++++ b/src/catalog/census.rs
+@@ -1,5 +1,7 @@
+ //! Append-only descriptor-basin census with exact visit accounting.
+ 
++use std::collections::BTreeMap;
++
+ /// Coverage policy: leftover and packing Good--Turing refuse to call
+ /// the census complete while unseen mass is at least `num/den`.
+ pub const PRODUCTION_UNSEEN_MASS_NUM: u64 = 1;
+@@ -29,6 +31,42 @@ pub const PRODUCTION_MINIMUM_VISITS: u64 = gt_min_visits(
+ pub const PRODUCTION_MAX_UNSEEN_MASS: f64 =
+     PRODUCTION_UNSEEN_MASS_NUM as f64 / PRODUCTION_UNSEEN_MASS_DEN as f64;
+ 
++/// Numerator of the opt-in witnessed ceiling.
++pub const WITNESS_TRIPLETON_NUM: u64 = 1;
++/// Denominator of the opt-in witnessed ceiling. With the numerator
++/// this is `1/3`.
++pub const WITNESS_TRIPLETON_DEN: u64 = 3;
++/// Opt-in ceiling for a witnessed target.
++///
++/// A single witness at three visits has no singleton and no doubleton,
++/// so Esty's variance is 0 and the upper bound is 0. Good's hatch is
++/// `(0 + 1) / (3 + 1) = 1/4`. That is not strictly below
++/// [`PRODUCTION_MAX_UNSEEN_MASS`], and it is strictly below one third.
++/// One third is the least unit fraction with that property. Two visits
++/// of one witness are still a doubleton: the hatch is one third, which
++/// is not strictly below this ceiling.
++pub const WITNESS_TRIPLETON_CEILING: f64 =
++    WITNESS_TRIPLETON_NUM as f64 / WITNESS_TRIPLETON_DEN as f64;
++
++/// Caller-owned identity of one minimum.
++///
++/// The same witness is one basin even when the descriptor distance
++/// exceeds the census radius.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub struct WitnessId(u64);
++
++impl WitnessId {
++    /// Construct an identifier from its canonical integer representation.
++    pub const fn from_raw(value: u64) -> Self {
++        Self(value)
++    }
++
++    /// Return the canonical integer representation.
++    pub const fn as_raw(self) -> u64 {
++        self.0
++    }
++}
++
+ /// Stable identifier for one immutable census medoid.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+ pub struct BasinId(u64);
+@@ -124,6 +162,8 @@ pub struct BasinCensus {
+     radius_squared: f64,
+     entries: Vec<CensusEntry>,
+     total_visits: u64,
++    /// Basin opened by each structural witness.
++    witness_basins: BTreeMap<u64, BasinId>,
+ }
+ 
+ impl BasinCensus {
+@@ -141,6 +181,7 @@ impl BasinCensus {
+             radius_squared,
+             entries: Vec::new(),
+             total_visits: 0,
++            witness_basins: BTreeMap::new(),
+         })
+     }
+ 
+@@ -175,6 +216,53 @@ impl BasinCensus {
+         self.observe_validated_assignment(descriptor, basin)
+     }
+ 
++    /// Record one minimum under a structural witness, or by radius if there is none.
++    ///
++    /// `Some` increments that witness's basin irrespective of descriptor
++    /// distance, so near-duplicates of one minimum are not singletons.
++    /// `None` uses [`Self::observe`].
++    pub fn observe_witness(
++        &mut self,
++        descriptor: &[f64],
++        witness: Option<WitnessId>,
++    ) -> Result<CensusObservation, CensusError> {
++        let Some(witness) = witness else {
++            return self.observe(descriptor);
++        };
++        if let Some(basin) = self.witness_basins.get(&witness.as_raw()).copied() {
++            return self.observe_assigned(descriptor, Some(basin));
++        }
++        let created = self.observe_assigned(descriptor, None)?;
++        self.witness_basins
++            .insert(witness.as_raw(), created.basin_id);
++        Ok(created)
++    }
++
++    /// Whether any observation carried a structural witness.
++    pub fn has_witness(&self) -> bool {
++        !self.witness_basins.is_empty()
++    }
++
++    /// Whether a witnessed target meets the production unseen-mass bound.
++    pub fn target_found_with_confidence(&self) -> bool {
++        self.target_found_below(PRODUCTION_MAX_UNSEEN_MASS)
++    }
++
++    /// [`target_found_with_confidence`] at `ceiling` instead of
++    /// [`PRODUCTION_MAX_UNSEEN_MASS`].
++    ///
++    /// The predicate is the same hatch-and-Esty pair. Only the ceiling
++    /// changes. [`WITNESS_TRIPLETON_CEILING`] is the opt-in value.
++    pub fn target_found_below(&self, ceiling: f64) -> bool {
++        self.has_witness()
++            && super::occupancy::leftover_esty_stable(
++                self.total_visits(),
++                self.singleton_count(),
++                self.doubleton_count(),
++                ceiling,
++            )
++    }
++
+     fn observe_validated_assignment(
+         &mut self,
+         descriptor: &[f64],
+diff --git a/src/catalog/molecular.rs b/src/catalog/molecular.rs
+index 358583d9..e3350788 100644
+--- a/src/catalog/molecular.rs
++++ b/src/catalog/molecular.rs
+@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
+ use ndarray::ArrayView1;
+ use sha2::{Digest, Sha256};
+ 
+-use super::census::BasinCensus;
++use super::census::{BasinCensus, WitnessId};
+ use super::{
+     DescriptorSignature, EngineSignature, FreshEvaluation, SystemSignature, ValidatorConfig,
+ };
+@@ -91,6 +91,25 @@ pub const GFN2_MAX_ITERATIONS: i32 = 500;
+ /// Receiving-side Euclidean gradient-norm gate for GFN2 stationary points.
+ pub const MAX_GRADIENT_NORM: f64 = 1e-5;
+ 
++/// Hartree in electron-volts.
++pub const HARTREE_EV: f64 = 27.211386245988;
++
++/// Bohr in angstroms.
++pub const BOHR_ANGSTROM: f64 = 0.529177210903;
++
++/// Gradient convergence of the CREST `--opt extreme` reoptimisation, Eh/Bohr.
++pub const PRISM_REOPT_GRADIENT_EH_PER_BOHR: f64 = 5.0e-5;
++
++/// Euclidean force tolerance used to reoptimise the reference prism, eV/Å.
++///
++/// CREST `--opt extreme` compares `norm2` of the gradient with
++/// 5e-5 Eh/Bohr. The same number as an infinity norm stops short of that
++/// geometry. Zero is the default, so a search that never sets
++/// [`Config::answer_gradient`] does not run this pass.
++pub fn reference_prism_gradient_ev_per_angstrom() -> f64 {
++    PRISM_REOPT_GRADIENT_EH_PER_BOHR * HARTREE_EV / BOHR_ANGSTROM
++}
++
+ /// Vacuum box edge used by `molecular_cluster` (A).
+ pub const VACUUM_BOX: f64 = 60.0;
+ 
+@@ -668,6 +687,23 @@ pub fn good_turing_stop_reason(census: &BasinCensus) -> Option<&'static str> {
+     census.is_saturated().then_some("saturated")
+ }
+ 
++/// [`good_turing_target_stop`] at `ceiling`.
++///
++/// The production call passes [`super::census::PRODUCTION_MAX_UNSEEN_MASS`].
++/// [`super::census::WITNESS_TRIPLETON_CEILING`] is the opt-in.
++pub fn good_turing_target_stop_at(census: &BasinCensus, ceiling: f64) -> Option<&'static str> {
++    census.target_found_below(ceiling).then_some("saturated")
++}
++
++/// Stable witness for a named isomer. Unknown names are not a target.
++pub fn isomer_witness(name: &str) -> Option<WitnessId> {
++    WATER_ISOMER_NAMES
++        .iter()
++        .position(|known| *known == name)
++        .and_then(|index| u64::try_from(index).ok())
++        .map(WitnessId::from_raw)
++}
++
+ /// One isomer match, or none when no reference is within the gate.
+ #[derive(Debug, Clone, PartialEq)]
+ pub struct IsomerMatch {
+diff --git a/src/methods/cluster_hopping.rs b/src/methods/cluster_hopping.rs
+index 55bb415c..38d2b25d 100644
+--- a/src/methods/cluster_hopping.rs
++++ b/src/methods/cluster_hopping.rs
+@@ -455,6 +455,12 @@ impl QuenchBoundary {
+     }
+ }
+ 
++/// Encounter records kept on a ledger and on [`Outcome::improvements`].
++///
++/// A run that improves past this is still descending. The tail is not the
++/// first-encounter statistic the list exists to report.
++const IMPROVEMENT_CAP: usize = 512;
++
+ /// A search stopped because no initial quench was finite.
+ #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+ pub enum SearchError {
+@@ -486,6 +492,11 @@ pub struct Ledger {
+     start_attempts: usize,
+     /// Geometries drawn after a non-finite initial quench, in order.
+     start_redraws: Vec<Array1<f64>>,
++    /// Charged count and energy each time [`Ledger::record`] lowered the incumbent.
++    ///
++    /// The count is [`Ledger::spent`] at that call, before any later relaxation.
++    /// Capped at [`IMPROVEMENT_CAP`] records, the same cap as [`Outcome::improvements`].
++    encounters: Vec<(usize, f64)>,
+ }
+ 
+ struct DiagnosticQuench<'a> {
+@@ -528,6 +539,7 @@ impl Ledger {
+             stop: None,
+             start_attempts: Self::DEFAULT_START_ATTEMPTS,
+             start_redraws: Vec::new(),
++            encounters: Vec::new(),
+         }
+     }
+ 
+@@ -685,13 +697,47 @@ impl Ledger {
+     }
+ 
+     /// Records a value and its state when it improves the incumbent.
++    ///
++    /// A new incumbent is also an encounter. Auxiliary quenches, orbit
++    /// completion among them, call this and do not otherwise name the
++    /// improvement. The charged count has to be the one at this call: a
++    /// later push would time the minimum after work that did not find it.
+     pub fn record(&mut self, value: f64, state: ArrayView1<f64>) {
+         if value < self.best {
+             self.best = value;
+             self.best_state = Some(state.to_owned());
++            if self.encounters.len() < IMPROVEMENT_CAP {
++                self.encounters.push((self.spent, value));
++            }
++        }
++    }
++
++    /// Charged count and energy at each incumbent [`Ledger::record`] stored.
++    pub fn encounters(&self) -> &[(usize, f64)] {
++        &self.encounters
++    }
++
++    /// Replace the incumbent with a reoptimised geometry and its energy.
++    ///
++    /// [`Ledger::record`] keeps a looser value when the tightened geometry
++    /// comes back slightly higher. The reported answer is this pair, so
++    /// both fields move together. Nothing in the default hop calls this.
++    pub fn replace_best(&mut self, value: f64, state: ArrayView1<f64>) {
++        if value.is_finite() && state.iter().all(|component| component.is_finite()) {
++            self.best = value;
++            self.best_state = Some(state.to_owned());
+         }
+     }
+ 
++    /// Add `extra` charged evaluations after the search ceiling is spent.
++    ///
++    /// The reported-minimum reoptimisation runs after the campaign budget.
++    /// Those calls are still counted in [`Ledger::spent`]. A default search
++    /// does not grant anything.
++    pub fn grant(&mut self, extra: usize) {
++        self.budget = self.budget.saturating_add(extra);
++    }
++
+     /// Charged evaluations the ledger was created with.
+     pub fn budget(&self) -> usize {
+         self.budget
+@@ -798,6 +844,11 @@ pub struct Outcome {
+     /// Hop, charged evaluations spent, basin count and value at each new
+     /// global best.
+     ///
++    /// Every [`Ledger::record`] that lowers the incumbent is a row, including
++    /// an auxiliary quench the search loop does not push. The charged count is
++    /// [`Ledger::spent`] at that record. Hop and basin count come from the
++    /// loop's own push when it named the same energy, and are zero otherwise.
++    ///
+     /// This is what a first-encounter time is computed from, and it is the
+     /// statistic worth reporting. A success rate at a fixed budget is the same
+     /// quantity through an arbitrary threshold: above the budget it saturates
+@@ -1931,6 +1982,33 @@ fn finish_improving(
+ /// Continuations [`finish_improving`] grants one relaxation.
+ const FINISH_ROUNDS: usize = 8;
+ 
++/// Encounter list scoring reads, one row per incumbent [`Ledger::record`] stored.
++///
++/// `pushed` carries the hop and basin count the search loop wrote beside a
++/// record it named. The charged count stays the one on the ledger, taken at
++/// the record. Orbit completion and the other auxiliary quenches call
++/// [`Ledger::record`] and do not push; those incumbents are still rows, or a
++/// minimum that exists only on the ledger is scored as a miss.
++fn improvements_from_encounters(
++    pushed: &[(usize, usize, usize, f64)],
++    encounters: &[(usize, f64)],
++) -> Vec<(usize, usize, usize, f64)> {
++    let mut out = Vec::with_capacity(encounters.len());
++    for &(spent, energy) in encounters {
++        if out.len() == IMPROVEMENT_CAP {
++            break;
++        }
++        let noted = pushed
++            .iter()
++            .find(|(_, _, _, noted_energy)| *noted_energy == energy);
++        let (hop, basins) = noted
++            .map(|(hop, _, basins, _)| (*hop, *basins))
++            .unwrap_or((0, 0));
++        out.push((hop, spent, basins, energy));
++    }
++    out
++}
++
+ /// A caller stop during the opening quench is not a refused potential.
+ ///
+ /// The ledger may hold no finite minimum yet. The search still returns
+@@ -6220,6 +6298,10 @@ where
+     }
+ 
+     let n_basins = bias.n_basins();
++    // The ledger is the list of incumbents. A push beside `Ledger::record`
++    // carries the hop and basin count; an auxiliary quench that only records
++    // still has to appear, with the charged count from the record itself.
++    let improvements = improvements_from_encounters(&improvements, ledger.encounters());
+     // Per-rung sampler diagnostics, with the active rung put back at its own
+     // index so the report reads in ladder order.
+     let hmc_diag: Vec<crate::hmc::hop::HopDiagnostics> = match hop {
+@@ -8282,6 +8364,137 @@ mod tests {
+         let d = ((x[0] - x[3]).powi(2) + (x[1] - x[4]).powi(2) + (x[2] - x[5]).powi(2)).sqrt();
+         assert!(d >= 0.85 - 1e-6, "overlap survived repair at {d}");
+     }
++
++    /// Orbit completion is the only quench that stores the target. Scoring
++    /// reads the encounter list the way `paper_controls` does: the first row
++    /// at or below the reference plus the hit tolerance, and the charged
++    /// count on that row. The count is the ledger's spent when the row was
++    /// recorded, which is earlier than the run's final spent.
++    #[test]
++    fn orbit_completion_improvement_is_scored_at_its_record() {
++        let n = 6;
++        let mut shelf_state = Array1::from(vec![
++            1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
++            -1.0,
++        ]);
++        for (i, value) in shelf_state.iter_mut().enumerate() {
++            *value += 0.08 * (((i * 37 + 11) % 17) as f64 / 8.0 - 1.0);
++        }
++        let mut cfg = Config::for_cluster(n);
++        cfg.max_hops = Some(1);
++        cfg.bayes_screen = false;
++        cfg.calibrated_screen = false;
++        cfg.finish_improving = false;
++        cfg.return_screen = false;
++        cfg.screen_margin = f64::INFINITY;
++        cfg.screen_steps = 1;
++        cfg.relax_steps = 1;
++        cfg.polish_records = 3;
++        cfg.orbit_complete_on_new = true;
++        cfg.point_symmetrise_on_new = false;
++        let orbit_state = crate::packing::on_new_basin(
++            shelf_state.view(),
++            n,
++            cfg.symmetry_tolerance,
++            cfg.symmetry_merge_radius,
++            cfg.symmetrise_core_fraction,
++            cfg.min_separation,
++        )
++        .expect("jittered octahedron completes an orbit");
++        let moved = orbit_state
++            .iter()
++            .zip(shelf_state.iter())
++            .any(|(a, b)| (a - b).abs() > 1e-8);
++        assert!(moved, "orbit completion returned the input");
++
++        const SHELF: f64 = -1.0;
++        const TARGET: f64 = -10.0;
++        const HIT: f64 = 0.001;
++        let same = |left: ArrayView1<f64>, right: ArrayView1<f64>| {
++            left.len() == right.len()
++                && left
++                    .iter()
++                    .zip(right.iter())
++                    .all(|(a, b)| (a - b).abs() <= 1e-8)
++        };
++        let found_at = std::sync::atomic::AtomicUsize::new(usize::MAX);
++        let mut relax = |ledger: &mut Ledger, state: ArrayView1<f64>, steps: usize| {
++            assert!(ledger.charge());
++            if steps == cfg.polish_records {
++                (TARGET, orbit_state.clone())
++            } else if same(state, orbit_state.view()) {
++                found_at.store(ledger.spent(), std::sync::atomic::Ordering::Relaxed);
++                (TARGET, orbit_state.clone())
++            } else {
++                (SHELF, shelf_state.clone())
++            }
++        };
++        let mut gradient = |ledger: &mut Ledger, state: ArrayView1<f64>| {
++            assert!(ledger.charge());
++            let marked = found_at.load(std::sync::atomic::Ordering::Relaxed);
++            if same(state, orbit_state.view())
++                && marked != usize::MAX
++                && ledger
++                    .encounters()
++                    .iter()
++                    .all(|(_, energy)| *energy != TARGET)
++            {
++                // The validating gradient is charged before the record.
++                // Later calls on this geometry are not the discovery.
++                found_at.store(ledger.spent(), std::sync::atomic::Ordering::Relaxed);
++            }
++            Some(Array1::zeros(state.len()))
++        };
++        let mut ledger = Ledger::new(10_000);
++        let mut rng = StdRng::seed_from_u64(11);
++        let out = run_with_gradient(
++            &cfg,
++            shelf_state.view(),
++            &mut ledger,
++            &mut relax,
++            Some(&mut gradient),
++            &mut rng,
++        )
++        .expect("finite start");
++
++        let spent = found_at.load(std::sync::atomic::Ordering::Relaxed);
++        assert_ne!(spent, usize::MAX, "orbit quench ran");
++        assert_eq!(out.orbits.0, 1, "orbit completion did not run once");
++        assert_eq!(out.best, TARGET);
++        assert!(
++            ledger
++                .encounters()
++                .iter()
++                .any(|(at, energy)| *at == spent && *energy == TARGET),
++            "ledger encounters {:?}, record at {spent}",
++            ledger.encounters()
++        );
++        let force_to_hit = out
++            .improvements
++            .iter()
++            .find(|(_, _, _, energy)| *energy <= TARGET + HIT)
++            .map(|(_, charged, _, _)| *charged);
++        assert_eq!(force_to_hit, Some(spent));
++        assert!(
++            out.charged > spent,
++            "final spent {} is not after the record at {spent}",
++            out.charged
++        );
++        assert!(
++            out.improvements
++                .iter()
++                .filter(|(_, _, _, energy)| *energy <= TARGET + HIT)
++                .count()
++                == 1
++        );
++        let shelf_energy = out
++            .improvements
++            .iter()
++            .find(|(_, _, _, energy)| (*energy - SHELF).abs() <= 1e-12)
++            .map(|(_, _, _, energy)| *energy)
++            .expect("shelf row");
++        assert!(shelf_energy > TARGET + HIT);
++    }
+ }
+ 
+ /// Descriptor for basin keying, matched to the metric that will compare it.
+diff --git a/src/methods/cluster_hopping/config.rs b/src/methods/cluster_hopping/config.rs
+index ff33715c..4ee23624 100644
+--- a/src/methods/cluster_hopping/config.rs
++++ b/src/methods/cluster_hopping/config.rs
+@@ -932,6 +932,15 @@ pub struct Config {
+     /// comes back near 1e-6, and tight enough to bar a partial quench, which
+     /// comes back near 1e-1 or worse.
+     pub record_gradient: f64,
++    /// Euclidean-norm tolerance of the geometry the hop reports.
++    ///
++    /// Zero leaves that geometry at [`Config::record_gradient`]. A positive
++    /// value tighter than the record gate reoptimises the best geometry
++    /// once, after the search. Relaxations during the search still stop
++    /// at [`Config::record_gradient`]. `WATER_POLISH_EXTERNAL=1` leaves
++    /// the pass to the caller, so the default search does not tighten.
++    #[serde(skip_serializing_if = "is_non_positive")]
++    pub answer_gradient: f64,
+     /// Whether every quenched energy is kept, not only the improving ones:
+     /// the sample [`crate::tail`] fits an endpoint to. Truncated by
+     /// [`Config::screen_margin`], since the full relaxation runs only where
+@@ -1390,6 +1399,7 @@ impl Config {
+             screen_steps: 25,
+             adaptive_screen: false,
+             record_gradient: LennardJonesPreset::RECORD_GRADIENT * energy_scale / length_scale,
++            answer_gradient: 0.0,
+             trace_quenched: false,
+             polish_records: 0,
+             surrogate_tolerance: 0.5,
+@@ -1637,3 +1647,7 @@ impl Config {
+         ClusterProposal::new(self.move_library.kernels(self))
+     }
+ }
++
++fn is_non_positive(value: &f64) -> bool {
++    *value <= 0.0
++}
+diff --git a/src/methods/cluster_hopping/packing_bank.rs b/src/methods/cluster_hopping/packing_bank.rs
+index c2d9983b..d1e994b7 100644
+--- a/src/methods/cluster_hopping/packing_bank.rs
++++ b/src/methods/cluster_hopping/packing_bank.rs
+@@ -71,17 +71,17 @@ impl PackingBank {
+             return;
+         }
+         let order = Self::order(state, cutoff);
+-        if let Some(index) = self.closest(order) {
+-            if l1(self.seats[index].order, order) <= GAP {
+-                if energy < self.seats[index].energy {
+-                    self.seats[index] = Seat {
+-                        energy,
+-                        order,
+-                        state: state.to_owned(),
+-                    };
+-                }
+-                return;
++        if let Some(index) = self.closest(order)
++            && l1(self.seats[index].order, order) <= GAP
++        {
++            if energy < self.seats[index].energy {
++                self.seats[index] = Seat {
++                    energy,
++                    order,
++                    state: state.to_owned(),
++                };
+             }
++            return;
+         }
+         let seat = Seat {
+             energy,
+diff --git a/src/methods/cluster_search.rs b/src/methods/cluster_search.rs
+index 8a1c57f2..341a9597 100644
+--- a/src/methods/cluster_search.rs
++++ b/src/methods/cluster_search.rs
+@@ -15,11 +15,9 @@
+ //! there arrives at the cluster driver by the same route as one written here
+ //! and neither the driver nor this function can tell them apart.
+ 
+-#[cfg(any(feature = "bank-rpc", test))]
+ use crate::methods::cluster_hopping::OVERLAP_SEPARATION;
+ #[cfg(test)]
+ use crate::methods::cluster_hopping::min_pair_distance;
+-#[cfg(any(feature = "bank-rpc", test))]
+ use crate::methods::cluster_hopping::structure_is_sane;
+ use crate::methods::cluster_hopping::{
+     ChainCheckpoint, CheckpointAction, Config, Ledger, Outcome, SearchError,
+@@ -30,6 +28,35 @@ use crate::quench::{QuenchPredictor, Verdict};
+ use eindir_core::gradient::DifferentiableObjective;
+ use ndarray::{Array1, ArrayView1};
+ use rand::SeedableRng;
++use std::cell::Cell;
++use std::time::Instant;
++
++/// Search time and the Euclidean answer polish that follows it.
++///
++/// The printed seed wall includes both. Callers that compare that wall
++/// with another code read this split instead of guessing from the ledger.
++#[derive(Debug, Clone, Copy, PartialEq, Default)]
++pub struct SearchPhase {
++    /// Seconds inside the hop, before the answer polish.
++    pub search_seconds: f64,
++    /// Seconds in the Euclidean LBFGS that tightens the recorded minimum.
++    pub polish_seconds: f64,
++    /// Ledger charges during that polish, including its convergence check.
++    pub polish_calls: usize,
++}
++
++thread_local! {
++    static LAST_SEARCH_PHASE: Cell<SearchPhase> = Cell::new(SearchPhase::default());
++}
++
++/// Phase split from the most recent search on this thread.
++pub fn last_search_phase() -> SearchPhase {
++    LAST_SEARCH_PHASE.with(|cell| cell.get())
++}
++
++fn remember_search_phase(phase: SearchPhase) {
++    LAST_SEARCH_PHASE.with(|cell| cell.set(phase));
++}
+ 
+ /// What a search did, beyond the outcome the driver reports.
+ #[derive(Debug, Clone, Copy, PartialEq, Default)]
+@@ -327,6 +354,174 @@ where
+     }
+ }
+ 
++/// Iterations available to the reported-minimum reoptimisation.
++///
++/// The search quench stops at [`Config::record_gradient`] and may also
++/// hit its iteration cap. This pass is the one that has to reach
++/// [`Config::answer_gradient`]. CREST `--opt extreme` allows 360 cycles.
++const ANSWER_POLISH_STEPS: usize = 360;
++
++/// Line-search evaluations budgeted for one reported-minimum iteration.
++const ANSWER_LINE_EVALS: usize = 21;
++
++/// Euclidean gradient norm. A non-finite component is not a small gradient.
++fn gradient_euclidean_norm(gradient: ArrayView1<f64>) -> f64 {
++    if gradient.iter().any(|value| !value.is_finite()) {
++        return f64::INFINITY;
++    }
++    gradient.dot(&gradient).sqrt()
++}
++
++/// Reoptimise the geometry the hop reports, when a tighter tolerance is set.
++///
++/// `WATER_POLISH_EXTERNAL=1` leaves this pass to the water driver. That
++/// driver runs it only when the recorded geometry is outside the IRA gate.
++/// Unset, the pass runs only when [`Config::answer_gradient`] is positive
++/// and tighter than the record gate. The default value is zero, so a
++/// default search does not tighten and does not spend extra calls.
++fn reoptimise_reported_minimum<O>(
++    objective: &O,
++    cfg: &Config,
++    ledger: &mut Ledger,
++    outcome: &mut Outcome,
++    stats: &mut RelaxStats,
++) where
++    O: DifferentiableObjective<f64> + ?Sized,
++{
++    if std::env::var("WATER_POLISH_EXTERNAL").ok().as_deref() == Some("1") {
++        return;
++    }
++    polish_recorded_answer(objective, cfg, ledger, outcome, stats);
++}
++
++/// Euclidean LBFGS of the recorded geometry, down to [`Config::answer_gradient`].
++///
++/// The search budget is unchanged. The extra calls are granted and counted.
++/// A failed pass leaves the recorded geometry where it was.
++pub fn polish_recorded_answer<O>(
++    objective: &O,
++    cfg: &Config,
++    ledger: &mut Ledger,
++    outcome: &mut Outcome,
++    stats: &mut RelaxStats,
++) where
++    O: DifferentiableObjective<f64> + ?Sized,
++{
++    polish_recorded_answer_until(objective, cfg, ledger, outcome, stats, |_| false);
++}
++
++/// [`polish_recorded_answer`] that keeps the first accepted iterate `accept` reports.
++///
++/// The answer-gradient check still runs when `accept` never fires. When it
++/// does, the geometry is kept after a fresh evaluation and the rest of the
++/// tightening is not paid for. `accept` sees the start and every later
++/// accepted iterate. A start that `accept` already reports is not stepped,
++/// so a hit does not become a miss.
++pub fn polish_recorded_answer_until<O, A>(
++    objective: &O,
++    cfg: &Config,
++    ledger: &mut Ledger,
++    outcome: &mut Outcome,
++    stats: &mut RelaxStats,
++    mut accept: A,
++) where
++    O: DifferentiableObjective<f64> + ?Sized,
++    A: FnMut(&[f64]) -> bool,
++{
++    let tolerance = cfg.answer_gradient;
++    if !(tolerance > 0.0) || !(tolerance < cfg.record_gradient) {
++        return;
++    }
++    let Some(start) = outcome.best_state.clone() else {
++        return;
++    };
++    let spent_before = ledger.spent();
++    ledger.grant(
++        ANSWER_POLISH_STEPS
++            .saturating_mul(ANSWER_LINE_EVALS)
++            .saturating_add(1),
++    );
++    let mut opt = rgmin::Lbfgs::default();
++    opt.gtol = tolerance;
++    opt.norm = rgmin::GradNorm::Euclidean;
++    opt.max_line_evals = ANSWER_LINE_EVALS;
++    let mut accepted_early = false;
++    let (_relaxed_energy, state, _, _) = opt.minimize_recognized(
++        start.view(),
++        ANSWER_POLISH_STEPS,
++        |point| {
++            if !ledger.charge() {
++                return None;
++            }
++            stats.full_charged += 1;
++            Some(objective.value_and_gradient(point))
++        },
++        |_iteration, _value, point| {
++            let coordinates = point.as_slice()?;
++            if !accept(coordinates) {
++                return None;
++            }
++            accepted_early = true;
++            Some((0.0, point.to_owned()))
++        },
++    );
++    if !reported_geometry_ok(cfg, state.view()) {
++        outcome.charged = ledger.spent();
++        return;
++    }
++    if !ledger.charge() {
++        outcome.charged = ledger.spent();
++        return;
++    }
++    stats.check_charged += 1;
++    let (fresh, gradient) = objective.value_and_gradient(state.view());
++    let converged = fresh.is_finite()
++        && gradient.len() == state.len()
++        && (accepted_early || gradient_euclidean_norm(gradient.view()) < tolerance);
++    if converged && reported_geometry_ok(cfg, state.view()) {
++        outcome.best = fresh;
++        outcome.best_state = Some(state.clone());
++        ledger.replace_best(fresh, state.view());
++        ledger.record_quench_boundary(spent_before, fresh, state, Some(gradient));
++        if !accepted_early {
++            stats.converged += 1;
++        }
++    }
++    outcome.charged = ledger.spent();
++}
++
++fn reported_geometry_ok(cfg: &Config, state: ArrayView1<f64>) -> bool {
++    let separation = if cfg.species.is_some() {
++        OVERLAP_SEPARATION
++    } else {
++        0.0
++    };
++    structure_is_sane(state, separation)
++}
++
++fn finish_search<O>(
++    objective: &O,
++    cfg: &Config,
++    ledger: &mut Ledger,
++    mut outcome: Outcome,
++    mut stats: RelaxStats,
++    search_started: Instant,
++) -> (Outcome, RelaxStats)
++where
++    O: DifferentiableObjective<f64> + ?Sized,
++{
++    let search_seconds = search_started.elapsed().as_secs_f64();
++    let spent = ledger.spent();
++    let polish_started = Instant::now();
++    reoptimise_reported_minimum(objective, cfg, ledger, &mut outcome, &mut stats);
++    remember_search_phase(SearchPhase {
++        search_seconds,
++        polish_seconds: polish_started.elapsed().as_secs_f64(),
++        polish_calls: ledger.spent().saturating_sub(spent),
++    });
++    (outcome, stats)
++}
++
+ /// Runs a cluster search on `objective` under `ledger`.
+ ///
+ /// The relaxation is this crate's warm-started quasi-Newton one, and its
+@@ -341,6 +536,7 @@ pub fn search<O>(
+ where
+     O: DifferentiableObjective<f64> + ?Sized,
+ {
++    let search_started = Instant::now();
+     let mut stats = RelaxStats::default();
+ 
+     // Split deliberately: the relaxation needs the optimizer mutably, the
+@@ -375,7 +571,14 @@ where
+             seed,
+         )?
+     };
+-    Ok((out, stats))
++    Ok(finish_search(
++        objective,
++        cfg,
++        ledger,
++        out,
++        stats,
++        search_started,
++    ))
+ }
+ 
+ /// As [`search`], from a geometry the caller already has.
+@@ -392,6 +595,7 @@ pub fn search_from<O>(
+ where
+     O: DifferentiableObjective<f64> + ?Sized,
+ {
++    let search_started = Instant::now();
+     let mut stats = RelaxStats::default();
+     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+     let out = {
+@@ -419,7 +623,14 @@ where
+             &mut rng,
+         )?
+     };
+-    Ok((out, stats))
++    Ok(finish_search(
++        objective,
++        cfg,
++        ledger,
++        out,
++        stats,
++        search_started,
++    ))
+ }
+ 
+ /// [`search_from`] with a checkpoint after each block of charged work.
+@@ -440,6 +651,7 @@ where
+     O: DifferentiableObjective<f64> + ?Sized,
+     H: for<'a> FnMut(ChainCheckpoint<'a>) -> CheckpointAction,
+ {
++    let search_started = Instant::now();
+     let mut stats = RelaxStats::default();
+     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+     let out = {
+@@ -469,7 +681,14 @@ where
+             checkpoint,
+         )?
+     };
+-    Ok((out, stats))
++    Ok(finish_search(
++        objective,
++        cfg,
++        ledger,
++        out,
++        stats,
++        search_started,
++    ))
+ }
+ 
+ /// [`search_from`] when `BANK_RPC` is unset; [`search_from_bank`] when it is.
+@@ -733,6 +952,7 @@ pub fn search_from_bank<O>(
+ where
+     O: DifferentiableObjective<f64> + ?Sized,
+ {
++    let search_started = Instant::now();
+     let _caller_stop = ledger.bind_stop();
+     use crate::bank_rpc::BankClient;
+     use crate::bias::BasinBias;
+@@ -1020,7 +1240,14 @@ where
+         improvements,
+         ..Outcome::default()
+     };
+-    Ok((out, stats))
++    Ok(finish_search(
++        objective,
++        cfg,
++        ledger,
++        out,
++        stats,
++        search_started,
++    ))
+ }
+ 
+ #[cfg(any(feature = "bank-rpc", test))]
+@@ -1200,6 +1427,108 @@ mod tests {
+         assert!(!gradient_is_converged(gradient.view(), 1.0e-5));
+     }
+ 
++    /// A start inside the accept ball is a hit. The bowl's minimum is
++    /// outside that ball. The gated polish must report a point that is
++    /// still inside. The ungated polish of the same start walks out, so
++    /// the assertion is the gate and not a descent that never moves.
++    #[test]
++    fn answer_polish_cannot_turn_a_hit_into_a_miss() {
++        use eindir_core::{Bounds, Gradient, Objective};
++
++        struct Bowl {
++            bounds: Bounds<f64>,
++        }
++
++        impl Bowl {
++            fn new() -> Self {
++                Self {
++                    bounds: Bounds::new(
++                        Array1::from_elem(1, -20.0),
++                        Array1::from_elem(1, 20.0),
++                        0.0,
++                    ),
++                }
++            }
++        }
++
++        impl Objective<f64> for Bowl {
++            fn dim(&self) -> usize {
++                1
++            }
++            fn bounds(&self) -> &Bounds<f64> {
++                &self.bounds
++            }
++            fn eval(&self, x: ArrayView1<f64>) -> f64 {
++                self.value_and_gradient(x).0
++            }
++        }
++
++        impl Gradient<f64> for Bowl {
++            fn dim(&self) -> usize {
++                1
++            }
++            fn grad(&self, x: ArrayView1<f64>) -> Array1<f64> {
++                self.value_and_gradient(x).1
++            }
++        }
++
++        impl DifferentiableObjective<f64> for Bowl {
++            fn value_and_gradient(&self, x: ArrayView1<f64>) -> (f64, Array1<f64>) {
++                let shift = x[0] - 4.0;
++                (0.5 * shift * shift, Array1::from_vec(vec![shift]))
++            }
++        }
++
++        let inside = |point: &[f64]| point[0].abs() <= 1.0;
++        let objective = Bowl::new();
++        let mut cfg = Config::for_cluster(1);
++        cfg.answer_gradient = 1.0e-8;
++        let start = Array1::from_vec(vec![0.25]);
++        assert!(inside(start.as_slice().expect("start")));
++        let start_energy = objective.value_and_gradient(start.view()).0;
++
++        let mut gated = Outcome {
++            best: start_energy,
++            best_state: Some(start.clone()),
++            ..Outcome::default()
++        };
++        let mut gated_ledger = Ledger::new(0);
++        polish_recorded_answer_until(
++            &objective,
++            &cfg,
++            &mut gated_ledger,
++            &mut gated,
++            &mut RelaxStats::default(),
++            inside,
++        );
++        let kept = gated.best_state.expect("gated state");
++        assert!(
++            inside(kept.as_slice().expect("kept")),
++            "gated polish left the ball at {}",
++            kept[0]
++        );
++
++        let mut open = Outcome {
++            best: start_energy,
++            best_state: Some(start),
++            ..Outcome::default()
++        };
++        let mut open_ledger = Ledger::new(0);
++        polish_recorded_answer(
++            &objective,
++            &cfg,
++            &mut open_ledger,
++            &mut open,
++            &mut RelaxStats::default(),
++        );
++        let left = open.best_state.expect("ungated state");
++        assert!(
++            !inside(left.as_slice().expect("left")),
++            "ungated polish stayed inside at {}",
++            left[0]
++        );
++    }
++
+     #[cfg(feature = "bank-rpc")]
+     #[test]
+     fn bank_samples_require_charged_local_energy_and_gradient_validation() {
+diff --git a/tests/ui/checked_rejects_downstream_self_certification.stderr b/tests/ui/checked_rejects_downstream_self_certification.stderr
+index f8502bb7..fcf19255 100644
+--- a/tests/ui/checked_rejects_downstream_self_certification.stderr
++++ b/tests/ui/checked_rejects_downstream_self_certification.stderr
+@@ -2,11 +2,20 @@ error[E0277]: the trait bound `AlwaysReject: variant::sealed::Acceptance` is not
+   --> tests/ui/checked_rejects_downstream_self_certification.rs:12:35
+    |
+ 12 | impl CertifiedAcceptance<f64> for AlwaysReject {}
+-   |                                   ^^^^^^^^^^^^ the trait `variant::sealed::Acceptance` is not implemented for `AlwaysReject`
++   |                                   ^^^^^^^^^^^^ unsatisfied trait bound
+    |
+-   = help: the following other types implement trait `variant::sealed::Acceptance`:
+-             TsallisAccept<T>
+-             anneal_core::accept::Metropolis
++help: the trait `variant::sealed::Acceptance` is not implemented for `AlwaysReject`
++  --> tests/ui/checked_rejects_downstream_self_certification.rs:4:1
++   |
++ 4 | struct AlwaysReject;
++   | ^^^^^^^^^^^^^^^^^^^
++help: the following other types implement trait `variant::sealed::Acceptance`
++  --> src/variant.rs
++   |
++   | impl sealed::Acceptance for Metropolis {}
++   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `anneal_core::accept::Metropolis`
++   | impl<T: Float> sealed::Acceptance for TsallisAccept<T> {}
++   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `TsallisAccept<T>`
+ note: required by a bound in `CertifiedAcceptance`
+   --> src/variant.rs
+    |
+diff --git a/tests/ui/checked_rejects_unbounded_box_move.stderr b/tests/ui/checked_rejects_unbounded_box_move.stderr
+index 363ae575..c2fd6b86 100644
+--- a/tests/ui/checked_rejects_unbounded_box_move.stderr
++++ b/tests/ui/checked_rejects_unbounded_box_move.stderr
+@@ -7,8 +7,15 @@ error[E0277]: the trait bound `anneal_core::movekernel::Gaussian: CertifiedMoveF
+ 16 |         Gaussian::new(0.5),
+    |         ^^^^^^^^^^^^^^^^^^ the trait `CertifiedMoveFor<f64, BoxConstrained<f64>>` is not implemented for `anneal_core::movekernel::Gaussian`
+    |
+-   = help: the trait `CertifiedMoveFor<f64, BoxConstrained<f64>>` is not implemented for `anneal_core::movekernel::Gaussian`
+-           but trait `CertifiedMoveFor<f64, ContinuousR_n>` is implemented for it
++help: the trait `CertifiedMoveFor<f64, BoxConstrained<f64>>` is not implemented for `anneal_core::movekernel::Gaussian`
++      but trait `CertifiedMoveFor<f64, ContinuousR_n>` is implemented for it
++  --> src/variant.rs
++   |
++   |         impl CertifiedMoveFor<f64, ContinuousR_n> for $move {
++   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
++...
++   | certify_full_space_move!(Gaussian);
++   | ---------------------------------- in this macro invocation
+    = help: for that trait implementation, expected `ContinuousR_n`, found `BoxConstrained<f64>`
+ note: required by a bound in `SaVariant::<T, O, C, N, M, A>::checked`
+   --> src/variant.rs
+@@ -18,3 +25,4 @@ note: required by a bound in `SaVariant::<T, O, C, N, M, A>::checked`
+ ...
+    |         M: CertifiedMoveFor<T, N>,
+    |            ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `SaVariant::<T, O, C, N, M, A>::checked`
++   = note: this error originates in the macro `certify_full_space_move` (in Nightly builds, run with -Z macro-backtrace for more info)
+diff --git a/tests/ui/checked_rejects_uncertified_accept.stderr b/tests/ui/checked_rejects_uncertified_accept.stderr
+index 307ec682..b0bb1647 100644
+--- a/tests/ui/checked_rejects_uncertified_accept.stderr
++++ b/tests/ui/checked_rejects_uncertified_accept.stderr
+@@ -5,11 +5,20 @@ error[E0277]: the trait bound `AlwaysReject: CertifiedAcceptance<f64>` is not sa
+    |             ------------------ required by a bound introduced by this call
+ ...
+ 22 |         AlwaysReject,
+-   |         ^^^^^^^^^^^^ the trait `CertifiedAcceptance<f64>` is not implemented for `AlwaysReject`
++   |         ^^^^^^^^^^^^ unsatisfied trait bound
+    |
+-   = help: the following other types implement trait `CertifiedAcceptance<T>`:
+-             TsallisAccept<T>
+-             anneal_core::accept::Metropolis
++help: the trait `CertifiedAcceptance<f64>` is not implemented for `AlwaysReject`
++  --> tests/ui/checked_rejects_uncertified_accept.rs:8:1
++   |
++ 8 | struct AlwaysReject;
++   | ^^^^^^^^^^^^^^^^^^^
++help: the following other types implement trait `CertifiedAcceptance<T>`
++  --> src/variant.rs
++   |
++   | impl<T: Float + Send + Sync> CertifiedAcceptance<T> for Metropolis {}
++   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `anneal_core::accept::Metropolis`
++   | impl<T: Float + Send + Sync> CertifiedAcceptance<T> for TsallisAccept<T> {}
++   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `TsallisAccept<T>`
+ note: required by a bound in `SaVariant::<T, O, C, N, M, A>::checked`
+   --> src/variant.rs
+    |

@@ -1,0 +1,265 @@
+anneal-3cf6d4e15a2c.bundle
+  commit 3cf6d4e15a2c4794a50d612851af72575d1ca7e3
+  subject test(ui): match this compiler and collapse the seat test
+  parent 36086e988c5a71c156ffcbde152bf321a6f5ef25
+  shortstat 4 files changed, 46 insertions(+), 20 deletions(-)
+  ref refs/heads/fix/anneal-3cf6d4e15a2c
+  verify:
+    The bundle contains this ref:
+    3cf6d4e15a2c4794a50d612851af72575d1ca7e3 refs/heads/fix/anneal-3cf6d4e15a2c
+    The bundle requires this ref:
+    36086e988c5a71c156ffcbde152bf321a6f5ef25 
+    The bundle uses this hash algorithm: sha1
+  sha256 4f545446f4cde04c7cda3337eba1334e1f67415b3533d54410f1c220f4db455f
+
+anneal-ef05587d7d8d.bundle
+  commit ef05587d7d8dee2093b64d52ebf4500f84cf21a7
+  subject fix(census): record a structural witness as one basin
+  parent 3cf6d4e15a2c4794a50d612851af72575d1ca7e3
+  shortstat 2 files changed, 89 insertions(+), 1 deletion(-)
+  ref refs/heads/fix/anneal-ef05587d7d8d
+  verify:
+    The bundle contains this ref:
+    ef05587d7d8dee2093b64d52ebf4500f84cf21a7 refs/heads/fix/anneal-ef05587d7d8d
+    The bundle requires this ref:
+    3cf6d4e15a2c4794a50d612851af72575d1ca7e3 
+    The bundle uses this hash algorithm: sha1
+  sha256 404c735b5ed1e8281dc5994329dfac0002e4238efd5902f36c4037b836b6f94f
+
+anneal-1d4dc2eaf179.bundle
+  commit 1d4dc2eaf1797d27c87487c1f7dd2a4ba2d900a2
+  subject fix(catalog): name the prism reoptimisation tolerance
+  parent ef05587d7d8dee2093b64d52ebf4500f84cf21a7
+  shortstat 1 file changed, 37 insertions(+), 1 deletion(-)
+  ref refs/heads/fix/anneal-1d4dc2eaf179
+  verify:
+    The bundle contains this ref:
+    1d4dc2eaf1797d27c87487c1f7dd2a4ba2d900a2 refs/heads/fix/anneal-1d4dc2eaf179
+    The bundle requires this ref:
+    ef05587d7d8dee2093b64d52ebf4500f84cf21a7 
+    The bundle uses this hash algorithm: sha1
+  sha256 589b3b81e3598a885f76ad8da8aa866f324f0f5651d0adf17a40d4d39e67360a
+
+anneal-ea216b41c020.bundle
+  commit ea216b41c020b4f8727b451a146550c1c8a6a5b1
+  subject fix(hop): keep a reoptimised answer on the ledger
+  parent 1d4dc2eaf1797d27c87487c1f7dd2a4ba2d900a2
+  shortstat 2 files changed, 35 insertions(+)
+  ref refs/heads/fix/anneal-ea216b41c020
+  verify:
+    The bundle contains this ref:
+    ea216b41c020b4f8727b451a146550c1c8a6a5b1 refs/heads/fix/anneal-ea216b41c020
+    The bundle requires this ref:
+    1d4dc2eaf1797d27c87487c1f7dd2a4ba2d900a2 
+    The bundle uses this hash algorithm: sha1
+  sha256 e6dab7bd893bdbe7c1712fa5017501684b1adc731251b6b26c2660e292336c87
+
+anneal-a7b068760a53.bundle
+  commit a7b068760a53f137db3cdf66c1bc7dfcd7be1427
+  subject fix(search): reoptimise the recorded geometry to the answer tolerance
+  parent ea216b41c020b4f8727b451a146550c1c8a6a5b1
+  shortstat 1 file changed, 231 insertions(+), 6 deletions(-)
+  ref refs/heads/fix/anneal-a7b068760a53
+  verify:
+    The bundle contains this ref:
+    a7b068760a53f137db3cdf66c1bc7dfcd7be1427 refs/heads/fix/anneal-a7b068760a53
+    The bundle requires this ref:
+    ea216b41c020b4f8727b451a146550c1c8a6a5b1 
+    The bundle uses this hash algorithm: sha1
+  sha256 189fd56afffdfc25f4276da326409dbe2b7d9079a1341ee7734948853c9542f3
+
+anneal-d40f9f8fd663.bundle
+  commit d40f9f8fd6632af69b30929c2227eb2416974a05
+  subject fix(water): pack the external start from the rigid template
+  parent a7b068760a53f137db3cdf66c1bc7dfcd7be1427
+  shortstat 1 file changed, 218 insertions(+), 20 deletions(-)
+  ref refs/heads/fix/anneal-d40f9f8fd663
+  verify:
+    The bundle contains this ref:
+    d40f9f8fd6632af69b30929c2227eb2416974a05 refs/heads/fix/anneal-d40f9f8fd663
+    The bundle requires this ref:
+    a7b068760a53f137db3cdf66c1bc7dfcd7be1427 
+    The bundle uses this hash algorithm: sha1
+  sha256 eaa261f90909a3cd36029fd43c189a2c3df98c35b79f620b776dd09ed2451eae
+
+anneal-cfe6f72bae04.bundle
+  commit cfe6f72bae04263a6fb1fba6caf77bd6fc7c2b11
+  subject fix(water): hold stretched O-H bonds off the external polish
+  parent d40f9f8fd6632af69b30929c2227eb2416974a05
+  shortstat 1 file changed, 147 insertions(+), 5 deletions(-)
+  ref refs/heads/fix/anneal-cfe6f72bae04
+  verify:
+    The bundle contains this ref:
+    cfe6f72bae04263a6fb1fba6caf77bd6fc7c2b11 refs/heads/fix/anneal-cfe6f72bae04
+    The bundle requires this ref:
+    d40f9f8fd6632af69b30929c2227eb2416974a05 
+    The bundle uses this hash algorithm: sha1
+  sha256 295b0c91b599e717c03d4571e8297094e6c46f8517c8003454192155d1529fb2
+
+anneal-cb1d8ece08be.bundle
+  commit cb1d8ece08be6636040f97bb095b36c682684839
+  subject fix(water): polish an outside answer with CREST after LBFGS
+  parent cfe6f72bae04263a6fb1fba6caf77bd6fc7c2b11
+  shortstat 1 file changed, 291 insertions(+), 6 deletions(-)
+  ref refs/heads/fix/anneal-cb1d8ece08be
+  verify:
+    The bundle contains this ref:
+    cb1d8ece08be6636040f97bb095b36c682684839 refs/heads/fix/anneal-cb1d8ece08be
+    The bundle requires this ref:
+    cfe6f72bae04263a6fb1fba6caf77bd6fc7c2b11 
+    The bundle uses this hash algorithm: sha1
+  sha256 fb8c2d13c978b57e8c1e4b7b8b1018a6c443bb07a06250a2ba5d4b385652242d
+
+anneal-c4fcd7b89980.bundle
+  commit c4fcd7b8998003bf9daf5e8aafd069fc52573460
+  subject fix(water): record the outside polish on the seed report
+  parent cb1d8ece08be6636040f97bb095b36c682684839
+  shortstat 2 files changed, 293 insertions(+), 22 deletions(-)
+  ref refs/heads/fix/anneal-c4fcd7b89980
+  verify:
+    The bundle contains this ref:
+    c4fcd7b8998003bf9daf5e8aafd069fc52573460 refs/heads/fix/anneal-c4fcd7b89980
+    The bundle requires this ref:
+    cb1d8ece08be6636040f97bb095b36c682684839 
+    The bundle uses this hash algorithm: sha1
+  sha256 f4d3d7380070eba1568626f88da5ceec636b16f0a417ebf27c5cfc5415507aa8
+
+anneal-dabee1cec333.bundle
+  commit dabee1cec3331bbf891ee18a76a8daad6b58897d
+  subject fix(water): keep a post-CREST geometry inside the IRA gate
+  parent c4fcd7b8998003bf9daf5e8aafd069fc52573460
+  shortstat 3 files changed, 182 insertions(+), 26 deletions(-)
+  ref refs/heads/fix/anneal-dabee1cec333
+  verify:
+    The bundle contains this ref:
+    dabee1cec3331bbf891ee18a76a8daad6b58897d refs/heads/fix/anneal-dabee1cec333
+    The bundle requires this ref:
+    c4fcd7b8998003bf9daf5e8aafd069fc52573460 
+    The bundle uses this hash algorithm: sha1
+  sha256 17639173259b9ae2b2ee94e8abcdf873b4707380fe0de1166c7b77d8e3e1ae66
+
+anneal-66f64a691a77.bundle
+  commit 66f64a691a77335bc89ff20a100f3c010257855f
+  subject fix(hop): score every ledger improvement at its record
+  parent dabee1cec3331bbf891ee18a76a8daad6b58897d
+  shortstat 2 files changed, 193 insertions(+)
+  ref refs/heads/fix/anneal-66f64a691a77
+  verify:
+    The bundle contains this ref:
+    66f64a691a77335bc89ff20a100f3c010257855f refs/heads/fix/anneal-66f64a691a77
+    The bundle requires this ref:
+    dabee1cec3331bbf891ee18a76a8daad6b58897d 
+    The bundle uses this hash algorithm: sha1
+  sha256 9edd798d48b7542bdf6f09634e6e0372fb0f9aeaccccab47546479ddcc133656
+
+anneal_repro-2a8503803418.bundle
+  commit 2a8503803418777c7fe382ec81b72af8d54bca4a
+  subject feat(workflow): pin the water hexamer campaign inputs
+  parent 55f9bfcf132b703a00812d7ffdb1f8905b753013
+  shortstat 4 files changed, 168 insertions(+)
+  ref refs/heads/bench/repro-2a8503803418
+  verify:
+    The bundle contains this ref:
+    2a8503803418777c7fe382ec81b72af8d54bca4a refs/heads/bench/repro-2a8503803418
+    The bundle requires this ref:
+    55f9bfcf132b703a00812d7ffdb1f8905b753013 
+    The bundle uses this hash algorithm: sha1
+  sha256 86c0f2ba96b288ccef62a3571f3499a2076c70e94de3177d33843f8e0070f5dc
+
+anneal_repro-4e6d3ea68638.bundle
+  commit 4e6d3ea68638104159212fff38129856a0a5325c
+  subject feat(workflow): record the host and split a trajectory
+  parent 2a8503803418777c7fe382ec81b72af8d54bca4a
+  shortstat 2 files changed, 158 insertions(+)
+  ref refs/heads/bench/repro-4e6d3ea68638
+  verify:
+    The bundle contains this ref:
+    4e6d3ea68638104159212fff38129856a0a5325c refs/heads/bench/repro-4e6d3ea68638
+    The bundle requires this ref:
+    2a8503803418777c7fe382ec81b72af8d54bca4a 
+    The bundle uses this hash algorithm: sha1
+  sha256 3a9f401c9ab79ce648d2089df11a4896d35817152ac1dbfc486e4d0556069a76
+
+anneal_repro-581faadbe2f4.bundle
+  commit 581faadbe2f41e85fb799900137b0851c84f0e7a
+  subject feat(workflow): seal one water job directory
+  parent 4e6d3ea68638104159212fff38129856a0a5325c
+  shortstat 1 file changed, 172 insertions(+)
+  ref refs/heads/bench/repro-581faadbe2f4
+  verify:
+    The bundle contains this ref:
+    581faadbe2f41e85fb799900137b0851c84f0e7a refs/heads/bench/repro-581faadbe2f4
+    The bundle requires this ref:
+    4e6d3ea68638104159212fff38129856a0a5325c 
+    The bundle uses this hash algorithm: sha1
+  sha256 759eb31b08fad345d3d6529633b6e05a2b7a740630305541e8bd9184985775ef
+
+anneal_repro-2ee45e149444.bundle
+  commit 2ee45e149444ef8816fe9aa95dfc6b5f7689ebd2
+  subject feat(workflow): launch one water window at one thread
+  parent 581faadbe2f41e85fb799900137b0851c84f0e7a
+  shortstat 1 file changed, 231 insertions(+)
+  ref refs/heads/bench/repro-2ee45e149444
+  verify:
+    The bundle contains this ref:
+    2ee45e149444ef8816fe9aa95dfc6b5f7689ebd2 refs/heads/bench/repro-2ee45e149444
+    The bundle requires this ref:
+    581faadbe2f41e85fb799900137b0851c84f0e7a 
+    The bundle uses this hash algorithm: sha1
+  sha256 028aae8683b666c2937173cbf87cfdadfcfb601fde328ad9ef685e2e1d5bd62c
+
+anneal_repro-3e50d66746f6.bundle
+  commit 3e50d66746f6668e47e4559def0f828f5d98824a
+  subject feat(workflow): score a raw water pair
+  parent 2ee45e149444ef8816fe9aa95dfc6b5f7689ebd2
+  shortstat 1 file changed, 253 insertions(+)
+  ref refs/heads/bench/repro-3e50d66746f6
+  verify:
+    The bundle contains this ref:
+    3e50d66746f6668e47e4559def0f828f5d98824a refs/heads/bench/repro-3e50d66746f6
+    The bundle requires this ref:
+    2ee45e149444ef8816fe9aa95dfc6b5f7689ebd2 
+    The bundle uses this hash algorithm: sha1
+  sha256 e78a55cdc8af7dc8061d450e879d4b5a5822fe05a868d01efd1e4879089eebbf
+
+anneal_repro-f6d075a5781c.bundle
+  commit f6d075a5781c53f408a7333ae1f009ab93b5f194
+  subject feat(workflow): summarise a water window
+  parent 3e50d66746f6668e47e4559def0f828f5d98824a
+  shortstat 1 file changed, 295 insertions(+)
+  ref refs/heads/bench/repro-f6d075a5781c
+  verify:
+    The bundle contains this ref:
+    f6d075a5781c53f408a7333ae1f009ab93b5f194 refs/heads/bench/repro-f6d075a5781c
+    The bundle requires this ref:
+    3e50d66746f6668e47e4559def0f828f5d98824a 
+    The bundle uses this hash algorithm: sha1
+  sha256 a9e4342bf9dc87ad67afc628c56ee2a13fe0455c35f0b2da57fe4dacadd7e883
+
+anneal_repro-58b45200e61d.bundle
+  commit 58b45200e61dba6a49c0b25c8dd4d26c063f4620
+  subject feat(workflow): add the water hexamer snakemake entry
+  parent f6d075a5781c53f408a7333ae1f009ab93b5f194
+  shortstat 3 files changed, 158 insertions(+)
+  ref refs/heads/bench/repro-58b45200e61d
+  verify:
+    The bundle contains this ref:
+    58b45200e61dba6a49c0b25c8dd4d26c063f4620 refs/heads/bench/repro-58b45200e61d
+    The bundle requires this ref:
+    f6d075a5781c53f408a7333ae1f009ab93b5f194 
+    The bundle uses this hash algorithm: sha1
+  sha256 2000782e18e7affd45e3e19f4f656faa6ab00977d95fcc0597f1bde6977b241e
+
+anneal_repro-d7b70bb172fc.bundle
+  commit d7b70bb172fc980990c1e531b8001d2067cf18fb
+  subject feat(workflow): score a matched water wall beside the raw pair
+  parent 58b45200e61dba6a49c0b25c8dd4d26c063f4620
+  shortstat 4 files changed, 182 insertions(+), 43 deletions(-)
+  ref refs/heads/bench/repro-d7b70bb172fc
+  verify:
+    The bundle contains this ref:
+    d7b70bb172fc980990c1e531b8001d2067cf18fb refs/heads/bench/repro-d7b70bb172fc
+    The bundle requires this ref:
+    58b45200e61dba6a49c0b25c8dd4d26c063f4620 
+    The bundle uses this hash algorithm: sha1
+  sha256 218d422db683f9b6282348e002f1c82656d1f11f88d12846e3417d74f399b0fb

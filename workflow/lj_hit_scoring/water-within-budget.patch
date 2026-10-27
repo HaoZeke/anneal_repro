@@ -1,0 +1,95 @@
+--- a/src/methods/cluster_search.rs
++++ b/src/methods/cluster_search.rs
+@@ -436,11 +436,16 @@
+         return;
+     };
+     let spent_before = ledger.spent();
+-    ledger.grant(
+-        ANSWER_POLISH_STEPS
+-            .saturating_mul(ANSWER_LINE_EVALS)
+-            .saturating_add(1),
+-    );
++    // WATER_POLISH_WITHIN_BUDGET=1 has already held these calls out of the
++    // search. Granting here would lift the campaign cap. Unset, the
++    // reported-minimum pass still runs after the search budget.
++    if std::env::var("WATER_POLISH_WITHIN_BUDGET").ok().as_deref() != Some("1") {
++        ledger.grant(
++            ANSWER_POLISH_STEPS
++                .saturating_mul(ANSWER_LINE_EVALS)
++                .saturating_add(1),
++        );
++    }
+     let mut opt = rgmin::Lbfgs::default();
+     opt.gtol = tolerance;
+     opt.norm = rgmin::GradNorm::Euclidean;
+--- a/examples/water_hexamer.rs
++++ b/examples/water_hexamer.rs
+@@ -542,6 +542,24 @@
+     let budget = campaign_budget(engine, smoke);
+     let (seed0, seeds) = seed_block(smoke);
+     let external_on = external_polish_on();
++    let within_budget = std::env::var("WATER_POLISH_WITHIN_BUDGET").ok().as_deref() == Some("1");
++    if within_budget && !external_on {
++        panic!("WATER_POLISH_WITHIN_BUDGET requires WATER_POLISH_EXTERNAL=1");
++    }
++    let polish_reserve = if within_budget {
++        let text = std::env::var("WATER_POLISH_RESERVE").unwrap_or_else(|_| {
++            panic!("WATER_POLISH_WITHIN_BUDGET requires WATER_POLISH_RESERVE")
++        });
++        let reserve: usize = text
++            .parse()
++            .unwrap_or_else(|error| panic!("WATER_POLISH_RESERVE {text:?}: {error}"));
++        if reserve > budget {
++            panic!("WATER_POLISH_RESERVE {reserve} exceeds the campaign budget {budget}");
++        }
++        reserve
++    } else {
++        0
++    };
+     let witness_ceiling = std::env::var("WATER_WITNESS_TRIPLETON").ok().as_deref() == Some("1");
+     let mut text = String::new();
+     text.push_str(&format!(
+@@ -676,7 +694,11 @@
+                 ));
+             }
+         }
+-        let mut ledger = Ledger::new(budget);
++        let mut ledger = Ledger::new(if within_budget {
++            budget - polish_reserve
++        } else {
++            budget
++        });
+         remember_external_phase(ExternalPhase::default());
+         let before_wall_s = arm_started.elapsed().as_secs_f64();
+         let wall = Instant::now();
+@@ -801,6 +823,9 @@
+                 }
+             }
+         };
++        if within_budget {
++            ledger.grant(budget.saturating_sub(ledger.budget()));
++        }
+         let mut deferred_polish_s = 0.0;
+         let mut deferred_polish_calls = 0usize;
+         let answer_polish = if !external_on {
+@@ -1577,7 +1602,19 @@
+     };
+     let check_started = Instant::now();
+     let spent_before_check = ledger.spent();
+-    ledger.grant(1);
++    let within_budget = std::env::var("WATER_POLISH_WITHIN_BUDGET").ok().as_deref() == Some("1");
++    if within_budget {
++        // CREST's own energy+gradient calls were not on this ledger. Charge
++        // them before the reevaluation, and do not raise the cap.
++        if !ledger.charge_many(calls) {
++            phase.check_seconds = check_started.elapsed().as_secs_f64();
++            phase.check_calls = ledger.spent().saturating_sub(spent_before_check);
++            remember_external_phase(phase);
++            return (calls, external_wall, "lbfgs");
++        }
++    } else {
++        ledger.grant(1);
++    }
+     if !ledger.charge() {
+         phase.check_seconds = check_started.elapsed().as_secs_f64();
+         phase.check_calls = ledger.spent().saturating_sub(spent_before_check);

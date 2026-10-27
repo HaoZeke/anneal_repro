@@ -1,0 +1,17 @@
+diff --git a/examples/paper_controls.rs b/examples/paper_controls.rs
+index 2e923961..f77fafc6 100644
+--- a/examples/paper_controls.rs
++++ b/examples/paper_controls.rs
+@@ -116,8 +116,12 @@ fn main() {
+                 .unwrap_or_else(|| "unset".into()),
+         ),
+     );
++    let only_seed = std::env::var("PAPER_ONE_SEED").ok();
+     for offset in 0..seeds {
+         let seed = campaign.seed0 + offset;
++        if only_seed.as_ref().is_some_and(|wanted| wanted != &seed.to_string()) {
++            continue;
++        }
+         let (charged, best, wall, force_to_hit, generations) = if arm == Arm::Population {
+             let (report, charged, wall, force_to_hit, generations) =
+                 run_population(&campaign, seed, budget, smoke);

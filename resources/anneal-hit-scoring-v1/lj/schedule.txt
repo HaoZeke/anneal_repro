@@ -1,0 +1,9 @@
+start 2026-10-27T12:25:03.639388077Z lj38-recommended cpu=0
+start 2026-10-27T12:25:03.639273254Z lj75-recommended cpu=2
+start 2026-10-27T12:25:03.639388072Z lj38-derived cpu=1
+start 2026-10-27T12:25:03.639674334Z lj75-derived cpu=3
+end 2026-10-27T12:31:52.146254782Z lj38-derived status=0
+end 2026-10-27T12:33:48.293719266Z lj38-recommended status=0
+end 2026-10-27T15:53:45.350351345Z lj75-derived status=0
+end 2026-10-27T16:18:30.430756781Z lj75-recommended status=0
+all_done 2026-10-27T16:18:30.451781683Z

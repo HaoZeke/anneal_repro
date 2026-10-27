@@ -62,6 +62,20 @@ post-step. The v7 windows repeat seeds 0-31 and stay a legacy check. A
 window there changes the time slot. Anneal's seed, start, and budget
 stay put, so the hit repeats. CREST draws OS entropy on every run.
 
+`lj_hit_scoring` is separate from `lj_cell`. It builds `paper_controls` from
+`workflow/lj_hit_scoring/66f64a69.patch` on the vendored `36086e98` tree,
+with `PAPER_ONE_SEED` so each cell is one seed. LJ38 is seeds 2000-2071 at
+400000 force calls. LJ75 is seeds 2000-2047 at 4000000. Presets are
+`recommended` and `derived`, one thread. The comparison log is
+`resources/anneal-hit-scoring-v1/lj/`. The run on this host matches those
+logs on every seed. The 48-seed LJ75 PAR-2 is above the OptBench GMIN
+figure; the 200-seed `lj_cell` headline is unchanged. `water_66` is the
+same anneal tip for the independent water sample: the default arm, then
+the external polish with its measured cost held inside the 4000-call
+budget. `d40f9f8f` repacks the water start, so that sample was rerun.
+Neither rule rewrites the `36086e98` seals. The measured hits, McNemar
+tests, and Newcombe intervals are in `docs/PORT-STATUS.md`.
+
 LJ systems, presets, and seed counts live in `config/benchmarks.yaml`. Adding
 a system there extends the LJ family without editing the rule. Potentials are
 rgpot. A missing binary, reference, or budget exits 2 and writes no seal.
