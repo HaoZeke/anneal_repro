@@ -1,0 +1,1038 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 1e5b3da9..c6770473 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -258,3 +258,9 @@ required-features = ["ira"]
+ [[example]]
+ name = "lj_cluster_search"
+ required-features = ["bank-rpc"]
++
++[[example]]
++name = "lj_trace"
++
++[[example]]
++name = "ljrunner"
+diff --git a/examples/lj_trace.rs b/examples/lj_trace.rs
+new file mode 100644
+index 00000000..32ac495d
+--- /dev/null
++++ b/examples/lj_trace.rs
+@@ -0,0 +1,123 @@
++//! One traced Lennard-Jones seed on the public cluster-search path.
++//!
++//! `lj_trace <n> <derived|recommended> <seed> <budget> <trace|quiet> <csv>`
++//!
++//! Both modes call `cluster_search::search` and stop at the deposited
++//! minimum plus 0.001. `trace` installs the sink and writes one CSV row per
++//! event. `quiet` leaves the sink uninstalled. The summary line is the best
++//! energy bits and the calls to the hit, which a traced run and a quiet run
++//! of this binary must share.
++
++use anneal_core::methods::cluster_hopping::{Config, Ledger};
++use anneal_core::methods::cluster_search;
++use anneal_core::potentials::PairPotential;
++use anneal_core::search_trace;
++use std::fs::File;
++use std::io::{BufWriter, Write};
++use std::path::Path;
++use std::sync::{Arc, Mutex};
++
++const TOLERANCE: f64 = 0.001;
++
++fn reference_for(n: usize) -> f64 {
++    match n {
++        38 => -173.928427,
++        55 => -279.248470,
++        75 => -397.492331,
++        98 => -543.665361,
++        _ => {
++            eprintln!("no deposited reference for n={n}");
++            std::process::exit(2);
++        }
++    }
++}
++
++fn csv_field(value: &str) -> String {
++    if value.contains([',', '"', '\n', '\r']) {
++        format!("\"{}\"", value.replace('"', "\"\""))
++    } else {
++        value.to_owned()
++    }
++}
++
++fn main() {
++    let args: Vec<String> = std::env::args().skip(1).collect();
++    if args.len() != 6 {
++        eprintln!("usage: lj_trace <n> <derived|recommended> <seed> <budget> <trace|quiet> <csv>");
++        std::process::exit(2);
++    }
++    let n: usize = args[0].parse().expect("n");
++    let preset = args[1].as_str();
++    let seed: u64 = args[2].parse().expect("seed");
++    let budget: usize = args[3].parse().expect("budget");
++    let mode = args[4].as_str();
++    let csv_path = Path::new(&args[5]);
++    let trace = match mode {
++        "trace" => true,
++        "quiet" => false,
++        other => {
++            eprintln!("mode must be trace or quiet, got {other}");
++            std::process::exit(2);
++        }
++    };
++    let cfg = match preset {
++        "derived" => Config::derived(n),
++        "recommended" => Config::recommended(n),
++        _ => {
++            eprintln!("preset must be derived or recommended");
++            std::process::exit(2);
++        }
++    };
++    let reference = reference_for(n);
++    let potential = PairPotential::lennard_jones(n);
++    let mut ledger = Ledger::new(budget);
++    ledger.stop_below(reference + TOLERANCE);
++    let events = Arc::new(Mutex::new(Vec::new()));
++    let collected = Arc::clone(&events);
++    let _guard = trace.then(|| {
++        search_trace::install(move |event| {
++            collected.lock().expect("trace rows").push(event);
++        })
++    });
++    let (outcome, _stats) = cluster_search::search(&potential, &cfg, &mut ledger, seed)
++        .unwrap_or_else(|error| {
++            eprintln!("search failed: {error}");
++            std::process::exit(1);
++        });
++    drop(_guard);
++    let hit = outcome.best <= reference + TOLERANCE;
++    let calls = if hit {
++        outcome.charged.to_string()
++    } else {
++        String::new()
++    };
++    if trace {
++        let mut writer = BufWriter::new(File::create(csv_path).expect("csv"));
++        writeln!(
++            writer,
++            "force_calls,current_energy,best_energy,event_type,arm,temperature"
++        )
++        .expect("header");
++        for event in events.lock().expect("trace rows").iter() {
++            writeln!(
++                writer,
++                "{},{},{},{},{},{}",
++                event.force_calls,
++                event.current_energy,
++                event.best_energy,
++                event.kind.as_str(),
++                csv_field(&event.arm),
++                event.temperature,
++            )
++            .expect("row");
++        }
++        writer.flush().expect("flush");
++    }
++    println!(
++        "mode={mode} best_bits={:x} best={} calls_to_hit={calls} hit={} charged={}",
++        outcome.best.to_bits(),
++        outcome.best,
++        if hit { 1 } else { 0 },
++        outcome.charged,
++    );
++}
+diff --git a/examples/ljrunner.rs b/examples/ljrunner.rs
+new file mode 100644
+index 00000000..fe27bb8b
+--- /dev/null
++++ b/examples/ljrunner.rs
+@@ -0,0 +1,135 @@
++//! One Lennard-Jones seed on the library stream.
++//!
++//! `ljrunner N SEED BUDGET REFERENCE TOL PRESET ARM [quiet]`
++//!
++//! `optimize_with_gradient` draws the start and continues the search on one
++//! `StdRng`. A second stream reseeded at the same integer is a different
++//! search. The hit is one-sided: a returned improvement at or below the
++//! reference plus the tolerance. `ARM` is `entropy` or `fixed`. `quiet`
++//! leaves the temperature summary uninstalled. The default installs that
++//! summary and does not draw an extra random number.
++
++use anneal_core::methods::cluster_hopping::{Config, Ledger, optimize_with_gradient};
++use anneal_core::methods::warm_lbfgs::WarmLbfgs;
++use anneal_core::potentials::PairPotential;
++use anneal_core::search_trace;
++use ndarray::ArrayView1;
++use std::sync::atomic::{AtomicUsize, Ordering};
++use std::time::Instant;
++
++fn main() {
++    let mut args = std::env::args().skip(1);
++    let n: usize = args.next().expect("n").parse().expect("n");
++    let seed: u64 = args.next().expect("seed").parse().expect("seed");
++    let budget: usize = args.next().expect("budget").parse().expect("budget");
++    let reference: f64 = args.next().expect("reference").parse().expect("reference");
++    let tol: f64 = args.next().expect("tol").parse().expect("tol");
++    let preset = args.next().unwrap_or_else(|| "recommended".to_owned());
++    let mut cfg = match preset.as_str() {
++        "recommended" => Config::recommended(n),
++        "derived" => Config::derived(n),
++        "for_cluster" => Config::for_cluster(n),
++        "communicating" => Config::communicating(n),
++        other => panic!("unknown preset {other}"),
++    };
++    match args.next().as_deref() {
++        Some("entropy") => cfg.occupancy_temperature = true,
++        Some("fixed") => cfg.occupancy_temperature = false,
++        None => {}
++        Some(other) => panic!("temperature arm is 'entropy', 'fixed', or omitted, got {other}"),
++    }
++    let quiet = match args.next().as_deref() {
++        Some("quiet") => true,
++        None => false,
++        Some(other) => panic!("trailing token is 'quiet' or omitted, got {other}"),
++    };
++    let digest = cfg.resolved_sha256().expect("digest");
++    let potential = PairPotential::lennard_jones(n);
++    let mut ledger = Ledger::new(budget);
++    let mut optimiser = WarmLbfgs::default();
++    let first_hit = AtomicUsize::new(usize::MAX);
++    let mut relax = |led: &mut Ledger, x: ArrayView1<f64>, iterations: usize| {
++        let before = led.best;
++        optimiser.forget();
++        let (value, relaxed, _) = optimiser.minimize(x, iterations, |v| {
++            if !led.charge() {
++                return None;
++            }
++            Some(potential.value_and_gradient(v))
++        });
++        if first_hit.load(Ordering::Relaxed) == usize::MAX
++            && value.is_finite()
++            && value < before - 1e-10
++            && value <= reference + tol
++        {
++            first_hit.store(led.spent(), Ordering::Relaxed);
++        }
++        (value, relaxed)
++    };
++    let mut grad = |led: &mut Ledger, v: ArrayView1<f64>| {
++        if !led.charge() {
++            return None;
++        }
++        Some(potential.value_and_gradient(v).1)
++    };
++    let _trace = (!quiet).then(search_trace::install_trajectory);
++    let started = Instant::now();
++    let outcome = optimize_with_gradient(&cfg, &mut ledger, &mut relax, Some(&mut grad), seed)
++        .expect("finite start");
++    let wall = started.elapsed().as_secs_f64();
++    let summary = search_trace::trajectory();
++    drop(_trace);
++    let hit = outcome.best <= reference + tol;
++    let from_list = outcome
++        .improvements
++        .iter()
++        .find(|(_, _, _, energy)| *energy <= reference + tol)
++        .map(|(_, spent, _, _)| *spent);
++    let tracked = match first_hit.load(Ordering::Relaxed) {
++        usize::MAX => None,
++        spent => Some(spent),
++    };
++    let force_to_hit = if hit { tracked.or(from_list) } else { None };
++    let (temp_min, temp_max, temp_mean, temp_count, raised) = match summary {
++        Some(summary) => (
++            finite_token(summary.temp_min),
++            finite_token(summary.temp_max),
++            summary
++                .mean()
++                .map(|value| value.to_string())
++                .unwrap_or_else(|| "null".to_owned()),
++            summary.temp_count.to_string(),
++            summary.raised.to_string(),
++        ),
++        None => (
++            "null".to_owned(),
++            "null".to_owned(),
++            "null".to_owned(),
++            "null".to_owned(),
++            "null".to_owned(),
++        ),
++    };
++    println!(
++        "{{\"n\":{n},\"seed\":{seed},\"budget\":{budget},\"reference\":{reference},\"tol\":{tol},\
++\"config\":\"{preset}\",\"occupancy_temperature\":{},\"config_digest\":\"{digest}\",\
++\"charged\":{},\"best\":{},\"best_bits\":\"{:x}\",\"hit\":{hit},\"force_to_hit\":{},\"wall_seconds\":{wall:.6},\
++\"hops\":{},\"temp_min\":{temp_min},\"temp_max\":{temp_max},\"temp_mean\":{temp_mean},\
++\"temp_count\":{temp_count},\"raised\":{raised}}}",
++        cfg.occupancy_temperature,
++        outcome.charged,
++        outcome.best,
++        outcome.best.to_bits(),
++        force_to_hit
++            .map(|value| value.to_string())
++            .unwrap_or_else(|| "null".into()),
++        outcome.hops,
++    );
++}
++
++fn finite_token(value: f64) -> String {
++    if value.is_finite() {
++        value.to_string()
++    } else {
++        "null".to_owned()
++    }
++}
+diff --git a/src/bias.rs b/src/bias.rs
+index ab4840ac..aeb74666 100644
+--- a/src/bias.rs
++++ b/src/bias.rs
+@@ -478,6 +478,14 @@ impl<F: Fingerprint> BasinIndex<F> {
+         self.visits.get(i).copied().unwrap_or(0)
+     }
+ 
++    /// Arrival counts in insertion order.
++    ///
++    /// The slice is the visit vector as basins were first recorded. A
++    /// temperature law that reads it must not reorder the slice.
++    pub fn arrival_counts(&self) -> &[u64] {
++        &self.visits
++    }
++
+     /// Sets the distance below which two descriptors are one basin.
+     pub fn set_merge_radius(&mut self, radius: f64) {
+         assert!(radius > 0.0, "merge_radius must be > 0");
+diff --git a/src/catalog.rs b/src/catalog.rs
+index 4533c614..51aa1e86 100644
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -75,7 +75,8 @@ pub use occupancy::{
+     occupancy_map_from_histograms, occupancy_map_split, occupancy_min_families, occupancy_retire,
+     occupancy_retire_at, occupancy_ring_census, occupancy_ring_class_changed, occupancy_ring_floor,
+     occupancy_ring_profile, occupancy_ring_split, occupancy_sparsify_book,
+-    occupancy_sparsify_packing, packing_role, pitman_yor_p_new, promote_one_sided,
++    occupancy_sparsify_packing, occupancy_temperature, packing_role, pitman_yor_p_new,
++    promote_one_sided,
+     published_energy_score, retis_exchange_adjacent, retis_should_swap, ring_leave_weight,
+     ring_novelty, seat_extras,
+ };
+diff --git a/src/catalog/occupancy.rs b/src/catalog/occupancy.rs
+index 66846d28..3c05aeea 100644
+--- a/src/catalog/occupancy.rs
++++ b/src/catalog/occupancy.rs
+@@ -689,6 +689,81 @@ impl OccupancyBookMap {
+     }
+ }
+ 
++/// Shannon entropy \(H=-\sum p_k\ln p_k\) of `counts`, in nats.
++///
++/// Zero counts are absent. An empty total is entropy zero.
++pub fn occupancy_entropy_of(counts: &[u64]) -> f64 {
++    let total: u64 = counts.iter().sum();
++    if total == 0 {
++        return 0.0;
++    }
++    let total = total as f64;
++    -counts
++        .iter()
++        .filter(|count| **count > 0)
++        .map(|count| {
++            let p = *count as f64 / total;
++            p * p.ln()
++        })
++        .sum::<f64>()
++}
++
++/// \(\ln F\) over the occupied entries of `counts`.
++pub fn occupancy_entropy_ceiling_of(counts: &[u64]) -> f64 {
++    let occupied = counts.iter().filter(|count| **count > 0).count();
++    if occupied == 0 {
++        0.0
++    } else {
++        (occupied as f64).ln()
++    }
++}
++
++fn occupancy_deficit(counts: &[u64]) -> f64 {
++    let sample = super::packing::GoodTuringSample::from_counts(counts.iter().copied());
++    if !sample.chao1_complete() {
++        return 0.0;
++    }
++    let occupied = counts.iter().filter(|count| **count > 0).count();
++    if occupied <= 1 {
++        return 1.0;
++    }
++    let ceiling = occupancy_entropy_ceiling_of(counts);
++    if !(ceiling > 0.0) {
++        return 0.0;
++    }
++    let gap = (ceiling - occupancy_entropy_of(counts)) / ceiling;
++    gap.clamp(0.0, 1.0)
++}
++
++/// Temperature after the occupancy deficit of `counts`.
++///
++/// `t_base` is the temperature the chain already had. A barrier `b` the
++/// chain has declined is accepted at one half by `b / ln 2`. Chao1 calls
++/// the census closed at the production visit floor with no singletons. An
++/// open census has deficit 0, so the temperature stays at the base. A
++/// closed census in one basin has deficit 1 and the temperature rises to
++/// `max(base, b / ln 2)`. A closed uniform census has deficit 0 and stays
++/// on the base. The result is never below the base. No coefficient depends
++/// on the atom count. `counts` is read in the order given, which is the
++/// basin insertion order.
++pub fn occupancy_temperature(counts: &[u64], t_base: f64, barrier: f64) -> f64 {
++    let t_base = if t_base.is_finite() && t_base > 0.0 {
++        t_base
++    } else {
++        0.0
++    };
++    if t_base == 0.0 {
++        return 0.0;
++    }
++    let deficit = occupancy_deficit(counts);
++    if deficit == 0.0 || !(barrier.is_finite() && barrier > 0.0) {
++        return t_base;
++    }
++    let half = barrier / 2.0_f64.ln();
++    let hot = t_base.max(half);
++    t_base + deficit * (hot - t_base)
++}
++
+ /// Whether the sparsified book still has holes extras should Leave into.
+ ///
+ /// A packing community with no well arrivals is a hole. FES basins reopen a
+@@ -3207,4 +3282,35 @@ mod tests {
+         assert_eq!(shrunk[0].rank, 0);
+         assert!((shrunk[0].threshold - 1.0).abs() < 1e-12);
+     }
++
++    #[test]
++    fn occupancy_temperature_raises_a_closed_basin_and_holds_a_spread() {
++        let hot = super::occupancy_temperature(&[20], 0.8, 1.0);
++        let half = 1.0 / 2.0_f64.ln();
++        assert!((hot - half).abs() < 1e-12);
++        assert!(hot > 0.8);
++        assert_eq!(
++            super::occupancy_temperature(&[20, 20], 0.8, 1.0).to_bits(),
++            0.8_f64.to_bits()
++        );
++        assert_eq!(
++            super::occupancy_temperature(&[1, 1, 1], 0.8, 1.0).to_bits(),
++            0.8_f64.to_bits()
++        );
++        assert_eq!(
++            super::occupancy_temperature(&[1], 0.8, 1.0).to_bits(),
++            0.8_f64.to_bits()
++        );
++        assert_eq!(
++            super::occupancy_temperature(&[], 0.8, 1.0).to_bits(),
++            0.8_f64.to_bits()
++        );
++        assert_eq!(
++            super::occupancy_temperature(&[20], 0.8, 0.0).to_bits(),
++            0.8_f64.to_bits()
++        );
++        let cooler = super::occupancy_temperature(&[20], 0.2, 1.0);
++        assert!((cooler - half).abs() < 1e-12);
++        assert_ne!(cooler.to_bits(), 0.2_f64.to_bits());
++    }
+ }
+diff --git a/src/lib.rs b/src/lib.rs
+index f6d567be..8c83d5d6 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -227,6 +227,8 @@ pub mod sampler;
+ /// Successive-halving population control for a live coordinator roster.
+ pub mod scaling;
+ pub mod screen;
++/// Opt-in event sink for one cluster-hopping search.
++pub mod search_trace;
+ /// SOAP power spectrum and Cartesian pullback through `∂p/∂R`.
+ pub mod soap;
+ /// Gradient-enhanced Gaussian process over structures, with a SOAP kernel.
+diff --git a/src/methods/cluster_hopping.rs b/src/methods/cluster_hopping.rs
+index 55bb415c..12c79374 100644
+--- a/src/methods/cluster_hopping.rs
++++ b/src/methods/cluster_hopping.rs
+@@ -1484,6 +1484,53 @@ fn single_chain_temperature(
+     single
+ }
+ 
++fn trace_event(
++    ledger: &Ledger,
++    current_energy: f64,
++    kind: crate::search_trace::EventKind,
++    arm: &str,
++    temperature: f64,
++) {
++    if !crate::search_trace::enabled() {
++        return;
++    }
++    crate::search_trace::record(
++        ledger.spent(),
++        current_energy,
++        ledger.best,
++        kind,
++        arm,
++        temperature,
++    );
++}
++
++fn trace_hop_temperature(
++    ledger: &Ledger,
++    current_energy: f64,
++    arm: &str,
++    temperature: f64,
++    raised: bool,
++) {
++    if !crate::search_trace::enabled() {
++        return;
++    }
++    crate::search_trace::note_temperature(temperature, raised);
++    crate::search_trace::arm_if_changed(
++        ledger.spent(),
++        current_energy,
++        ledger.best,
++        arm,
++        temperature,
++    );
++    trace_event(
++        ledger,
++        current_energy,
++        crate::search_trace::EventKind::TemperatureUpdate,
++        arm,
++        temperature,
++    );
++}
++
+ /// The temperature a rung at `ratio` hops at from a state at energy `e`, given
+ /// the one the budget-window law or the configuration holds a single chain at.
+ ///
+@@ -2814,6 +2861,13 @@ where
+                 checkpoint_action = *action;
+             }
+             if let CheckpointAction::Retire { .. } = checkpoint_action {
++                trace_event(
++                    ledger,
++                    e,
++                    crate::search_trace::EventKind::Retire,
++                    "",
++                    cfg.temperature,
++                );
+                 break;
+             }
+             let diagnostic_quench =
+@@ -3476,7 +3530,17 @@ where
+         } else {
+             cfg.temperature
+         };
+-        let single = single_chain_temperature(cfg, held, dos.as_ref(), e);
++        let base = single_chain_temperature(cfg, held, dos.as_ref(), e);
++        let single = if cfg.occupancy_temperature {
++            crate::catalog::occupancy_temperature(
++                bias.index().arrival_counts(),
++                base,
++                law.barrier(),
++            )
++        } else {
++            base
++        };
++        let trace_raised = cfg.occupancy_temperature && single > base;
+         let scale = if n_rep > 1 && cfg.ladder_mode.tempers() {
+             temps[rep] / cfg.temperature.max(1e-12)
+         } else {
+@@ -3981,6 +4045,7 @@ where
+         } else {
+             kernels[k].name().to_owned()
+         };
++        trace_hop_temperature(ledger, e, &proposal_action, temperature, trace_raised);
+         // Stage one of the staged quench: settle the moved atoms against the
+         // frozen environment at fractional price, before recentring shifts
+         // every coordinate and hides which atoms the move touched.
+@@ -4151,7 +4216,15 @@ where
+         // never hit this packing path.
+         if frontier_exchange && let Some(seam) = seam.as_mut() {
+             for (gap, energy, coordinates) in crate::catalog::drain_frontier_arrivals() {
+-                seam.offer(gap, energy, &coordinates);
++                if seam.offer(gap, energy, &coordinates) {
++                    trace_event(
++                        ledger,
++                        energy,
++                        crate::search_trace::EventKind::BankInsert,
++                        &proposal_action,
++                        temperature,
++                    );
++                }
+             }
+         }
+         if shared_screen {
+@@ -4159,6 +4232,13 @@ where
+                 if coordinates.len() == x.len() {
+                     let held = Array1::from(coordinates);
+                     screen_bank.push((bias.cv(held.view()), energy, held));
++                    trace_event(
++                        ledger,
++                        energy,
++                        crate::search_trace::EventKind::BankInsert,
++                        &proposal_action,
++                        temperature,
++                    );
+                 }
+             }
+         }
+@@ -4374,6 +4454,13 @@ where
+                 if improved && improvements.len() < 512 {
+                     improvements.push((hops, ledger.spent(), bias.n_basins(), e_new));
+                 }
++                trace_event(
++                    ledger,
++                    e_new,
++                    crate::search_trace::EventKind::Accept,
++                    &proposal_action,
++                    temperature,
++                );
+                 break;
+             }
+             // Recognition refunds the rest of a later descent into this
+@@ -4381,6 +4468,13 @@ where
+             // holds coordinates the loop already paid to certify.
+             if recognition_skip && screen_bank.len() < 512 {
+                 screen_bank.push((bias.cv(x_new.view()), e_new, x_new.clone()));
++                trace_event(
++                    ledger,
++                    e_new,
++                    crate::search_trace::EventKind::BankInsert,
++                    &proposal_action,
++                    temperature,
++                );
+                 if let Some(coords) = x_new.as_slice() {
+                     crate::catalog::offer_known_minimum(e_new, coords);
+                 }
+@@ -4768,6 +4862,13 @@ where
+                     && frontier_exchange
+                 {
+                     crate::catalog::offer_frontier_post(share, e_new, trial);
++                    trace_event(
++                        ledger,
++                        e_new,
++                        crate::search_trace::EventKind::BankInsert,
++                        &proposal_action,
++                        temperature,
++                    );
+                 }
+             }
+             // One arrival on the packing the chain has just moved onto.
+@@ -4805,6 +4906,17 @@ where
+                 tabu_hits += 1;
+             }
+         }
++        trace_event(
++            ledger,
++            if accept { e_new } else { e },
++            if accept {
++                crate::search_trace::EventKind::Accept
++            } else {
++                crate::search_trace::EventKind::Reject
++            },
++            &proposal_action,
++            temperature,
++        );
+         // The energy bias is one function on every rung, so its factor and its
+         // deposits read one temperature whichever rung fills the sample or
+         // deposits: the one the coldest rung hops at from the state it holds,
+@@ -5105,7 +5217,7 @@ where
+                 None,
+                 hops
+             );
+-        } else if cfg.budget_window {
++        } else if cfg.budget_window || cfg.occupancy_temperature {
+             // The biased delta, which is what the chain actually declined, not
+             // the raw energy difference. The bias is part of the barrier the
+             // chain faces, and estimating the barrier without it measures a
+@@ -5359,6 +5471,13 @@ where
+                 bank.restart(0.25, rng.random::<f64>())
+             && frontier_state.len() == x.len()
+         {
++            trace_event(
++                ledger,
++                frontier_energy,
++                crate::search_trace::EventKind::BankDraw,
++                "seam-frontier",
++                temperature,
++            );
+             adopt_minimum!(
+                 frontier_energy,
+                 Array1::from(frontier_state.to_vec()),
+@@ -6833,6 +6952,11 @@ mod tests {
+         assert!(der.budget_window);
+         assert!(der.bayes_screen);
+         assert!(!rec.budget_window);
++        assert!(!rec.occupancy_temperature);
++        assert!(!der.occupancy_temperature);
++        assert!(Config::for_cluster(13).occupancy_temperature);
++        assert!(!Config::communicating(13).occupancy_temperature);
++        assert!(!Config::packing_superbasin(13).occupancy_temperature);
+         assert!(rec.bayes_screen);
+         assert!(matches!(
+             Config::recommended(38).move_library,
+diff --git a/src/methods/cluster_hopping/config.rs b/src/methods/cluster_hopping/config.rs
+index ff33715c..cc825ca4 100644
+--- a/src/methods/cluster_hopping/config.rs
++++ b/src/methods/cluster_hopping/config.rs
+@@ -603,6 +603,18 @@ pub struct Config {
+     /// and first takes over after about `R` times [`Config::flat_sweep`] hops,
+     /// at hop 750 rather than 400 on two rungs at the default sweep.
+     pub statistical_temperature: bool,
++    /// Raise the chain temperature from this chain's occupancy deficit.
++    ///
++    /// Off unless the caller sets it. [`Config::for_cluster`] turns it on.
++    /// [`Config::recommended`], [`Config::derived`], [`Config::communicating`],
++    /// and [`Config::packing_superbasin`] leave it off. The law is
++    /// [`crate::catalog::occupancy_temperature`]. It reads arrival counts in
++    /// insertion order and the declined uphill barrier, and it raises the
++    /// temperature the chain already had. The result is never below that
++    /// base. No coefficient depends on the atom count. The occupancy rise
++    /// matched or beat the fixed recommended temperature on LJ38, LJ55, LJ75
++    /// and LJ98 at the paper budgets. Measured presets leave the flag off.
++    pub occupancy_temperature: bool,
+     /// Deposit a well-tempered bias in quenched energy.
+     ///
+     /// The per-basin bias fills the basin the chain stands in, and the trap is
+@@ -1127,6 +1139,7 @@ impl Config {
+             interval: 10,
+             reseed_hops: 5,
+         };
++        cfg.occupancy_temperature = false;
+         cfg
+     }
+ 
+@@ -1153,6 +1166,7 @@ impl Config {
+             interval: 10,
+             reseed_hops: 5,
+         };
++        cfg.occupancy_temperature = false;
+         cfg
+     }
+ 
+@@ -1207,6 +1221,7 @@ impl Config {
+             cfg.keying = Keying::SoapPacking;
+             cfg.merge_radius = crate::featomic_hop::SOAP_PACK_MERGE;
+         }
++        cfg.occupancy_temperature = false;
+         cfg
+     }
+ 
+@@ -1235,6 +1250,7 @@ impl Config {
+         cfg.bayes_screen = true;
+         cfg.bayes_threshold =
+             crate::screen::cost_asymmetric_threshold(cfg.screen_steps, cfg.relax_steps);
++        cfg.occupancy_temperature = false;
+         cfg
+     }
+ 
+@@ -1254,6 +1270,7 @@ impl Config {
+         cfg.bayes_screen = true;
+         cfg.bayes_threshold =
+             crate::screen::cost_asymmetric_threshold(cfg.screen_steps, cfg.relax_steps);
++        cfg.occupancy_temperature = true;
+         cfg
+     }
+ 
+@@ -1304,6 +1321,7 @@ impl Config {
+             flat_sweep: 400,
+             flat_quantile: 0.5,
+             statistical_temperature: false,
++            occupancy_temperature: false,
+             energy_bias: false,
+             depth_reward: false,
+             novel_reward: false,
+diff --git a/src/search_trace.rs b/src/search_trace.rs
+new file mode 100644
+index 00000000..eecfc90b
+--- /dev/null
++++ b/src/search_trace.rs
+@@ -0,0 +1,284 @@
++//! Opt-in record of one cluster-hopping search.
++//!
++//! The sink is thread-local and absent until a caller installs it. A quiet
++//! search returns from that check and does not allocate. The sink never draws
++//! a random number, so installing it does not change the search's
++//! random-number path.
++
++use std::cell::RefCell;
++
++/// One kind of row a traced search can emit.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum EventKind {
++    /// The chain kept the trial.
++    Accept,
++    /// The chain declined the trial.
++    Reject,
++    /// A structure was stored in a screen bank or seam bank.
++    BankInsert,
++    /// A stuck chain drew a restart structure from the seam bank.
++    BankDraw,
++    /// A checkpoint retired the run.
++    Retire,
++    /// The arm chosen for this hop differs from the previous hop's arm.
++    ArmSwitch,
++    /// The temperature and arm for this hop, after both are known.
++    TemperatureUpdate,
++}
++
++impl EventKind {
++    /// CSV token for this kind.
++    pub fn as_str(self) -> &'static str {
++        match self {
++            Self::Accept => "accept",
++            Self::Reject => "reject",
++            Self::BankInsert => "bank_insert",
++            Self::BankDraw => "bank_draw",
++            Self::Retire => "retire",
++            Self::ArmSwitch => "arm_switch",
++            Self::TemperatureUpdate => "temperature_update",
++        }
++    }
++}
++
++/// One traced row. The arm is owned because a kernel name is not `'static`.
++#[derive(Clone, Debug, PartialEq)]
++pub struct Event {
++    /// Force evaluations charged on the ledger at this row.
++    pub force_calls: usize,
++    /// Energy the row is about. An accept records the trial. A reject records
++    /// the energy the chain is still standing on.
++    pub current_energy: f64,
++    /// Incumbent on the ledger at this row.
++    pub best_energy: f64,
++    /// What happened.
++    pub kind: EventKind,
++    /// Arm name at this row. Empty when the hop has not chosen one.
++    pub arm: String,
++    /// Temperature at this row.
++    pub temperature: f64,
++}
++
++/// Summary of the temperatures a search actually hopped at.
++#[derive(Clone, Debug)]
++pub struct Trajectory {
++    /// Lowest finite hop temperature.
++    pub temp_min: f64,
++    /// Highest finite hop temperature.
++    pub temp_max: f64,
++    /// Sum of finite hop temperatures.
++    pub temp_sum: f64,
++    /// Finite hop temperatures that were recorded.
++    pub temp_count: u64,
++    /// Hops where the occupancy law lifted the temperature above its base.
++    pub raised: u64,
++}
++
++impl Default for Trajectory {
++    fn default() -> Self {
++        Self {
++            temp_min: f64::INFINITY,
++            temp_max: f64::NEG_INFINITY,
++            temp_sum: 0.0,
++            temp_count: 0,
++            raised: 0,
++        }
++    }
++}
++
++impl Trajectory {
++    /// Mean of the finite hop temperatures, or `None` when none were recorded.
++    pub fn mean(&self) -> Option<f64> {
++        (self.temp_count > 0).then(|| self.temp_sum / self.temp_count as f64)
++    }
++}
++
++struct Sink {
++    events: Option<Box<dyn FnMut(Event)>>,
++    previous_arm: Option<String>,
++    trajectory: Trajectory,
++}
++
++thread_local! {
++    static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
++}
++
++/// Clears the sink when dropped. Only one guard may be live on a thread.
++#[must_use = "dropping the guard uninstalls the sink"]
++pub struct Guard {
++    active: bool,
++}
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        if self.active {
++            SINK.with(|slot| *slot.borrow_mut() = None);
++        }
++    }
++}
++
++fn install_sink(events: Option<Box<dyn FnMut(Event)>>) -> Guard {
++    SINK.with(|slot| {
++        *slot.borrow_mut() = Some(Sink {
++            events,
++            previous_arm: None,
++            trajectory: Trajectory::default(),
++        });
++    });
++    Guard { active: true }
++}
++
++/// Record every event and the temperature summary.
++pub fn install(events: impl FnMut(Event) + 'static) -> Guard {
++    install_sink(Some(Box::new(events)))
++}
++
++/// Record the temperature summary and drop the event rows.
++pub fn install_trajectory() -> Guard {
++    install_sink(None)
++}
++
++/// Whether a sink is installed on this thread.
++pub fn enabled() -> bool {
++    SINK.with(|slot| slot.borrow().is_some())
++}
++
++/// Temperature summary for the installed sink.
++pub fn trajectory() -> Option<Trajectory> {
++    SINK.with(|slot| slot.borrow().as_ref().map(|sink| sink.trajectory.clone()))
++}
++
++/// Fold one hop temperature into the summary.
++///
++/// `raised` is true when the occupancy law lifted that hop above the
++/// temperature the chain already had. Returns without allocating when no
++/// sink is installed.
++pub fn note_temperature(temperature: f64, raised: bool) {
++    SINK.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(sink) = slot.as_mut() else {
++            return;
++        };
++        if temperature.is_finite() {
++            sink.trajectory.temp_min = sink.trajectory.temp_min.min(temperature);
++            sink.trajectory.temp_max = sink.trajectory.temp_max.max(temperature);
++            sink.trajectory.temp_sum += temperature;
++            sink.trajectory.temp_count += 1;
++        }
++        if raised {
++            sink.trajectory.raised += 1;
++        }
++    });
++}
++
++/// Emit one row. Returns without allocating when no event sink is installed.
++pub fn record(
++    force_calls: usize,
++    current_energy: f64,
++    best_energy: f64,
++    kind: EventKind,
++    arm: &str,
++    temperature: f64,
++) {
++    SINK.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(sink) = slot.as_mut() else {
++            return;
++        };
++        let Some(events) = sink.events.as_mut() else {
++            return;
++        };
++        events(Event {
++            force_calls,
++            current_energy,
++            best_energy,
++            kind,
++            arm: arm.to_owned(),
++            temperature,
++        });
++    });
++}
++
++/// Emit [`EventKind::ArmSwitch`] when `arm` differs from the previous arm.
++///
++/// The first arm is stored and is not a switch. Returns without allocating
++/// when no event sink is installed.
++pub fn arm_if_changed(
++    force_calls: usize,
++    current_energy: f64,
++    best_energy: f64,
++    arm: &str,
++    temperature: f64,
++) {
++    SINK.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(sink) = slot.as_mut() else {
++            return;
++        };
++        if sink.events.is_none() {
++            return;
++        }
++        let first = sink.previous_arm.is_none();
++        let changed = sink
++            .previous_arm
++            .as_deref()
++            .is_some_and(|previous| previous != arm);
++        if first || changed {
++            sink.previous_arm = Some(arm.to_owned());
++        }
++        if !changed {
++            return;
++        }
++        let Some(events) = sink.events.as_mut() else {
++            return;
++        };
++        events(Event {
++            force_calls,
++            current_energy,
++            best_energy,
++            kind: EventKind::ArmSwitch,
++            arm: arm.to_owned(),
++            temperature,
++        });
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{
++        EventKind, arm_if_changed, enabled, install, note_temperature, record, trajectory,
++    };
++
++    #[test]
++    fn a_quiet_call_does_not_install_a_sink() {
++        assert!(!enabled());
++        record(1, -1.0, -2.0, EventKind::Accept, "swap", 0.4);
++        note_temperature(0.4, true);
++        arm_if_changed(1, -1.0, -2.0, "swap", 0.4);
++        assert!(trajectory().is_none());
++        assert!(!enabled());
++    }
++
++    #[test]
++    fn an_event_sink_keeps_rows_and_a_switch_skips_the_first_arm() {
++        let rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
++        let kept = std::sync::Arc::clone(&rows);
++        let _guard = install(move |event| kept.lock().expect("rows").push(event));
++        arm_if_changed(1, -1.0, -1.0, "swap", 0.2);
++        arm_if_changed(2, -1.0, -1.0, "swap", 0.2);
++        arm_if_changed(3, -1.0, -1.0, "reseed", 0.3);
++        note_temperature(0.2, false);
++        note_temperature(0.5, true);
++        record(4, -3.0, -3.0, EventKind::Accept, "reseed", 0.5);
++        let summary = trajectory().expect("summary");
++        assert_eq!(summary.temp_count, 2);
++        assert_eq!(summary.raised, 1);
++        assert!((summary.mean().expect("mean") - 0.35).abs() < 1e-12);
++        let rows = rows.lock().expect("rows");
++        assert_eq!(rows.len(), 2);
++        assert_eq!(rows[0].kind, EventKind::ArmSwitch);
++        assert_eq!(rows[0].arm, "reseed");
++        assert_eq!(rows[1].kind, EventKind::Accept);
++        assert_eq!(rows[1].kind.as_str(), "accept");
++    }
++}

@@ -149,6 +149,11 @@ def _alternation(values):
 
 LJ_SYSTEM_RE = _alternation(sorted(config["lj"]["systems"]))
 LJ_PRESET_RE = _alternation(config["lj"]["presets"])
+LJ_TRACE_PRESET_RE = _alternation(config["lj_trace"]["presets"])
+LJ_TRACE_SYSTEM_RE = config["lj_trace"]["system"]
+ENTROPY_T_SYSTEM_RE = _alternation(sorted(config["entropy_t"]["systems"]))
+ENTROPY_T_PRESET_RE = _alternation(config["entropy_t"]["presets"])
+ENTROPY_T_ARM_RE = _alternation(config["entropy_t"]["arms"])
 MORSE_RHO_RE = _alternation(config["morse"]["rhos"])
 MORSE_SIZE_RE = _alternation(config["morse"]["sizes"])
 METAL_RE = _alternation(sorted(config["metals"]["systems"]))
@@ -324,6 +329,54 @@ def occupancy_seal_paths():
     return paths
 
 
+def lj_trace_seal_paths():
+    spec = config["lj_trace"]
+    return [
+        f"{RESULTS}/lj-trace/{spec['system']}/{preset}/seed-{spec['seed']}/SHA256SUMS"
+        for preset in spec["presets"]
+    ]
+
+
+def entropy_t_seal_paths():
+    spec = config["entropy_t"]
+    paths = []
+    for system, block in spec["systems"].items():
+        for preset in spec["presets"]:
+            for arm in spec["arms"]:
+                for seed in seed_values(block["seed_first"], block["seed_count"]):
+                    paths.append(
+                        f"{RESULTS}/entropy-t/{system}/{preset}/{arm}/seed-{seed}/SHA256SUMS"
+                    )
+    return paths
+
+
+def entropy_t_diagnostic_path():
+    return f"{RESULTS}/entropy-t/diagnostic/SHA256SUMS"
+
+
+def paper_table_extra():
+    # Smoke validates the graph. It does not launch the trace or the
+    # entropy-temperature grid. The paper config does, and the figures
+    # read those seals.
+    if config.get("campaign_smoke"):
+        return []
+    return lj_trace_seal_paths() + [entropy_t_diagnostic_path()]
+
+
+def paper_live_flags():
+    if config.get("campaign_smoke"):
+        return ""
+    flags = []
+    for path in lj_trace_seal_paths():
+        flags.append(
+            f"--lj-trace-status {Path(path).with_name('status.json').as_posix()}"
+        )
+    flags.append(
+        f"--entropy-diagnostic {Path(entropy_t_diagnostic_path()).with_name('status.json').as_posix()}"
+    )
+    return " ".join(flags)
+
+
 def search_targets():
     return (
         lj_seal_paths()
@@ -337,6 +390,9 @@ def search_targets():
         + ablation_seal_paths()
         + ensemble_seal_paths()
         + occupancy_seal_paths()
+        + lj_trace_seal_paths()
+        + entropy_t_seal_paths()
+        + [entropy_t_diagnostic_path()]
     )
 
 

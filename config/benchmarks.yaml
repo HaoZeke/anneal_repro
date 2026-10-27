@@ -76,6 +76,46 @@ lj:
       budget: 0
       budget_status: partial
 
+# One traced LJ38 seed per preset. The entropy-temperature grid is not the
+# LJ75 paper cell: that cell is 200 seeds, and this grid is 48.
+lj_trace:
+  n: 38
+  system: lj38
+  seed: 2000
+  budget: 400000
+  presets: [recommended, derived]
+
+entropy_t:
+  tolerance: "0.0001"
+  presets: [recommended, derived]
+  arms: [fixed, entropy]
+  reference: resources/campaigns/entropy-T-v2
+  systems:
+    lj38:
+      n: 38
+      reference: "-173.928427"
+      seed_first: 2000
+      seed_count: 72
+      budget: 400000
+    lj55:
+      n: 55
+      reference: "-279.248470"
+      seed_first: 2000
+      seed_count: 48
+      budget: 1000000
+    lj75:
+      n: 75
+      reference: "-397.492331"
+      seed_first: 2000
+      seed_count: 48
+      budget: 4000000
+    lj98:
+      n: 98
+      reference: "-543.665361"
+      seed_first: 2000
+      seed_count: 48
+      budget: 4000000
+
 morse:
   potential: rgpot
   binary: ""

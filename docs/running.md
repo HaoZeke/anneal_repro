@@ -48,6 +48,11 @@ and isomer xyz files are not in the handoff. H2O6 anneal hits stay
 LJ systems, presets, and seed counts live in `config/benchmarks.yaml`. Adding
 a system there extends the LJ family without editing the rule. Potentials are
 rgpot. A missing binary, reference, or budget exits 2 and writes no seal.
+`lj_trace` seals one LJ38 seed at budget 400000 for each preset, with the
+sink on and off. `entropy_t` is the per-seed occupancy-temperature grid at
+the paper budgets. LJ75 in that grid is 48 seeds, not the 200-seed `lj_cell`.
+Smoke leaves both out of `paper_tables`. The paper config builds the figures
+from their seals.
 
 Occupancy stays off unless you pass `--config occupancy_allowed=true` on the
 48-core allocation. `mem_mb: 0` on that rule is what omits `--mem`. See

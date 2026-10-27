@@ -47,6 +47,17 @@ rule lj_paper:
         lj_paper_paths(),
 
 
+rule lj_trace_paper:
+    input:
+        lj_trace_seal_paths(),
+
+
+rule entropy_t_paper:
+    input:
+        entropy_t_seal_paths(),
+        entropy_t_diagnostic_path(),
+
+
 rule morse:
     input:
         morse_seal_paths(),
@@ -113,6 +124,7 @@ rule paper:
 include: "rules/proofs.smk"
 include: "rules/cutest.smk"
 include: "rules/lj.smk"
+include: "rules/trace.smk"
 include: "rules/morse.smk"
 include: "rules/metals.smk"
 include: "rules/surfaces.smk"

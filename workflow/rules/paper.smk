@@ -113,6 +113,7 @@ rule paper_tables:
         lj150_input_status=f"{RESULTS}/inputs/lj150-budget/status.json",
         gofee_input_status=f"{RESULTS}/inputs/gofee-equal-wall/status.json",
         calibration_status=f"{RESULTS}/calibration/lj38-seal/status.json",
+        live=paper_table_extra(),
     output:
         families_csv=f"{RESULTS}/paper/families.csv",
         families_tex=f"{RESULTS}/paper/families.tex",
@@ -128,6 +129,11 @@ rule paper_tables:
         lj_tex=f"{RESULTS}/paper/lj.tex",
         inputs_csv=f"{RESULTS}/paper/inputs.csv",
         inputs_tex=f"{RESULTS}/paper/inputs.tex",
+        lj_trace_csv=f"{RESULTS}/paper/lj_trace.csv",
+        lj_trace_tex=f"{RESULTS}/paper/lj_trace.tex",
+        entropy_t_csv=f"{RESULTS}/paper/entropy_t.csv",
+        entropy_t_tex=f"{RESULTS}/paper/entropy_t.tex",
+        entropy_t_svg=f"{RESULTS}/paper/entropy_t_par2.svg",
         manifest=f"{RESULTS}/paper/MANIFEST.txt",
         sha256=f"{RESULTS}/paper/SHA256SUMS",
         terminal=f"{RESULTS}/paper/TERMINAL_OK",
@@ -145,6 +151,7 @@ rule paper_tables:
     params:
         configs=CONFIG_ARGS,
         commit=config["anneal_commit"],
+        live=paper_live_flags(),
     run:
         shell(
             "python -m workflow.scripts.paper_products"
@@ -163,6 +170,7 @@ rule paper_tables:
             " --lj150-input-status {input.lj150_input_status}"
             " --gofee-input-status {input.gofee_input_status}"
             " --calibration-status {input.calibration_status}"
+            " {params.live}"
             " --out-dir $(dirname {output.sha256})"
             " > {log} 2>&1"
         )

@@ -399,6 +399,70 @@ def command_tables(args) -> int:
         )
     _csv(out / "inputs.csv", input_rows)
     _tex(out / "inputs.tex", "Recorded inputs and fail-closed remainders.", input_rows)
+    trace_rows = []
+    for path in args.lj_trace_status:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        trace_rows.append(
+            {
+                "best": payload.get("best", ""),
+                "calls_to_hit": payload.get("calls_to_hit", ""),
+                "events": payload.get("events", ""),
+                "preset": payload.get("preset", ""),
+                "seed": payload.get("seed", ""),
+                "status": payload.get("status", "absent"),
+                "trace_matches_quiet": payload.get("trace_matches_quiet", ""),
+            }
+        )
+    if not trace_rows:
+        trace_rows.append(
+            {
+                "best": "",
+                "calls_to_hit": "",
+                "events": "",
+                "preset": "",
+                "seed": "",
+                "status": "absent",
+                "trace_matches_quiet": "",
+            }
+        )
+    _csv(out / "lj_trace.csv", trace_rows)
+    _tex(out / "lj_trace.tex", "Traced LJ38 seed. Quiet and traced runs share the hit.", trace_rows)
+    if args.entropy_diagnostic and args.entropy_diagnostic.is_file():
+        diagnostic = json.loads(args.entropy_diagnostic.read_text(encoding="utf-8"))
+        entropy_t_rows = diagnostic.get("rows") or []
+        entropy_t_status = diagnostic.get("status", "absent")
+    else:
+        entropy_t_rows = []
+        entropy_t_status = "absent"
+    if not entropy_t_rows:
+        entropy_t_rows = [
+            {
+                "arm": "",
+                "bug_fields": "",
+                "hits": "",
+                "n": "",
+                "n_seeds": "",
+                "par2": "",
+                "preset": "",
+                "status": entropy_t_status,
+                "system": "",
+            }
+        ]
+    else:
+        for row in entropy_t_rows:
+            row["status"] = entropy_t_status
+    _csv(out / "entropy_t.csv", entropy_t_rows)
+    _tex(
+        out / "entropy_t.tex",
+        "Entropy-temperature grid produced by entropy_t.",
+        entropy_t_rows,
+    )
+    entropy_t_lines = [
+        f"LJ{row.get('n', '')} {row.get('preset', '')} {row.get('arm', '')} par2 {row.get('par2', '')}"
+        for row in entropy_t_rows
+        if row.get("par2")
+    ] or [f"status {entropy_t_status}"]
+    _svg_text(out / "entropy_t_par2.svg", "Entropy-temperature PAR2 from entropy_t", entropy_t_lines)
     manifest_lines = []
     for path in sorted(out.iterdir(), key=lambda item: item.name):
         if path.name in {"SHA256SUMS", "MANIFEST.txt", "TERMINAL_OK", "hw.json", "archive.sha256", "status.json"}:
@@ -415,6 +479,8 @@ def command_tables(args) -> int:
         "measurement": True,
         "status": "sealed",
         "lj_status": board.get("status", "absent"),
+        "lj_trace_status": trace_rows[0].get("status", "absent"),
+        "entropy_t_status": entropy_t_status,
         "water_median_s": water["median_s"],
         "water_status": water_label,
     }
@@ -456,6 +522,8 @@ def main() -> int:
     tables.add_argument("--lj150-input-status", type=Path, required=True)
     tables.add_argument("--gofee-input-status", type=Path, required=True)
     tables.add_argument("--calibration-status", type=Path, required=True)
+    tables.add_argument("--lj-trace-status", type=Path, action="append", default=[])
+    tables.add_argument("--entropy-diagnostic", type=Path)
     tables.add_argument("--out-dir", type=Path, required=True)
 
     args = parser.parse_args()

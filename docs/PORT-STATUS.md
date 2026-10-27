@@ -146,6 +146,21 @@ records that, with `bugs` empty and `anneal_pin_source=anneal/.gitrepo`.
 
 This host's seals say `paper machine`. The reason is `matched vendor, family, model, stepping, cores; memory_kib is not declared for the paper machine (host 49342768)`. Smoke does not schedule the 736 searches.
 
+## LJ trace and entropy temperature
+
+`lj_trace` and `entropy_t` build `lj_trace` and `ljrunner` from the vendored
+pin plus `workflow/anneal_trace/trace-entropy.patch`. The vendored tree is
+not edited, so `lj_cell` still builds the unpatched `lj_board`. The anneal
+commits are a thin bundle that requires the pin. Smoke does not launch
+either grid: `paper_tables` reads the seals only when `campaign_smoke` is
+false. `entropy_t` uses 48 LJ75 seeds (2000-2047), not the 200-seed
+`lj_cell` matrix. The tolerance is 1e-4 and the ledger is not stopped
+early. `lj_trace` is LJ38 seed 2000, both presets, budget 400000, stopped
+at the deposited minimum plus 0.001.
+
+The trace proof and the entropy comparison are filled in after the rules
+run.
+
 ## Water table
 
 `paper_tables` writes `results/paper/water.csv` from the sealed bootstrap.
