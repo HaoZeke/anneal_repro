@@ -2,5 +2,22 @@
   "rows": 800,
   "dimension": 15,
   "hd_sha256": "d7a2e48cbd03d655f17c6b6ed8fef8c1245b231f3df1ee5ab0fc55804e40440d",
-  "energy_sha256": "12ddcfe40b3149c8abcd535a7cff91a5df1dcfc767b06f7c9b569d739bea8c51"
+  "energy_sha256": "12ddcfe40b3149c8abcd535a7cff91a5df1dcfc767b06f7c9b569d739bea8c51",
+  "classes_sha256": "e469c0962bea401b0b769ffe5d752fd8745b220ee055ca5448315bc316a68d08",
+  "class_rule": {
+    "criterion": "oxygen-oxygen contact count at 3.2 Angstrom among the six oxygens of each landmark",
+    "mapping": {
+      "9": "prism",
+      "8": "cage",
+      "7": "book",
+      "other": "other (including ring=6)"
+    },
+    "cutoff_angstrom": 3.2
+  },
+  "class_counts": {
+    "prism": 181,
+    "cage": 216,
+    "book": 136,
+    "other": 267
+  }
 }

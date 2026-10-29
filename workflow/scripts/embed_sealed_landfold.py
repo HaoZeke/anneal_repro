@@ -1,15 +1,28 @@
 #!/usr/bin/env python3
-"""Embed a sealed hd.dat with UMAP and write landscape.ld + fes.csv."""
+"""Embed a sealed hd.dat with UMAP and write landscape.ld + fes.csv.
+
+When the seal ships classes.dat (GFN2 O--O contact classes), verify its digest,
+write isomer_classes.json with counts and centroids of the embedded map, and
+leave free-energy colouring unchanged.
+"""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
 import umap
+
+# Same O--O contact rule as the GFN2 reference geometries (system_visuals /
+# harvest_hexamer): 9 prism, 8 cage, 7 book; everything else is other.
+OO_CONTACT_CUTOFF = 3.2
+CONTACT_CLASS = {9: "prism", 8: "cage", 7: "book"}
+CLASS_ORDER = ("prism", "cage", "book", "other")
+ANNOTATE = ("prism", "cage", "book")
 
 
 def sha256_file(path: Path) -> str:
@@ -31,6 +44,28 @@ def load_hd(path: Path) -> np.ndarray:
     return np.asarray(rows, float)
 
 
+def classify_oo_contacts(X: np.ndarray) -> list[str]:
+    """Label each O--O sorted-pair row by contact count at 3.2 Angstrom."""
+    if X.ndim != 2 or X.shape[1] != 15:
+        raise SystemExit(f"GFN2 O--O table must be N x 15, got {X.shape}")
+    contacts = (X < OO_CONTACT_CUTOFF).sum(axis=1).astype(int)
+    return [CONTACT_CLASS.get(int(c), "other") for c in contacts]
+
+
+def load_classes(path: Path, n: int) -> list[str]:
+    labels = [
+        line.strip()
+        for line in path.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    if len(labels) != n:
+        raise SystemExit(f"{path} has {len(labels)} labels, expected {n}")
+    bad = [lab for lab in labels if lab not in CLASS_ORDER]
+    if bad:
+        raise SystemExit(f"{path} holds unknown class labels: {sorted(set(bad))[:5]}")
+    return labels
+
+
 def embed(X: np.ndarray) -> np.ndarray:
     nn = min(15, max(2, len(X) - 1))
     trials = [(nn, 0.5), (15, 0.9), (10, 0.9), (5, 0.99)]
@@ -50,7 +85,6 @@ def embed(X: np.ndarray) -> np.ndarray:
             continue
         coords = centered / spread
         last = coords
-        # referee floors
         from sklearn.decomposition import PCA
 
         uniq = len({(round(float(x), 5), round(float(y), 5)) for x, y in coords})
@@ -103,6 +137,40 @@ def run_fes(landfold: Path, landscape: Path, fes: Path) -> None:
     raise SystemExit(f"fes failed for {landscape}")
 
 
+def write_isomer_classes(path: Path, labels: list[str], coords: np.ndarray) -> dict:
+    labs = np.asarray(labels)
+    counts = {name: int((labs == name).sum()) for name in CLASS_ORDER}
+    centroids: dict[str, list[float]] = {}
+    for name in CLASS_ORDER:
+        sel = coords[labs == name]
+        if len(sel) == 0:
+            continue
+        centroids[name] = [float(sel[:, 0].mean()), float(sel[:, 1].mean())]
+    separations: dict[str, float] = {}
+    for a in ANNOTATE:
+        for b in ANNOTATE:
+            if a < b and a in centroids and b in centroids:
+                separations[f"{a}-{b}"] = round(
+                    float(np.linalg.norm(np.asarray(centroids[a]) - np.asarray(centroids[b]))),
+                    4,
+                )
+    payload = {
+        "criterion": (
+            "oxygen-oxygen contact count at 3.2 Angstrom among the six oxygens "
+            "of each landmark (same rule as the GFN2 reference geometries)"
+        ),
+        "cutoff_angstrom": OO_CONTACT_CUTOFF,
+        "mapping": {"9": "prism", "8": "cage", "7": "book", "other": "other (including ring=6)"},
+        "counts": counts,
+        "centroids": centroids,
+        "centroid_separations": separations,
+        "annotate": list(ANNOTATE),
+        "labels_sha256_source": "classes.dat",
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n")
+    return payload
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--hd", type=Path, required=True)
@@ -111,6 +179,18 @@ def main() -> None:
     parser.add_argument("--fes", type=Path, required=True)
     parser.add_argument("--method", type=Path, required=True)
     parser.add_argument("--landfold", type=Path, required=True)
+    parser.add_argument(
+        "--classes",
+        type=Path,
+        default=None,
+        help="optional sealed classes.dat (one label per landmark row)",
+    )
+    parser.add_argument(
+        "--isomer-classes",
+        type=Path,
+        default=None,
+        help="optional output isomer_classes.json (centroids + counts)",
+    )
     args = parser.parse_args()
 
     seal = json.loads(args.seal.read_text())
@@ -127,6 +207,36 @@ def main() -> None:
     write_landscape(args.landscape, coords)
     run_fes(args.landfold, args.landscape, args.fes)
     args.method.write_text("umap_normalized_fps_full_visited\n")
+
+    classes_path = args.classes
+    if classes_path is None:
+        candidate = args.hd.parent / "classes.dat"
+        if candidate.is_file():
+            classes_path = candidate
+    if classes_path is not None:
+        if "classes_sha256" not in seal:
+            raise SystemExit(f"{args.seal} ships no classes_sha256 for {classes_path}")
+        got_c = sha256_file(classes_path)
+        if got_c != seal["classes_sha256"]:
+            raise SystemExit(
+                f"{classes_path} sha256 {got_c} != seal {seal['classes_sha256']}"
+            )
+        labels = load_classes(classes_path, len(X))
+        expected = classify_oo_contacts(X)
+        if labels != expected:
+            raise SystemExit(
+                f"{classes_path} does not match the sealed O--O contact rule on {args.hd}"
+            )
+        out = args.isomer_classes or (args.landscape.parent / "isomer_classes.json")
+        payload = write_isomer_classes(out, labels, coords)
+        print(
+            "isomer_classes",
+            out,
+            "counts",
+            payload["counts"],
+            "separations",
+            payload["centroid_separations"],
+        )
 
 
 if __name__ == "__main__":
