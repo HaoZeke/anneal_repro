@@ -1,0 +1,32 @@
+{
+  "manifest_version": 1,
+  "run_id": "paper-controls-lj38-recommended",
+  "seed": 2000,
+  "evaluation_budget": 400000,
+  "engine": {
+    "engine_id": "anneal.objective",
+    "protocol_family": "anneal.objective",
+    "protocol": {
+      "major": 1,
+      "minor": 0
+    },
+    "abi": {
+      "abi_major": 1,
+      "abi_minor": 0,
+      "layout_revision": 1,
+      "objective_size": 56,
+      "objective_align": 8,
+      "dlpack_major": 1,
+      "dlpack_minor": 0,
+      "features": 3
+    },
+    "build_identity": "66f64a691a77335bc89ff20a100f3c010257855f"
+  },
+  "artifacts": [
+    {
+      "name": "log",
+      "sha256": "fbcbb611c37c675aa2fa15d2f8c703fa6ee590e042317b1ff6058d9aa6e2e596",
+      "bytes": 8827
+    }
+  ]
+}

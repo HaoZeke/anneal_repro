@@ -1,0 +1,32 @@
+{
+  "manifest_version": 1,
+  "run_id": "paper-controls-lj75-derived",
+  "seed": 2000,
+  "evaluation_budget": 4000000,
+  "engine": {
+    "engine_id": "anneal.objective",
+    "protocol_family": "anneal.objective",
+    "protocol": {
+      "major": 1,
+      "minor": 0
+    },
+    "abi": {
+      "abi_major": 1,
+      "abi_minor": 0,
+      "layout_revision": 1,
+      "objective_size": 56,
+      "objective_align": 8,
+      "dlpack_major": 1,
+      "dlpack_minor": 0,
+      "features": 3
+    },
+    "build_identity": "66f64a691a77335bc89ff20a100f3c010257855f"
+  },
+  "artifacts": [
+    {
+      "name": "log",
+      "sha256": "836616de0fb3183999a36f6db032bc97949db869b4fc70ef1ea2e04241276725",
+      "bytes": 6311
+    }
+  ]
+}

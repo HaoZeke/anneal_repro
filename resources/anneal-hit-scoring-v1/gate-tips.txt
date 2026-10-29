@@ -1,0 +1,23 @@
+===== 3cf6d4e15a2c4794a50d612851af72575d1ca7e3 test(ui): match this compiler and collapse the seat test =====
+PASS 3cf6d4e15a2c4794a50d612851af72575d1ca7e3
+===== ef05587d7d8dee2093b64d52ebf4500f84cf21a7 fix(census): record a structural witness as one basin =====
+PASS ef05587d7d8dee2093b64d52ebf4500f84cf21a7
+===== 1d4dc2eaf1797d27c87487c1f7dd2a4ba2d900a2 fix(catalog): name the prism reoptimisation tolerance =====
+PASS 1d4dc2eaf1797d27c87487c1f7dd2a4ba2d900a2
+===== ea216b41c020b4f8727b451a146550c1c8a6a5b1 fix(hop): keep a reoptimised answer on the ledger =====
+PASS ea216b41c020b4f8727b451a146550c1c8a6a5b1
+===== a7b068760a53f137db3cdf66c1bc7dfcd7be1427 fix(search): reoptimise the recorded geometry to the answer tolerance =====
+PASS a7b068760a53f137db3cdf66c1bc7dfcd7be1427
+===== d40f9f8fd6632af69b30929c2227eb2416974a05 fix(water): pack the external start from the rigid template =====
+PASS d40f9f8fd6632af69b30929c2227eb2416974a05
+===== cfe6f72bae04263a6fb1fba6caf77bd6fc7c2b11 fix(water): hold stretched O-H bonds off the external polish =====
+PASS cfe6f72bae04263a6fb1fba6caf77bd6fc7c2b11
+===== cb1d8ece08be6636040f97bb095b36c682684839 fix(water): polish an outside answer with CREST after LBFGS =====
+PASS cb1d8ece08be6636040f97bb095b36c682684839
+===== c4fcd7b8998003bf9daf5e8aafd069fc52573460 fix(water): record the outside polish on the seed report =====
+PASS c4fcd7b8998003bf9daf5e8aafd069fc52573460
+===== dabee1cec3331bbf891ee18a76a8daad6b58897d fix(water): keep a post-CREST geometry inside the IRA gate =====
+PASS dabee1cec3331bbf891ee18a76a8daad6b58897d
+===== 66f64a691a77335bc89ff20a100f3c010257855f fix(hop): score every ledger improvement at its record =====
+PASS 66f64a691a77335bc89ff20a100f3c010257855f
+GATE_DONE fail=0

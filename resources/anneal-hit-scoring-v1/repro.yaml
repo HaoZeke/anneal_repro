@@ -1,0 +1,136 @@
+schema: 1
+push: false
+
+anneal:
+  ancestor: 36086e988c5a71c156ffcbde152bf321a6f5ef25
+  head: 66f64a691a77335bc89ff20a100f3c010257855f
+  tree: b42066c6f6fd4b14ccc6a3c2e7ce1bbacd8b7a49
+  parent: dabee1cec3331bbf891ee18a76a8daad6b58897d
+  author: Rohit Goswami <rgoswami@ieee.org>
+  committer: Rohit Goswami <rgoswami@ieee.org>
+  signature: none
+  trailers: none
+  commits:
+    - 3cf6d4e15a2c4794a50d612851af72575d1ca7e3
+    - ef05587d7d8dee2093b64d52ebf4500f84cf21a7
+    - 1d4dc2eaf1797d27c87487c1f7dd2a4ba2d900a2
+    - ea216b41c020b4f8727b451a146550c1c8a6a5b1
+    - a7b068760a53f137db3cdf66c1bc7dfcd7be1427
+    - d40f9f8fd6632af69b30929c2227eb2416974a05
+    - cfe6f72bae04263a6fb1fba6caf77bd6fc7c2b11
+    - cb1d8ece08be6636040f97bb095b36c682684839
+    - c4fcd7b8998003bf9daf5e8aafd069fc52573460
+    - dabee1cec3331bbf891ee18a76a8daad6b58897d
+    - 66f64a691a77335bc89ff20a100f3c010257855f
+  scoring_commit: 66f64a691a77335bc89ff20a100f3c010257855f
+  pre_scoring_tip: dabee1cec3331bbf891ee18a76a8daad6b58897d
+  historical_head: 2f126af0410a822395a740f9a5a1700adb7984ac
+  gate: gate-tips.txt
+  gate_result: fail=0
+  binary_sha256: 4e0539cd0f5ac82c8379e504595c76e952185825d05ca9acc516000956727ee0
+  binary_bytes: 3473240
+  binary_mtime: 2026-10-27T12:22:56.543608388Z
+  rustc_build: 1.99.1
+  rustc_build_commit: 58cf8f9c3 2026-10-13
+
+anneal_repro:
+  line: bench/water-rule-split
+  parent_of_first: 55f9bfcf132b703a00812d7ffdb1f8905b753013
+  head: d7b70bb172fc980990c1e531b8001d2067cf18fb
+  tree: 5a74a4d2b573080688aacd5e125f1ae6f5fc28ca
+  historical_head: bdf7fefb42df1adbbdf9053a87b5d294a714d16e
+  historical_tree_match: true
+  net_diff_against_parent: 13 files, 1574 insertions
+  author: Rohit Goswami <rgoswami@ieee.org>
+  committer: Rohit Goswami <rgoswami@ieee.org>
+  signature: none
+  trailers: none
+  commits:
+    - 2a8503803418777c7fe382ec81b72af8d54bca4a
+    - 4e6d3ea68638104159212fff38129856a0a5325c
+    - 581faadbe2f41e85fb799900137b0851c84f0e7a
+    - 2ee45e149444ef8816fe9aa95dfc6b5f7689ebd2
+    - 3e50d66746f6668e47e4559def0f828f5d98824a
+    - f6d075a5781c53f408a7333ae1f009ab93b5f194
+    - 58b45200e61dba6a49c0b25c8dd4d26c063f4620
+    - d7b70bb172fc980990c1e531b8001d2067cf18fb
+  full_history_bundle_sha256: 40395c21ce6548b2408bf254ecaddd81ab5d871f0f4660cf637fb0010ebc54eb
+  full_history_bundle_requires: none
+  water_campaign_rerun: false
+
+bundles:
+  index: BUNDLES.txt
+  anneal_first_requires: 36086e988c5a71c156ffcbde152bf321a6f5ef25
+  anneal_head_bundle: bundles/anneal-66f64a691a77.bundle
+  anneal_head_bundle_sha256: 9edd798d48b7542bdf6f09634e6e0372fb0f9aeaccccab47546479ddcc133656
+  repro_first_requires: 55f9bfcf132b703a00812d7ffdb1f8905b753013
+  repro_head_bundle: bundles/anneal_repro-d7b70bb172fc.bundle
+  repro_head_bundle_sha256: 218d422db683f9b6282348e002f1c82656d1f11f88d12846e3417d74f399b0fb
+
+lj:
+  driver: paper_controls
+  binary_sha256: 4e0539cd0f5ac82c8379e504595c76e952185825d05ca9acc516000956727ee0
+  commit: 66f64a691a77335bc89ff20a100f3c010257855f
+  threads: 1
+  hit_tolerance: 0.001
+  median: statistics.median of force_to_hit among hits
+  lj38:
+    n: 38
+    seed0: 2000
+    seed_count: 72
+    budget: 400000
+    reference: -173.928427
+    recommended_hits: 72
+    recommended_median_force_to_hit: 1814.5
+    recommended_old_hits: 71
+    recommended_best_and_force_count_match: true
+    derived_hits: 72
+    derived_median_force_to_hit: 1886.0
+    derived_old_hits: 72
+    derived_best_force_count_hit_and_force_to_hit_match: true
+    recommended_seed_2009:
+      force_count: 400000
+      force_to_hit: 2557
+      best: -173.928427
+      hit: true
+      old_hit: false
+      old_force_to_hit: null
+  lj75:
+    n: 75
+    seed0: 2000
+    seed_count: 48
+    budget: 4000000
+    reference: -397.492331
+    force_count_match: true
+    recommended_hits: 38
+    recommended_median_force_to_hit: 1214956.5
+    recommended_old_hits: 6
+    recommended_best_mismatch_seeds: [2001, 2003, 2005, 2006, 2008, 2012, 2014, 2017, 2019, 2027, 2029, 2043, 2046]
+    derived_hits: 43
+    derived_median_force_to_hit: 1631324
+    derived_old_hits: 3
+    derived_best_mismatch_seeds: [2009, 2017, 2024, 2026, 2031, 2035, 2038, 2039]
+    within_tolerance_are_hits: true
+    recommended_seed_2023:
+      force_count: 4000000
+      force_to_hit: 759626
+      best: -397.492331
+      hit: true
+      old_hit: false
+      old_best: -397.492331
+    derived_seed_2023:
+      force_count: 4000000
+      force_to_hit: 2741704
+      best: -397.492331
+      hit: true
+      old_hit: true
+      old_force_to_hit: 436985
+      old_best: -397.492331
+  seed2001_recommended_rebuild:
+    fresh_2f126af0_best: -396.238512
+    fresh_2f126af0_hit: false
+    fresh_66f64a69_best: -396.238512
+    campaign_best: -396.238512
+    v12_log_best: -397.492331
+    library_lto: false
+    note: example loop skipped other seeds; library sources at 2f126af0 were not edited
