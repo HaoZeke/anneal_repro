@@ -22,7 +22,7 @@ import umap
 OO_CONTACT_CUTOFF = 3.2
 CONTACT_CLASS = {9: "prism", 8: "cage", 7: "book"}
 CLASS_ORDER = ("prism", "cage", "book", "other")
-ANNOTATE = ("prism", "cage", "book")
+ANNOTATE = ("prism", "cage", "book", "other")
 
 
 def sha256_file(path: Path) -> str:
@@ -137,7 +137,12 @@ def run_fes(landfold: Path, landscape: Path, fes: Path) -> None:
     raise SystemExit(f"fes failed for {landscape}")
 
 
-def write_isomer_classes(path: Path, labels: list[str], coords: np.ndarray) -> dict:
+def write_isomer_classes(
+    path: Path,
+    labels: list[str],
+    coords: np.ndarray,
+    contacts: np.ndarray,
+) -> dict:
     labs = np.asarray(labels)
     counts = {name: int((labs == name).sum()) for name in CLASS_ORDER}
     centroids: dict[str, list[float]] = {}
@@ -146,25 +151,50 @@ def write_isomer_classes(path: Path, labels: list[str], coords: np.ndarray) -> d
         if len(sel) == 0:
             continue
         centroids[name] = [float(sel[:, 0].mean()), float(sel[:, 1].mean())]
+    # Euclidean distance between contact-class centroids on the median-normalized
+    # UMAP plane; reported to three decimals in the caption and SI.
+    named = ("prism", "cage", "book")
     separations: dict[str, float] = {}
-    for a in ANNOTATE:
-        for b in ANNOTATE:
+    for a in named:
+        for b in named:
             if a < b and a in centroids and b in centroids:
                 separations[f"{a}-{b}"] = round(
                     float(np.linalg.norm(np.asarray(centroids[a]) - np.asarray(centroids[b]))),
-                    4,
+                    3,
                 )
+    contact_histogram = {
+        str(int(k)): int(v)
+        for k, v in sorted(Counter(int(c) for c in contacts).items())
+    }
+    other_contact_histogram = {
+        str(int(k)): int(v)
+        for k, v in sorted(
+            Counter(int(c) for c, lab in zip(contacts, labels) if lab == "other").items()
+        )
+    }
     payload = {
         "criterion": (
             "oxygen-oxygen contact count at 3.2 Angstrom among the six oxygens "
             "of each landmark (same rule as the GFN2 reference geometries)"
         ),
         "cutoff_angstrom": OO_CONTACT_CUTOFF,
-        "mapping": {"9": "prism", "8": "cage", "7": "book", "other": "other (including ring=6)"},
+        "mapping": {
+            "9": "prism",
+            "8": "cage",
+            "7": "book",
+            "other": "any other contact count (ring=6 and under- or over-connected)",
+        },
         "counts": counts,
+        "contact_histogram": contact_histogram,
+        "other_contact_histogram": other_contact_histogram,
         "centroids": centroids,
         "centroid_separations": separations,
+        "centroid_separation_definition": (
+            "Euclidean distance between class centroids on the median-distance-normalized "
+            "UMAP plane of the sealed landscape.ld"
+        ),
         "annotate": list(ANNOTATE),
+        "labels": labels,
         "labels_sha256_source": "classes.dat",
     }
     path.write_text(json.dumps(payload, indent=2) + "\n")
@@ -227,8 +257,12 @@ def main() -> None:
             raise SystemExit(
                 f"{classes_path} does not match the sealed O--O contact rule on {args.hd}"
             )
+        contacts = (X < OO_CONTACT_CUTOFF).sum(axis=1).astype(int)
+        # Ship the sealed class column next to the drawn map for the figure script.
+        classes_out = args.landscape.parent / "classes.dat"
+        classes_out.write_text("\n".join(labels) + "\n")
         out = args.isomer_classes or (args.landscape.parent / "isomer_classes.json")
-        payload = write_isomer_classes(out, labels, coords)
+        payload = write_isomer_classes(out, labels, coords, contacts)
         print(
             "isomer_classes",
             out,
@@ -236,6 +270,8 @@ def main() -> None:
             payload["counts"],
             "separations",
             payload["centroid_separations"],
+            "other_contacts",
+            payload["other_contact_histogram"],
         )
 
 
