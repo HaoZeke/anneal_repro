@@ -1,0 +1,65 @@
+--- a/examples/water_hexamer.rs
++++ b/examples/water_hexamer.rs
+@@ -433,29 +433,43 @@
+             if reserve > budget {
+                 panic!("WATER_POLISH_RESERVE {reserve} exceeds the campaign budget {budget}");
+             }
+-            let search_budget = budget - reserve;
+-            ledger = Ledger::new(search_budget);
+             wall = Instant::now();
+-            match run_water_search(
+-                &objective,
+-                &cfg,
+-                arm,
+-                &mut ledger,
+-                start.view(),
+-                seed,
+-                &template,
+-            ) {
+-                Ok((found, found_stats, trace)) => {
+-                    outcome = found;
+-                    stats = found_stats;
+-                    search_trace = trace;
++            // Reserve equal to the budget leaves no search. Polish the
++            // supplied start and keep WATER_POLISH_ONLY unset.
++            if reserve == budget {
++                if !start_energy.is_finite() {
++                    start_energy = objective.value_and_gradient(start.view()).0;
+                 }
+-                Err(error) => {
+-                    text.push_str(&error);
+-                    return text;
++                ledger = Ledger::new(0);
++                outcome = Outcome::default();
++                outcome.best = start_energy;
++                outcome.best_state = Some(start.clone());
++                stats = RelaxStats::default();
++                search_calls = 0;
++            } else {
++                let search_budget = budget - reserve;
++                ledger = Ledger::new(search_budget);
++                match run_water_search(
++                    &objective,
++                    &cfg,
++                    arm,
++                    &mut ledger,
++                    start.view(),
++                    seed,
++                    &template,
++                ) {
++                    Ok((found, found_stats, trace)) => {
++                        outcome = found;
++                        stats = found_stats;
++                        search_trace = trace;
++                    }
++                    Err(error) => {
++                        text.push_str(&error);
++                        return text;
++                    }
+                 }
++                search_calls = ledger.spent();
+             }
+-            search_calls = ledger.spent();
+             ledger.grant(budget.saturating_sub(ledger.budget()));
+             account.within_budget = true;
+             external_status = external_polish(

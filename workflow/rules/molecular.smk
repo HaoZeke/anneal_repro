@@ -123,6 +123,25 @@ rule water_independent:
         " --hardware {output.hardware}"
 
 
+rule water_crest_fair:
+    input:
+        crest=f"{RESULTS}/water-env/bin/crest",
+        polish=f"{RESULTS}/water-env/bin/water_hexamer_crest_fair",
+        xyz="workflow/molecular/water-v10.xyz",
+        script="workflow/scripts/water_crest_fair.py",
+    output:
+        summary=f"{RESULTS}/molecular/h2o6/crest-fair/summary.json",
+        sums=f"{RESULTS}/molecular/h2o6/crest-fair/SHA256SUMS",
+        terminal=f"{RESULTS}/molecular/h2o6/crest-fair/TERMINAL_OK",
+        provenance=f"{RESULTS}/molecular/h2o6/crest-fair/PROVENANCE",
+        supplement=f"{RESULTS}/molecular/h2o6/crest-fair/PROVENANCE-supplement.json",
+    resources:
+        mem_mb=16000,
+        runtime=240,
+    shell:
+        "python -m workflow.scripts.water_crest_fair"
+
+
 rule water_budget:
     input:
         "workflow/scripts/water_budget_campaign.py",

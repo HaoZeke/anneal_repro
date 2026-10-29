@@ -95,6 +95,9 @@ if [ "$(cat "$anneal_src/.water-patch-sha" 2>/dev/null || true)" != "$water_patc
   patch -p1 -d "$anneal_src" < "$water_patch"
   echo "$water_patch_sha" > "$anneal_src/.water-patch-sha"
 fi
+if ! grep -q "Reserve equal to the budget leaves no search" "$anneal_src/examples/water_hexamer.rs"; then
+  patch -p1 -d "$anneal_src" < "$root/workflow/molecular/water-crest-fair.patch"
+fi
 
 tblite_so=$(find "$dest" -name libtblite.so.0.7.0 -print -quit || true)
 if [ -z "$tblite_so" ]; then

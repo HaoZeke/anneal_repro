@@ -1,0 +1,66 @@
+{
+  "anneal_commit": "36086e988c5a71c156ffcbde152bf321a6f5ef25",
+  "budget": 4000,
+  "campaign": "crest-fair",
+  "crest_engrad_cap": 3382,
+  "hit_threshold": "0.784112",
+  "hits": 57,
+  "max_total_calls": 3907,
+  "n": 96,
+  "paired": {
+    "budget_fair_anneal_polish": {
+      "both_hit": 41,
+      "difference": "crest-fair minus budget-fair anneal polish",
+      "hit_rate_difference": -0.13541666666666666,
+      "mcnemar_exact_p": 0.07245426016254441,
+      "n": 96,
+      "neither_hit": 10,
+      "newcombe": "Newcombe 1998 method 10",
+      "newcombe_95": [
+        -0.2643898611287552,
+        0.00019498321448715994
+      ],
+      "newcombe_95_6": [
+        -0.26439,
+        0.000195
+      ],
+      "only_anneal_hit": 16,
+      "only_crest_hit": 29,
+      "other_arm": "polish-fair",
+      "other_hits": 70
+    },
+    "plain_crest": {
+      "both_hit": 28,
+      "difference": "crest-fair minus plain CREST",
+      "hit_rate_difference": 0.0625,
+      "mcnemar_exact_p": 0.48845566937989204,
+      "n": 96,
+      "neither_hit": 16,
+      "newcombe": "Newcombe 1998 method 10",
+      "newcombe_95": [
+        -0.08319216966154463,
+        0.2046761996398912
+      ],
+      "newcombe_95_6": [
+        -0.083192,
+        0.204676
+      ],
+      "only_anneal_hit": 29,
+      "only_crest_hit": 23,
+      "other_arm": "crest",
+      "other_hits": 51
+    }
+  },
+  "reserve": {
+    "crest_engrad_cap": 3382,
+    "n": 96,
+    "reserve": 618,
+    "seed": 13,
+    "source": "provenance/water/crest-polished-seed-13-status.json",
+    "source_line": 20
+  },
+  "role": "paper",
+  "wall_median_budget_fair_anneal_polish_s": "15.4459795",
+  "wall_median_plain_crest_s": "13.910194",
+  "wall_median_s": "11.941676"
+}

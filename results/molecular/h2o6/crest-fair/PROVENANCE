@@ -1,0 +1,17 @@
+anneal_commit=36086e988c5a71c156ffcbde152bf321a6f5ef25
+anneal_pin_source=vendored anneal tree plus workflow/molecular/water-36086.patch
+rule=water_crest_fair
+reserve=618
+reserve_rule=maximum polish_calls on the uncharged crest-polished arm
+reserve_seed=13
+reserve_source=provenance/water/crest-polished-seed-13-status.json
+crest_engrad_cap=3382
+crest_engrad_cap_rule=4000 minus reserve
+WATER_POLISH_ONLY=unset
+WATER_POLISH_WITHIN_BUDGET=1
+WATER_POLISH_RESERVE=618
+hits=57/96
+mcnemar_plain_crest=0.48845566937989204
+mcnemar_budget_fair_anneal_polish=0.07245426016254441
+wall_median_s=11.941676
+hit_threshold=0.784112
