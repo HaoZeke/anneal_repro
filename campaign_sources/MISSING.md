@@ -1,839 +1,839 @@
 # Absent manifest entries
 
-These paths are named in `anneal-hard-lj-6fb8179.SHA256SUMS` and are not checked out beside it. Each one is kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
+These paths are named in `anneal-hard-lj-6fb8179.SHA256SUMS` and are not stored beside it. `README.org` describes the frozen archive `anneal-molslab-4e11d29.tar.zst` and the patch that rebuilds this tree from it.
 
-- `.github/workflows/ci.yml`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `.github/workflows/docs-deploy.yml`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `.github/workflows/release.yml`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `.gitignore`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `.nb/impl_bq_viz.md`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `.nb/impl_viz.md`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `.nb/mcmc_fin_impl.md`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `.nb/ref_R.md`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `CHANGELOG.md`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `CITATION.cff`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `CMakeLists.txt`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `CODE_OF_CONDUCT.md`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `Cargo.lock`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `Cargo.toml`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `LICENSE.txt`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `README.md`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `benches/sa_bench.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `branding/logo/anneal_icon.png`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `branding/logo/anneal_icon_transparent.png`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `branding/logo/anneal_logo.png`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `branding/logo/anneal_logo_dark.png`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `branding/logo/anneal_logo_light.png`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `build.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `cbindgen.toml`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `cog.toml`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `dist-workspace.toml`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/derivations/descriptor_catalog_geometry.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/export.el`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/newsfragments/+archive.added.rst`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/newsfragments/+csa-splice.added.rst`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/newsfragments/+general-hopping.changed.rst`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/newsfragments/+leanburst.changed.rst`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/newsfragments/+minimum-profile.added.rst`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/newsfragments/+soap-scale.fixed.rst`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/architecture.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/bindings.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/changelog.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/code_of_conduct.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/contributing.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/dev/best_practices.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/device.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/explanation/algebra.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/explanation/bayesian-details.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/explanation/gle-mechanics.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/explanation/regime_auto.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/faq.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/howto/choose-driver.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/howto/faq.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/howto/install.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/howto/precision-policy.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/index.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/quickstart.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/reference/glossary.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/reference/presets-and-advanced.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/reference/rust-api.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/spec.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/tutorials/bayesian-pilot-mixer.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/tutorials/classical-and-presets.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/tutorials/cluster-search.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/tutorials/gle-colored-noise.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/tutorials/polish-device-scale.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/orgmode/used_by.org`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/scripts/run_org_examples.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/source/_static/anneal_icon.png`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/source/_static/anneal_logo.png`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/source/_static/favicon.png`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/source/_static/og-image.png`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `docs/source/conf.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/ase_objective.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/bank_peek.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/bank_server.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/catalog_server.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/cluster_bench.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/common/efficiency.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/common/mod.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/common/pipe_engine.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/common/profile_engine.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/common/rgpot_eindir.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/descriptor_scale.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/differential.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/fixtures/augxy.con`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/fixtures/augxy_a408.con`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/fixtures/cuh2_fcc_slab.con`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/fixtures/cuh2_slab.con`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/fixtures/cuh2_tiny.con`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/ico75_hop.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/lj_census_calibration.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/lj_cluster_search.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/molecular_cluster.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/notebooks/01_quickstart.md`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/notebooks/README.md`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/plateau_path.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/quickstart_portfolio.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/replay.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/rgpot_minimize.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/slab_adsorption.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/soap_class_diag.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/soap_funnels.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `examples/warm_quench_lj.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/anneal_sota.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/benchmarks/bootstrap_cutest.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/benchmarks/catalog.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/benchmarks/cutest_runner.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/benchmarks/runner.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/benchmarks/walker_pool.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/colored_noise_sampling.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/cutest_convergence.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/exp1_underflow.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/exp2_cancellation.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/exp3_trajectory_bias.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/exp4_compensated.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/osa.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/plots/__init__.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/plots/data_profile.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/plots/pareto.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/plots/performance_profile.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/reference/wales_doye_bh.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/auto_cv.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/combine_cutest_shards.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/convergence_qv_sweep.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/d6_cooling_law_experiment.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/demo_bayesian_pilot.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/demo_bgsa.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/demo_mcmc_vs_classical.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/demo_torch_jax_gradient.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/dmc_fast_bench.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/dmc_pop_demo.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/dmc_profile_fair.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/exp3_summary.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/exp_compensation_paired.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/gpu_ensemble_benchmark.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/metad_helpers.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/parallel_scale_profile.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/plot_cross_landscape.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/render_plots.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/run_benchmarks.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/run_cutest_benchmarks.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/run_cutest_full_suite.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/sota_csv_to_plotlong.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/sota_cutest.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/sota_synthetic_protocol.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/summarize_cutest_benchmarks.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/summarize_sota.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/theorem7_witness.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/scripts/walker_pool_scale.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/shared/runner.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/sota_compare.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/surrogate.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/tensor_surrogate.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/tensor_surrogate_derivation.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/tensor_surrogate_theory.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/tests/test_bootstrap_cutest.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/tests/test_cancellation_precision.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/tests/test_cutest_linking.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/tests/test_full_suite_dispatch.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/tests/test_osa.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/tests/test_plots_and_benchmarks.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/tests/test_runner.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/tests/test_sota_status_accounting.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `experiments/tests/test_visit_scipy.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `include/anneal-core.hpp`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `meson.build`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `meson_options.txt`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `pixi.lock`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `pixi.toml`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/d1_independence_bound.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/d2_gle_stationarity.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/d3_portfolio_convergence.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/d4_thompson_allocation.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/helpers.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/hop_cost_screen.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/lean/Gpmd.lean`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/lean/Gpmd/CriticalTemp.lean`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/lean/Gpmd/DensityRatio.lean`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/lean/Hop.lean`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/lean/Hop/CostScreen.lean`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/lean/lake-manifest.json`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/lean/lakefile.toml`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/lean/lean-toolchain`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/ledger_charge_invariant.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/quench_predictor_analysis.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/tests/test_catalog_differential.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/tests/test_d1_independence_bound.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/tests/test_d2_gle_stationarity.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/tests/test_d3_portfolio_convergence.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/tests/test_d4_thompson_allocation.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/tests/test_descriptor_pullback.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/tests/test_helpers.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/tests/test_hop_cost_screen.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/tests/test_proofs.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/tests/test_quench_predictor_analysis.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/tests/test_warm_lbfgs_and_ledger.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/thm1_bsa_visit.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/thm2_fsa_visit.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/thm3_metropolis.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/thm4_log_cool.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `proofs/warm_lbfgs_wolfe.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `pyproject.toml`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `pytest/test_cluster_search.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `pytest/test_device.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `pytest/test_portfolio.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `pytest/test_run.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `pytest/test_tvm_ffi.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `python/anneal/__init__.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `python/anneal/device.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `python/anneal/tvm_ffi.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `schema/Bank.capnp`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `schema/Catalog.capnp`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/compare_bank_ctrl.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_build_lj.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_build_rgpot_ex.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_hq_one.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_hq_sci_bank.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_hq_sci_bankrpc.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_hq_sci_escape.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_hq_sci_feat.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_hq_sci_mol.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_hq_sci_molslab_bank.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_hq_sci_pack.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_hq_sci_rec.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_hq_sci_sb.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_hq_sci_slab.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_jcc_finalize_calibration.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_jcc_lj_calibration.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_jcc_lj_ensemble.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_rebuild_ira.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_srun_build.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_stage_sysroot.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_submit_jcc_calibration.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/elja_submit_jcc_lj.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/make_cuh2_fcc_slab.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/probe_featomic_leftover.py`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/terra_verify_catalog_rpc.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `scripts/terra_verify_descriptor_math.sh`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/accept.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/ace.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/adapter.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/allocate.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/bank_rpc/Bank_capnp.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/bank_rpc/client.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/bank_rpc/mod.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/bank_rpc/server.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/bias.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/calibrate.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog/basin.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog/calibration.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog/census.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog/event.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog/lj.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog/signature.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog/validator.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog_policy.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog_policy/proposal.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog_rpc/Catalog_capnp.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog_rpc/client.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog_rpc/mod.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/catalog_rpc/server.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/construct.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/contextual.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/cool.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/cooperative_search.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/cooperative_search/ledger.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/curvature.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/delayed.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/descriptor_space.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/descriptor_space/pullback.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/diversity.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/dos.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/error.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/exchange.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/featomic_hop.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/ffi.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/floors.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/free_energy.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/funnel_bo.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/funnel_spectral.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/grad.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/graphkey.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/history.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/hmc/integrator.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/hmc/mod.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/hmc/momentum.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/hmc/nuts.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/hmc/sampler.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/lattice.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/laws.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/lib.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/localkey.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/activation.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/additive_independence.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/amsa.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/archive_search.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/bank.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/bayesian_mixing.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/bayesian_pilot.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/bfwt.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/cluster_hopping.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/cluster_hopping/config.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/cluster_hopping/moves.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/cluster_hopping/preset.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/cluster_search.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/committor_pop.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/csa_cluster.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/dmc_population.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/feynman_kac.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/ffs.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/gle_langevin.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/gpmd.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/local_polish.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/mcmc_sa.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/minima_hopping.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/mod.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/nested.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/parallel_tempering.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/portfolio.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/regime.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/routing_probe.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/sketchmap.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/splice.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/tpe.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/tps_shoot.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/methods/warm_lbfgs.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/model_hessian.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/movekernel.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/neigh.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/neighbors.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/noise_accept.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/path.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/potentials.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/python.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/quench.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/residual_field.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/runner.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/sampler.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/screen.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/shape/mod.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/soap.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/spectral.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/structure.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/swarm.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/symmetrise.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/terminate.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/twin.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/types.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/variant.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `src/version.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/basin_catalog.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/basin_census.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/bayesian_mixing.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/bayesian_pilot_qmc.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/catalog_api.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/catalog_policy.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/catalog_proposals.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/catalog_protocol.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/catalog_rpc.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/catalog_rpc_faults.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/catalog_signature.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/catalog_validator.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/census_calibration.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/cloud_hop_compare.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/cloud_hop_search.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/cluster_scales.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/cluster_search_entry.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/compile_contracts.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/cooperative_ledger.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/cooperative_search.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/custom_sampler.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/descriptor_invariance.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/descriptor_pullback.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/elja_submission_contract.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/feynman_kac_population.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/ffi_smoke.c`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/fixtures/lj38_fcc.xyz`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/fixtures/lj38_ico.xyz`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/fixtures/lj75_ico.xyz`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/fixtures/lj75_marks.xyz`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/general_hopping.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/gsa_integration.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/hmc_sa.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/laws_proptest.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/lj_catalog_preset.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/local_polish.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/loop_styb.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/mcmc_sa.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/nuts_sa.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/osa_noise_accept.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/parallel_tempering.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/portfolio_feasibility.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/qmc_multistart.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/quench_boundaries.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/qv_reduction_proof.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/regime_auto_kernels.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/sampler_support.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/sweep_catches_buggy_accept.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/tsallis_visit_marginal.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/ui/checked_rejects_downstream_self_certification.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/ui/checked_rejects_downstream_self_certification.stderr`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/ui/checked_rejects_unbounded_box_move.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/ui/checked_rejects_unbounded_box_move.stderr`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/ui/checked_rejects_uncertified_accept.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/ui/checked_rejects_uncertified_accept.stderr`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/variant_checked.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tests/version_metadata.rs`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tla/Workflow.tla`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tla/WorkflowApalache.tla`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tla/apalache.cfg`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tla/invariants/BestMonotone.tla`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tla/invariants/MonotoneCooling.tla`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tla/invariants/SymmetricNeighbors.tla`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tla/invariants/TypeOK.tla`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tla/liveness/EventualCooling.tla`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tla/liveness/EventualTermination.tla`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `tla/small.cfg`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
-- `towncrier.toml`: kept in commit `6fb8179920b439f28b524c14d1b2606c00b0f934`.
+- `.github/workflows/ci.yml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.github/workflows/docs-deploy.yml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.github/workflows/release.yml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.gitignore`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.nb/impl_bq_viz.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.nb/impl_viz.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.nb/mcmc_fin_impl.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.nb/ref_R.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `CHANGELOG.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `CITATION.cff`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `CMakeLists.txt`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `CODE_OF_CONDUCT.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `Cargo.lock`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `Cargo.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `LICENSE.txt`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `README.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `benches/sa_bench.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `branding/logo/anneal_icon.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `branding/logo/anneal_icon_transparent.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `branding/logo/anneal_logo.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `branding/logo/anneal_logo_dark.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `branding/logo/anneal_logo_light.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `build.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `cbindgen.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `cog.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `dist-workspace.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/derivations/descriptor_catalog_geometry.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/export.el`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/newsfragments/+archive.added.rst`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/newsfragments/+csa-splice.added.rst`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/newsfragments/+general-hopping.changed.rst`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/newsfragments/+leanburst.changed.rst`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/newsfragments/+minimum-profile.added.rst`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/newsfragments/+soap-scale.fixed.rst`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/architecture.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/bindings.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/changelog.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/code_of_conduct.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/contributing.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/dev/best_practices.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/device.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/explanation/algebra.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/explanation/bayesian-details.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/explanation/gle-mechanics.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/explanation/regime_auto.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/faq.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/howto/choose-driver.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/howto/faq.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/howto/install.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/howto/precision-policy.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/index.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/quickstart.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/reference/glossary.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/reference/presets-and-advanced.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/reference/rust-api.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/spec.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/tutorials/bayesian-pilot-mixer.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/tutorials/classical-and-presets.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/tutorials/cluster-search.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/tutorials/gle-colored-noise.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/tutorials/polish-device-scale.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/used_by.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/scripts/run_org_examples.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/source/_static/anneal_icon.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/source/_static/anneal_logo.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/source/_static/favicon.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/source/_static/og-image.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/source/conf.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/ase_objective.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/bank_peek.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/bank_server.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/catalog_server.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/cluster_bench.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/common/efficiency.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/common/mod.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/common/pipe_engine.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/common/profile_engine.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/common/rgpot_eindir.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/descriptor_scale.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/differential.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/fixtures/augxy.con`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/fixtures/augxy_a408.con`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/fixtures/cuh2_fcc_slab.con`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/fixtures/cuh2_slab.con`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/fixtures/cuh2_tiny.con`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/ico75_hop.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/lj_census_calibration.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/lj_cluster_search.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/molecular_cluster.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/notebooks/01_quickstart.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/notebooks/README.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/plateau_path.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/quickstart_portfolio.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/replay.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/rgpot_minimize.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/slab_adsorption.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/soap_class_diag.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/soap_funnels.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/warm_quench_lj.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/anneal_sota.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/benchmarks/bootstrap_cutest.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/benchmarks/catalog.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/benchmarks/cutest_runner.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/benchmarks/runner.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/benchmarks/walker_pool.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/colored_noise_sampling.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/cutest_convergence.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/exp1_underflow.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/exp2_cancellation.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/exp3_trajectory_bias.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/exp4_compensated.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/osa.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/plots/__init__.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/plots/data_profile.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/plots/pareto.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/plots/performance_profile.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/reference/wales_doye_bh.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/auto_cv.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/combine_cutest_shards.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/convergence_qv_sweep.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/d6_cooling_law_experiment.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/demo_bayesian_pilot.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/demo_bgsa.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/demo_mcmc_vs_classical.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/demo_torch_jax_gradient.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/dmc_fast_bench.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/dmc_pop_demo.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/dmc_profile_fair.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/exp3_summary.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/exp_compensation_paired.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/gpu_ensemble_benchmark.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/metad_helpers.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/parallel_scale_profile.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/plot_cross_landscape.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/render_plots.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/run_benchmarks.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/run_cutest_benchmarks.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/run_cutest_full_suite.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/sota_csv_to_plotlong.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/sota_cutest.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/sota_synthetic_protocol.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/summarize_cutest_benchmarks.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/summarize_sota.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/theorem7_witness.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/walker_pool_scale.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/shared/runner.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/sota_compare.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/surrogate.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tensor_surrogate.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tensor_surrogate_derivation.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tensor_surrogate_theory.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_bootstrap_cutest.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_cancellation_precision.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_cutest_linking.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_full_suite_dispatch.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_osa.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_plots_and_benchmarks.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_runner.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_sota_status_accounting.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_visit_scipy.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `include/anneal-core.hpp`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `meson.build`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `meson_options.txt`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pixi.lock`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pixi.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/d1_independence_bound.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/d2_gle_stationarity.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/d3_portfolio_convergence.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/d4_thompson_allocation.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/helpers.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/hop_cost_screen.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/Gpmd.lean`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/Gpmd/CriticalTemp.lean`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/Gpmd/DensityRatio.lean`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/Hop.lean`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/Hop/CostScreen.lean`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/lake-manifest.json`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/lakefile.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/lean-toolchain`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/ledger_charge_invariant.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/quench_predictor_analysis.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_catalog_differential.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_d1_independence_bound.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_d2_gle_stationarity.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_d3_portfolio_convergence.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_d4_thompson_allocation.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_descriptor_pullback.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_helpers.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_hop_cost_screen.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_proofs.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_quench_predictor_analysis.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_warm_lbfgs_and_ledger.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/thm1_bsa_visit.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/thm2_fsa_visit.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/thm3_metropolis.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/thm4_log_cool.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/warm_lbfgs_wolfe.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pyproject.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pytest/test_cluster_search.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pytest/test_device.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pytest/test_portfolio.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pytest/test_run.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pytest/test_tvm_ffi.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `python/anneal/__init__.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `python/anneal/device.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `python/anneal/tvm_ffi.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `schema/Bank.capnp`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `schema/Catalog.capnp`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/compare_bank_ctrl.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_build_lj.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_build_rgpot_ex.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_one.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_bank.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_bankrpc.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_escape.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_feat.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_mol.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_molslab_bank.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_pack.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_rec.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_sb.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_slab.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_jcc_finalize_calibration.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_jcc_lj_calibration.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_jcc_lj_ensemble.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_rebuild_ira.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_srun_build.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_stage_sysroot.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_submit_jcc_calibration.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_submit_jcc_lj.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/make_cuh2_fcc_slab.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/probe_featomic_leftover.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/terra_verify_catalog_rpc.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/terra_verify_descriptor_math.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/accept.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/ace.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/adapter.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/allocate.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/bank_rpc/Bank_capnp.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/bank_rpc/client.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/bank_rpc/mod.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/bank_rpc/server.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/bias.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/calibrate.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/basin.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/calibration.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/census.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/event.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/lj.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/signature.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/validator.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog_policy.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog_policy/proposal.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog_rpc/Catalog_capnp.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog_rpc/client.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog_rpc/mod.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog_rpc/server.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/construct.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/contextual.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/cool.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/cooperative_search.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/cooperative_search/ledger.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/curvature.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/delayed.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/descriptor_space.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/descriptor_space/pullback.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/diversity.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/dos.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/error.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/exchange.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/featomic_hop.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/ffi.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/floors.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/free_energy.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/funnel_bo.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/funnel_spectral.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/grad.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/graphkey.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/history.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/hmc/integrator.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/hmc/mod.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/hmc/momentum.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/hmc/nuts.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/hmc/sampler.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/lattice.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/laws.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/lib.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/localkey.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/activation.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/additive_independence.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/amsa.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/archive_search.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/bank.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/bayesian_mixing.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/bayesian_pilot.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/bfwt.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/cluster_hopping.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/cluster_hopping/config.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/cluster_hopping/moves.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/cluster_hopping/preset.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/cluster_search.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/committor_pop.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/csa_cluster.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/dmc_population.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/feynman_kac.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/ffs.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/gle_langevin.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/gpmd.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/local_polish.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/mcmc_sa.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/minima_hopping.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/mod.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/nested.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/parallel_tempering.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/portfolio.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/regime.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/routing_probe.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/sketchmap.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/splice.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/tpe.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/tps_shoot.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/warm_lbfgs.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/model_hessian.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/movekernel.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/neigh.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/neighbors.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/noise_accept.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/path.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/potentials.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/python.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/quench.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/residual_field.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/runner.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/sampler.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/screen.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/shape/mod.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/soap.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/spectral.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/structure.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/swarm.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/symmetrise.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/terminate.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/twin.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/types.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/variant.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/version.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/basin_catalog.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/basin_census.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/bayesian_mixing.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/bayesian_pilot_qmc.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_api.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_policy.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_proposals.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_protocol.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_rpc.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_rpc_faults.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_signature.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_validator.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/census_calibration.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/cloud_hop_compare.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/cloud_hop_search.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/cluster_scales.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/cluster_search_entry.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/compile_contracts.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/cooperative_ledger.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/cooperative_search.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/custom_sampler.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/descriptor_invariance.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/descriptor_pullback.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/elja_submission_contract.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/feynman_kac_population.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ffi_smoke.c`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/fixtures/lj38_fcc.xyz`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/fixtures/lj38_ico.xyz`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/fixtures/lj75_ico.xyz`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/fixtures/lj75_marks.xyz`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/general_hopping.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/gsa_integration.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/hmc_sa.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/laws_proptest.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/lj_catalog_preset.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/local_polish.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/loop_styb.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/mcmc_sa.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/nuts_sa.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/osa_noise_accept.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/parallel_tempering.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/portfolio_feasibility.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/qmc_multistart.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/quench_boundaries.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/qv_reduction_proof.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/regime_auto_kernels.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/sampler_support.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/sweep_catches_buggy_accept.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/tsallis_visit_marginal.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ui/checked_rejects_downstream_self_certification.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ui/checked_rejects_downstream_self_certification.stderr`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ui/checked_rejects_unbounded_box_move.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ui/checked_rejects_unbounded_box_move.stderr`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ui/checked_rejects_uncertified_accept.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ui/checked_rejects_uncertified_accept.stderr`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/variant_checked.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/version_metadata.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/Workflow.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/WorkflowApalache.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/apalache.cfg`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/invariants/BestMonotone.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/invariants/MonotoneCooling.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/invariants/SymmetricNeighbors.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/invariants/TypeOK.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/liveness/EventualCooling.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/liveness/EventualTermination.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/small.cfg`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `towncrier.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
 
-These paths are named in `anneal-molslab-4e11d29.SHA256SUMS` and are not checked out beside it. Each one is kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
+These paths are named in `anneal-molslab-4e11d29.SHA256SUMS` and are not stored beside it. They are kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes that archive.
 
-- `.github/workflows/ci.yml`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `.github/workflows/docs-deploy.yml`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `.github/workflows/release.yml`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `.gitignore`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `.nb/impl_bq_viz.md`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `.nb/impl_viz.md`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `.nb/mcmc_fin_impl.md`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `.nb/ref_R.md`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `CHANGELOG.md`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `CITATION.cff`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `CMakeLists.txt`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `CODE_OF_CONDUCT.md`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `Cargo.lock`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `Cargo.toml`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `LICENSE.txt`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `README.md`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `benches/sa_bench.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `branding/logo/anneal_icon.png`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `branding/logo/anneal_icon_transparent.png`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `branding/logo/anneal_logo.png`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `branding/logo/anneal_logo_dark.png`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `branding/logo/anneal_logo_light.png`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `build.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `cbindgen.toml`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `cog.toml`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `dist-workspace.toml`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/derivations/descriptor_catalog_geometry.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/export.el`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/newsfragments/+archive.added.rst`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/newsfragments/+csa-splice.added.rst`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/newsfragments/+general-hopping.changed.rst`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/newsfragments/+leanburst.changed.rst`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/newsfragments/+minimum-profile.added.rst`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/newsfragments/+soap-scale.fixed.rst`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/architecture.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/bindings.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/changelog.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/code_of_conduct.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/contributing.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/dev/best_practices.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/device.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/explanation/algebra.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/explanation/bayesian-details.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/explanation/gle-mechanics.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/explanation/regime_auto.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/faq.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/howto/choose-driver.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/howto/faq.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/howto/install.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/howto/precision-policy.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/index.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/quickstart.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/reference/glossary.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/reference/presets-and-advanced.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/reference/rust-api.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/spec.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/tutorials/bayesian-pilot-mixer.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/tutorials/classical-and-presets.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/tutorials/cluster-search.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/tutorials/gle-colored-noise.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/tutorials/polish-device-scale.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/orgmode/used_by.org`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/scripts/run_org_examples.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/source/_static/anneal_icon.png`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/source/_static/anneal_logo.png`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/source/_static/favicon.png`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/source/_static/og-image.png`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `docs/source/conf.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/ase_objective.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/bank_peek.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/bank_server.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/catalog_server.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/cluster_bench.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/common/efficiency.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/common/mod.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/common/pipe_engine.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/common/profile_engine.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/common/rgpot_eindir.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/descriptor_scale.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/differential.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/fixtures/augxy.con`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/fixtures/augxy_a408.con`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/fixtures/cuh2_fcc_slab.con`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/fixtures/cuh2_slab.con`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/fixtures/cuh2_tiny.con`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/ico75_hop.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/lj_census_calibration.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/lj_cluster_search.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/molecular_cluster.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/notebooks/01_quickstart.md`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/notebooks/README.md`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/plateau_path.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/quickstart_portfolio.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/replay.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/rgpot_minimize.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/slab_adsorption.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/soap_class_diag.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/soap_funnels.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `examples/warm_quench_lj.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/anneal_sota.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/benchmarks/bootstrap_cutest.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/benchmarks/catalog.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/benchmarks/cutest_runner.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/benchmarks/runner.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/benchmarks/walker_pool.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/colored_noise_sampling.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/cutest_convergence.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/exp1_underflow.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/exp2_cancellation.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/exp3_trajectory_bias.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/exp4_compensated.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/osa.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/plots/__init__.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/plots/data_profile.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/plots/pareto.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/plots/performance_profile.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/reference/wales_doye_bh.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/auto_cv.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/combine_cutest_shards.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/convergence_qv_sweep.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/d6_cooling_law_experiment.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/demo_bayesian_pilot.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/demo_bgsa.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/demo_mcmc_vs_classical.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/demo_torch_jax_gradient.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/dmc_fast_bench.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/dmc_pop_demo.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/dmc_profile_fair.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/exp3_summary.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/exp_compensation_paired.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/gpu_ensemble_benchmark.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/metad_helpers.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/parallel_scale_profile.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/plot_cross_landscape.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/render_plots.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/run_benchmarks.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/run_cutest_benchmarks.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/run_cutest_full_suite.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/sota_csv_to_plotlong.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/sota_cutest.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/sota_synthetic_protocol.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/summarize_cutest_benchmarks.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/summarize_sota.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/theorem7_witness.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/scripts/walker_pool_scale.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/shared/runner.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/sota_compare.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/surrogate.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/tensor_surrogate.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/tensor_surrogate_derivation.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/tensor_surrogate_theory.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/tests/test_bootstrap_cutest.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/tests/test_cancellation_precision.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/tests/test_cutest_linking.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/tests/test_full_suite_dispatch.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/tests/test_osa.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/tests/test_plots_and_benchmarks.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/tests/test_runner.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/tests/test_sota_status_accounting.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `experiments/tests/test_visit_scipy.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `include/anneal-core.hpp`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `meson.build`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `meson_options.txt`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `pixi.lock`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `pixi.toml`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/d1_independence_bound.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/d2_gle_stationarity.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/d3_portfolio_convergence.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/d4_thompson_allocation.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/helpers.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/hop_cost_screen.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/lean/Gpmd.lean`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/lean/Gpmd/CriticalTemp.lean`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/lean/Gpmd/DensityRatio.lean`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/lean/Hop.lean`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/lean/Hop/CostScreen.lean`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/lean/lake-manifest.json`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/lean/lakefile.toml`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/lean/lean-toolchain`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/ledger_charge_invariant.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/quench_predictor_analysis.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/tests/test_catalog_differential.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/tests/test_d1_independence_bound.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/tests/test_d2_gle_stationarity.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/tests/test_d3_portfolio_convergence.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/tests/test_d4_thompson_allocation.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/tests/test_descriptor_pullback.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/tests/test_helpers.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/tests/test_hop_cost_screen.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/tests/test_proofs.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/tests/test_quench_predictor_analysis.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/tests/test_warm_lbfgs_and_ledger.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/thm1_bsa_visit.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/thm2_fsa_visit.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/thm3_metropolis.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/thm4_log_cool.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `proofs/warm_lbfgs_wolfe.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `pyproject.toml`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `pytest/test_cluster_search.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `pytest/test_device.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `pytest/test_portfolio.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `pytest/test_run.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `pytest/test_tvm_ffi.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `python/anneal/__init__.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `python/anneal/device.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `python/anneal/tvm_ffi.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `schema/Bank.capnp`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `schema/Catalog.capnp`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/compare_bank_ctrl.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_build_lj.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_build_rgpot_ex.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_hq_one.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_hq_sci_bank.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_hq_sci_bankrpc.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_hq_sci_escape.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_hq_sci_feat.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_hq_sci_mol.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_hq_sci_molslab_bank.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_hq_sci_pack.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_hq_sci_rec.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_hq_sci_sb.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_hq_sci_slab.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_jcc_finalize_calibration.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_jcc_lj_calibration.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_jcc_lj_ensemble.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_jcc_molslab_ensemble.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_rebuild_ira.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_srun_build.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_stage_sysroot.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_submit_jcc_calibration.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_submit_jcc_lj.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/elja_submit_jcc_molslab.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/make_cuh2_fcc_slab.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/probe_featomic_leftover.py`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/terra_verify_catalog_rpc.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `scripts/terra_verify_descriptor_math.sh`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/accept.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/ace.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/adapter.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/allocate.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/bank_rpc/Bank_capnp.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/bank_rpc/client.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/bank_rpc/mod.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/bank_rpc/server.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/bias.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/calibrate.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog/basin.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog/calibration.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog/census.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog/event.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog/lj.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog/signature.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog/validator.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog_policy.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog_policy/proposal.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog_rpc/Catalog_capnp.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog_rpc/client.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog_rpc/mod.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/catalog_rpc/server.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/construct.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/contextual.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/cool.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/cooperative_search.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/cooperative_search/ledger.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/curvature.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/delayed.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/descriptor_space.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/descriptor_space/pullback.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/diversity.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/dos.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/error.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/exchange.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/featomic_hop.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/ffi.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/floors.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/free_energy.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/funnel_bo.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/funnel_spectral.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/grad.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/graphkey.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/history.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/hmc/integrator.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/hmc/mod.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/hmc/momentum.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/hmc/nuts.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/hmc/sampler.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/lattice.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/laws.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/lib.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/localkey.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/activation.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/additive_independence.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/amsa.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/archive_search.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/bank.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/bayesian_mixing.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/bayesian_pilot.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/bfwt.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/cluster_hopping.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/cluster_hopping/config.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/cluster_hopping/moves.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/cluster_hopping/preset.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/cluster_search.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/committor_pop.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/csa_cluster.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/dmc_population.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/feynman_kac.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/ffs.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/gle_langevin.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/gpmd.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/local_polish.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/mcmc_sa.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/minima_hopping.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/mod.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/nested.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/parallel_tempering.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/portfolio.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/regime.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/routing_probe.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/sketchmap.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/splice.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/tpe.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/tps_shoot.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/methods/warm_lbfgs.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/model_hessian.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/movekernel.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/neigh.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/neighbors.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/noise_accept.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/path.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/potentials.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/python.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/quench.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/residual_field.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/runner.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/sampler.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/screen.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/shape/mod.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/soap.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/spectral.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/structure.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/swarm.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/symmetrise.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/terminate.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/twin.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/types.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/variant.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `src/version.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/basin_catalog.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/basin_census.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/bayesian_mixing.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/bayesian_pilot_qmc.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/catalog_api.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/catalog_policy.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/catalog_proposals.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/catalog_protocol.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/catalog_rpc.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/catalog_rpc_faults.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/catalog_signature.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/catalog_validator.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/census_calibration.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/cloud_hop_compare.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/cloud_hop_search.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/cluster_scales.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/cluster_search_entry.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/compile_contracts.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/cooperative_ledger.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/cooperative_search.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/custom_sampler.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/descriptor_invariance.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/descriptor_pullback.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/elja_submission_contract.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/feynman_kac_population.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/ffi_smoke.c`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/fixtures/lj38_fcc.xyz`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/fixtures/lj38_ico.xyz`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/fixtures/lj75_ico.xyz`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/fixtures/lj75_marks.xyz`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/general_hopping.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/gsa_integration.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/hmc_sa.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/laws_proptest.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/lj_catalog_preset.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/local_polish.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/loop_styb.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/mcmc_sa.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/nuts_sa.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/osa_noise_accept.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/parallel_tempering.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/portfolio_feasibility.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/qmc_multistart.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/quench_boundaries.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/qv_reduction_proof.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/regime_auto_kernels.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/sampler_support.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/sweep_catches_buggy_accept.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/tsallis_visit_marginal.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/ui/checked_rejects_downstream_self_certification.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/ui/checked_rejects_downstream_self_certification.stderr`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/ui/checked_rejects_unbounded_box_move.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/ui/checked_rejects_unbounded_box_move.stderr`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/ui/checked_rejects_uncertified_accept.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/ui/checked_rejects_uncertified_accept.stderr`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/variant_checked.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tests/version_metadata.rs`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tla/Workflow.tla`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tla/WorkflowApalache.tla`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tla/apalache.cfg`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tla/invariants/BestMonotone.tla`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tla/invariants/MonotoneCooling.tla`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tla/invariants/SymmetricNeighbors.tla`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tla/invariants/TypeOK.tla`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tla/liveness/EventualCooling.tla`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tla/liveness/EventualTermination.tla`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `tla/small.cfg`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
-- `towncrier.toml`: kept in commit `4e11d29b375fb31bbd50f9c396e9e3124e6075b2`.
+- `.github/workflows/ci.yml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.github/workflows/docs-deploy.yml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.github/workflows/release.yml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.gitignore`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.nb/impl_bq_viz.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.nb/impl_viz.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.nb/mcmc_fin_impl.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `.nb/ref_R.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `CHANGELOG.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `CITATION.cff`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `CMakeLists.txt`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `CODE_OF_CONDUCT.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `Cargo.lock`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `Cargo.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `LICENSE.txt`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `README.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `benches/sa_bench.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `branding/logo/anneal_icon.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `branding/logo/anneal_icon_transparent.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `branding/logo/anneal_logo.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `branding/logo/anneal_logo_dark.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `branding/logo/anneal_logo_light.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `build.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `cbindgen.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `cog.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `dist-workspace.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/derivations/descriptor_catalog_geometry.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/export.el`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/newsfragments/+archive.added.rst`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/newsfragments/+csa-splice.added.rst`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/newsfragments/+general-hopping.changed.rst`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/newsfragments/+leanburst.changed.rst`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/newsfragments/+minimum-profile.added.rst`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/newsfragments/+soap-scale.fixed.rst`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/architecture.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/bindings.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/changelog.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/code_of_conduct.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/contributing.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/dev/best_practices.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/device.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/explanation/algebra.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/explanation/bayesian-details.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/explanation/gle-mechanics.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/explanation/regime_auto.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/faq.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/howto/choose-driver.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/howto/faq.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/howto/install.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/howto/precision-policy.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/index.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/quickstart.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/reference/glossary.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/reference/presets-and-advanced.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/reference/rust-api.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/spec.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/tutorials/bayesian-pilot-mixer.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/tutorials/classical-and-presets.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/tutorials/cluster-search.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/tutorials/gle-colored-noise.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/tutorials/polish-device-scale.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/orgmode/used_by.org`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/scripts/run_org_examples.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/source/_static/anneal_icon.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/source/_static/anneal_logo.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/source/_static/favicon.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/source/_static/og-image.png`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `docs/source/conf.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/ase_objective.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/bank_peek.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/bank_server.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/catalog_server.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/cluster_bench.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/common/efficiency.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/common/mod.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/common/pipe_engine.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/common/profile_engine.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/common/rgpot_eindir.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/descriptor_scale.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/differential.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/fixtures/augxy.con`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/fixtures/augxy_a408.con`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/fixtures/cuh2_fcc_slab.con`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/fixtures/cuh2_slab.con`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/fixtures/cuh2_tiny.con`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/ico75_hop.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/lj_census_calibration.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/lj_cluster_search.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/molecular_cluster.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/notebooks/01_quickstart.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/notebooks/README.md`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/plateau_path.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/quickstart_portfolio.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/replay.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/rgpot_minimize.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/slab_adsorption.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/soap_class_diag.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/soap_funnels.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `examples/warm_quench_lj.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/anneal_sota.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/benchmarks/bootstrap_cutest.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/benchmarks/catalog.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/benchmarks/cutest_runner.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/benchmarks/runner.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/benchmarks/walker_pool.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/colored_noise_sampling.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/cutest_convergence.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/exp1_underflow.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/exp2_cancellation.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/exp3_trajectory_bias.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/exp4_compensated.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/osa.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/plots/__init__.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/plots/data_profile.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/plots/pareto.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/plots/performance_profile.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/reference/wales_doye_bh.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/auto_cv.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/combine_cutest_shards.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/convergence_qv_sweep.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/d6_cooling_law_experiment.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/demo_bayesian_pilot.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/demo_bgsa.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/demo_mcmc_vs_classical.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/demo_torch_jax_gradient.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/dmc_fast_bench.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/dmc_pop_demo.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/dmc_profile_fair.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/exp3_summary.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/exp_compensation_paired.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/gpu_ensemble_benchmark.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/metad_helpers.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/parallel_scale_profile.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/plot_cross_landscape.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/render_plots.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/run_benchmarks.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/run_cutest_benchmarks.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/run_cutest_full_suite.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/sota_csv_to_plotlong.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/sota_cutest.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/sota_synthetic_protocol.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/summarize_cutest_benchmarks.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/summarize_sota.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/theorem7_witness.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/scripts/walker_pool_scale.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/shared/runner.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/sota_compare.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/surrogate.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tensor_surrogate.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tensor_surrogate_derivation.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tensor_surrogate_theory.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_bootstrap_cutest.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_cancellation_precision.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_cutest_linking.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_full_suite_dispatch.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_osa.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_plots_and_benchmarks.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_runner.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_sota_status_accounting.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `experiments/tests/test_visit_scipy.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `include/anneal-core.hpp`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `meson.build`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `meson_options.txt`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pixi.lock`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pixi.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/d1_independence_bound.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/d2_gle_stationarity.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/d3_portfolio_convergence.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/d4_thompson_allocation.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/helpers.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/hop_cost_screen.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/Gpmd.lean`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/Gpmd/CriticalTemp.lean`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/Gpmd/DensityRatio.lean`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/Hop.lean`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/Hop/CostScreen.lean`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/lake-manifest.json`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/lakefile.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/lean/lean-toolchain`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/ledger_charge_invariant.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/quench_predictor_analysis.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_catalog_differential.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_d1_independence_bound.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_d2_gle_stationarity.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_d3_portfolio_convergence.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_d4_thompson_allocation.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_descriptor_pullback.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_helpers.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_hop_cost_screen.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_proofs.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_quench_predictor_analysis.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/tests/test_warm_lbfgs_and_ledger.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/thm1_bsa_visit.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/thm2_fsa_visit.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/thm3_metropolis.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/thm4_log_cool.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `proofs/warm_lbfgs_wolfe.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pyproject.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pytest/test_cluster_search.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pytest/test_device.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pytest/test_portfolio.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pytest/test_run.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `pytest/test_tvm_ffi.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `python/anneal/__init__.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `python/anneal/device.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `python/anneal/tvm_ffi.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `schema/Bank.capnp`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `schema/Catalog.capnp`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/compare_bank_ctrl.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_build_lj.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_build_rgpot_ex.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_one.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_bank.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_bankrpc.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_escape.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_feat.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_mol.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_molslab_bank.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_pack.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_rec.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_sb.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_hq_sci_slab.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_jcc_finalize_calibration.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_jcc_lj_calibration.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_jcc_lj_ensemble.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_jcc_molslab_ensemble.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_rebuild_ira.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_srun_build.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_stage_sysroot.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_submit_jcc_calibration.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_submit_jcc_lj.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/elja_submit_jcc_molslab.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/make_cuh2_fcc_slab.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/probe_featomic_leftover.py`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/terra_verify_catalog_rpc.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `scripts/terra_verify_descriptor_math.sh`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/accept.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/ace.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/adapter.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/allocate.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/bank_rpc/Bank_capnp.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/bank_rpc/client.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/bank_rpc/mod.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/bank_rpc/server.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/bias.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/calibrate.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/basin.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/calibration.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/census.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/event.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/lj.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/signature.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog/validator.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog_policy.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog_policy/proposal.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog_rpc/Catalog_capnp.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog_rpc/client.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog_rpc/mod.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/catalog_rpc/server.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/construct.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/contextual.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/cool.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/cooperative_search.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/cooperative_search/ledger.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/curvature.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/delayed.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/descriptor_space.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/descriptor_space/pullback.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/diversity.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/dos.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/error.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/exchange.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/featomic_hop.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/ffi.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/floors.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/free_energy.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/funnel_bo.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/funnel_spectral.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/grad.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/graphkey.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/history.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/hmc/integrator.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/hmc/mod.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/hmc/momentum.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/hmc/nuts.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/hmc/sampler.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/lattice.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/laws.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/lib.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/localkey.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/activation.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/additive_independence.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/amsa.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/archive_search.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/bank.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/bayesian_mixing.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/bayesian_pilot.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/bfwt.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/cluster_hopping.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/cluster_hopping/config.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/cluster_hopping/moves.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/cluster_hopping/preset.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/cluster_search.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/committor_pop.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/csa_cluster.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/dmc_population.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/feynman_kac.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/ffs.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/gle_langevin.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/gpmd.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/local_polish.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/mcmc_sa.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/minima_hopping.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/mod.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/nested.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/parallel_tempering.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/portfolio.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/regime.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/routing_probe.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/sketchmap.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/splice.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/tpe.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/tps_shoot.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/methods/warm_lbfgs.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/model_hessian.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/movekernel.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/neigh.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/neighbors.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/noise_accept.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/path.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/potentials.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/python.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/quench.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/residual_field.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/runner.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/sampler.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/screen.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/shape/mod.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/soap.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/spectral.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/structure.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/swarm.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/symmetrise.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/terminate.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/twin.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/types.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/variant.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `src/version.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/basin_catalog.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/basin_census.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/bayesian_mixing.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/bayesian_pilot_qmc.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_api.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_policy.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_proposals.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_protocol.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_rpc.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_rpc_faults.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_signature.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/catalog_validator.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/census_calibration.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/cloud_hop_compare.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/cloud_hop_search.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/cluster_scales.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/cluster_search_entry.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/compile_contracts.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/cooperative_ledger.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/cooperative_search.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/custom_sampler.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/descriptor_invariance.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/descriptor_pullback.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/elja_submission_contract.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/feynman_kac_population.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ffi_smoke.c`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/fixtures/lj38_fcc.xyz`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/fixtures/lj38_ico.xyz`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/fixtures/lj75_ico.xyz`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/fixtures/lj75_marks.xyz`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/general_hopping.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/gsa_integration.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/hmc_sa.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/laws_proptest.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/lj_catalog_preset.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/local_polish.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/loop_styb.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/mcmc_sa.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/nuts_sa.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/osa_noise_accept.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/parallel_tempering.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/portfolio_feasibility.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/qmc_multistart.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/quench_boundaries.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/qv_reduction_proof.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/regime_auto_kernels.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/sampler_support.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/sweep_catches_buggy_accept.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/tsallis_visit_marginal.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ui/checked_rejects_downstream_self_certification.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ui/checked_rejects_downstream_self_certification.stderr`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ui/checked_rejects_unbounded_box_move.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ui/checked_rejects_unbounded_box_move.stderr`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ui/checked_rejects_uncertified_accept.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/ui/checked_rejects_uncertified_accept.stderr`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/variant_checked.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tests/version_metadata.rs`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/Workflow.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/WorkflowApalache.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/apalache.cfg`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/invariants/BestMonotone.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/invariants/MonotoneCooling.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/invariants/SymmetricNeighbors.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/invariants/TypeOK.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/liveness/EventualCooling.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/liveness/EventualTermination.tla`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `tla/small.cfg`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.
+- `towncrier.toml`: kept in `anneal-molslab-4e11d29.tar.zst`. `README.org` describes how that archive is unpacked and checked.

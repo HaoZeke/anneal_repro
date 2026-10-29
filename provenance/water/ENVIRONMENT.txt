@@ -1,0 +1,51 @@
+environment=new
+scored_crest_bytes=109464
+scored_crest_sha256=40713e2d961d13fd58a23bb5995f3677b4c274f51ce6860ab38ddf730198121f
+scored_libcrest_sha256=0781808e15a83a8a3495ad870652e4ac91f9879ae4b99edde2dc0ce001994366
+scored_libtblite_bytes=7588192
+scored_libtblite_sha256=75ae1d12707103da5f4af620156435fbd7c0b0adb105bab29d156e13ab9b6845
+scored_libxtb_engine_sha256=750f755b32fc73f37c0eaff5fa6b1f7aea69b330893f5b93ebf7910a2b70fd63
+scored_libira_sha256=2924205efff3133bb28e44e682740597916a371b0c1982da44aef024352bc929
+scored_water_hexamer_sha256=963822955120cdf10df179450d4f79cbcb7d33319a02625a9663c1d1412fdb88
+what_crest_is=dynamically linked meson stub; libcrest.so holds the code; not a shell wrapper and not the conda-forge static binary
+what_libtblite_is=source build of tblite fa8a4416e8fe093d0075bc10ac875494c2a449a9; not the conda-forge 2728688-byte library
+tblite_commit=fa8a4416e8fe093d0075bc10ac875494c2a449a9
+crest_commit=af7eb9927e2b36e24b14055f9eba3bea5be0014e
+crest_patch_sha256=e7db353dc479b43f36b6ee7cbeee0f3049c49c72e28b7cbb3f30198cee7dbc07
+crest_patch_apply=git apply --include=src/*
+crest_format_patch=workflow/molecular/crest-ancopt-format.patch
+crest_format_patch_sha256=38b9c91d643c6b5336b91bbcfe374c6cfa35d0535fa280951e7e49e60cfabc71
+crest_format_why=commas in the ancopt and rfo progress formats; CREST CI is gfortran 11 and 12, which accept that Fortran, and gfortran 14 rejects the missing comma
+crest_toml_f=51a26158c6d52bbc59cb482bdd13f00d7fd032a3
+crest_toml_f_why=tblite fa8a4416 built this toml-f; CREST's wrap says head and that head does not match
+crest_ninja_hunk=not applied; it hard-codes the scored gcc 13 and /usr/lib/x86_64-linux-gnu/openblas-pthread link line
+anneal_water_commit=36086e988c5a71c156ffcbde152bf321a6f5ef25
+anneal_water_tree=workspace anneal pin, not a git checkout of 3381f576
+water_patch=workflow/molecular/water-36086.patch
+water_patch_sha256=4a95e6cb1681c5395f52e232d344a559b0d144d1d3e956eb66b624fba2dbd9a9
+water_start=WATER_START_XYZ absolute coordinates; repack only when unset
+water_polish=876a2d92d0594225054eb37679918a42dd23badb behavior, opt-in WATER_POLISH_EXTERNAL=1
+water_polish_note=876a2d92 does not apply onto 36086e98; the driver behavior is ported and the search is unchanged when the variable is unset
+scored_water_xyz=e03358dd is absent and cannot be recovered
+ira_commit=82f278c6cdf8abfafc7d2db85266207661ddaaa1
+ira_requires=4bb1319042d22181a7d86e342f809c055122865f
+gfortran=GNU Fortran (conda-forge gcc 14.3.0-20) 14.3.0
+scored_gfortran=GNU Fortran (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+gcc=gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+rustc=rustc 1.88.0 (6b00bc388 2025-06-23)
+scored_rustc=1.99.1
+meson=1.12.1
+openblas=/usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblasp-r0.3.26.so
+ddx=false
+water_xyz_sha256=faaba2431950230f1c57c5bfed88889e2636ed05d5f8cd1ad142ccec8838c99a
+scored_water_xyz_sha256=e03358ddb1c1f063a7f659ca78cbe62150775442aae2c5de2e757fdb41dcd647
+scored_water_xyz=absent from the handoff; both arms use water-v10.xyz
+water_start_patch=workflow/molecular/water-36086.patch
+isomer_dir=workflow/molecular/isomers/gfn2
+reason=gfortran, rustc, the crest link line, and ddx differ from the scored host, and the v7 start bytes are absent, so these bytes are a new environment
+57857d81dd5bc363081c285d756b18aad02679abce52ae797a38069ab774324b  bin/crest
+37a8e98745f666ac7a513e4cae3a78f22c00d059ad14bb61c717317f22823ae8  lib/libcrest.so
+4dd0beb53f86a0a00e9e99ef352ce9a0651e3da32999a6de98ae8e84040e0879  lib/x86_64-linux-gnu/libtblite.so.0.7.0
+f3cea9063a2420b30e844ae50cec4b5c4bd23ee34ad618c209e0056ef1097ad9  lib/libxtb_engine.so
+35d5fa1240790f62887b2c823fcdf4ff49318885f23dae433273d236876a607d  lib/libira.so
+1c9c975172d057ca390d471a661034023601f868c87895ae987449b964a18b03  bin/water_hexamer

@@ -1,0 +1,30 @@
+{
+  "bogomips": 5400.0,
+  "cores": 8,
+  "cpu_family": 6,
+  "cpu_model": 173,
+  "cpu_model_name": "Intel(R) Xeon(R) Processor",
+  "cpu_stepping": 1,
+  "cpu_vendor": "GenuineIntel",
+  "hypervisor": "KVM",
+  "machine_class": "paper machine",
+  "machine_reason": "matched vendor, family, model, stepping, cores; memory_kib is not declared for the paper machine (host 49342768)",
+  "memory_kib": 49342768,
+  "openblas": "/usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblasp-r0.3.26.so",
+  "paper_cpu_model": 173,
+  "paper_machine": {
+    "cores": 8,
+    "family": 6,
+    "memory_kib": null,
+    "model": 173,
+    "stepping": 1,
+    "vendor": "GenuineIntel"
+  },
+  "thread_caps": {
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "RAYON_NUM_THREADS": "1"
+  }
+}

@@ -1,0 +1,24 @@
+  eindir objective from rgpot xtb (libxtb_engine.so)
+engine_manifest={"engine_id":"rgpot.xtb","protocol_family":"rgpot.potentials","protocol":{"major":1,"minor":0},"abi":{"abi_major":1,"abi_minor":0,"layout_revision":1,"objective_size":56,"objective_align":8,"dlpack_major":1,"dlpack_minor":0,"features":3},"build_identity":null}
+label: campaign-shape
+driver: water_hexamer
+full_runs: v0.12.0 tag
+rgpot: 3.5.1 df34626c5c9d888c234e6a0921e7e6c0335561ec50460fcf74e4b77772c89ede
+eindir: 0.6.0 e330e3abad9c1a597b144d40eb4b07ab3511d79f7d2cdbbcb37a44662f974db0
+
+engine: gfn2
+arm: good_turing
+budget: 4000
+seeds: 0..0
+engine_kind: gfn2-xtb-rgpot-v1
+method: 3
+accuracy: 0.01
+etemp_K: 300
+maxiter: 500
+charge: 0
+uhf: 0
+vacuum_box_A: 60
+full_budget: 4000
+isomer_gate_A: 0.784112
+isomer_gate_when: before seeds
+isomer_gate_reason: half the minimum inter-reference IRA RMSD

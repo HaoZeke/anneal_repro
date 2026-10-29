@@ -1,0 +1,26 @@
+sha	subject	findings	actionable_count
+e570aceb870f6bc057fb2ee19eabaa5a8dceca1c	Merge the Snakemake knowledge base at 47f15d3f1d65.		0
+e30c5b958e7ff602bef835d1969810129dee6b0b	Pin the default environment to Snakemake 9.22.0 and isolate the Slurm plugin.		0
+d3dba84dcf24e530ba07b250e166d54063fc34bf	Add the validated campaign config and the water-v7 handoff.		0
+47f15d3f1d658149482f051ac805f2e56e224c7b	Add the Snakemake knowledge base for the JCC benchmark port.		0
+4f3468c9765a5487324d81075631d1742a8d2884	Generate the paper benchmarks from sealed Snakemake rules.		0
+3e04b93dd7e823a3cba3137b78458a1764065194	Close the remaining Snakemake coverage gaps.		0
+1aa293f1f18c736c94bd1aecb0106e7a68b38865	Track rule scripts and keep competitor wall caps exact.		0
+eaea1d8b39b493c5be8d0f763892bb8ed9ad21c6	Merge the Snakemake knowledge base at 3e04b93dd7e8.		0
+7de045187a6cd21efb3974fdfd5a1206ffd2fe77	Ingest the LJ, GMIN, and entropy handoffs and apply the locked Snakemake pin.		0
+9442790f89ff88b69489e96ceaa95d34a7f66088	Produce the LJ paper cells and seal the recorded inputs.		0
+23a69ce51f883b94b1e545cce12785a8692842a3	Pin LJ searches to the audited anneal commit and seal GMIN and water.		0
+2613c21a02271b161ba9b45d1864b8056864f321	Add traced LJ38 runs and the entropy-temperature grid.		0
+d3dd4e51cb7b99f138e4d31c9cff4b61dea085e5	Record the LJ trace and the entropy-temperature mismatches.		0
+fc35ca4a8ffc24f412a20a20fea2b8ab4f3eab1c	Record the entropy-temperature config difference as the symmetry move.		0
+a4f363d75dc68c7bb25abded6a244b5daa15509d	Score GMIN on the OptBench binary and both water arms from one start.		0
+58d1d30d3c54132160afa78fdef1173798ea2ea2	Score water from 36086e98 across the three v7 windows.		0
+2ddfa0ccc2192238b236744e0ebe3fa926da8ddc	Fix the CREST progress format and score v7 windows as repeats.		0
+89209f064dde57a8492c2eba0cce99a1b87ae8c5	Score water on 96 independent anneal seeds.		0
+0c13a706cf7545f60d70abd8f85aa8d2f9f31b4b	Add polish and paired hit tests to the independent water sample.		0
+b5c64527e6a84d4cb089d0aa1143dc39d1593004	Charge the water polish against the 4000 call budget.		0
+a4ddf727bd32e0c2d3f0cc8226b4ad687ff7727c	Score improving ledger records and rerun LJ and water on 66f64a69.		0
+8e6ac7a137f65d66efce7b6f96ee637d075b6d8b	Explain the LJ75 driver gap and the LJ55 budget mismatch.		0
+04572f0cde8b3b3cc3daa2ee1ce9aeb60474dcbe	Configure the prose linter for this repository.		0
+4fa4b8b8d910bab2b4b4f0ce8b64579b52a17f71	Restore the sealed files that match their manifests, and record the archives that stay outside.		0
+44da146a1ef13f8b8c641da495ea23392a26ff34	Add provenance supplements for the two sealed water rules.		0

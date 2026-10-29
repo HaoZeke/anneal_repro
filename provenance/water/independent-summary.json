@@ -1,0 +1,108 @@
+{
+  "anneal_binary_sha256": "1c9c975172d057ca390d471a661034023601f868c87895ae987449b964a18b03",
+  "anneal_commit": "36086e988c5a71c156ffcbde152bf321a6f5ef25",
+  "anneal_hits": 60,
+  "anneal_median_wall_s": "16.0603825",
+  "anneal_seeds": "0-95",
+  "anneal_wilson_95": [
+    0.5251071844189874,
+    0.7152739186165937
+  ],
+  "bootstrap_seed": 20261026,
+  "campaign": "independent",
+  "crest_binary_sha256": "57857d81dd5bc363081c285d756b18aad02679abce52ae797a38069ab774324b",
+  "crest_command": "crest water.xyz -T 1",
+  "crest_hits": 51,
+  "crest_median_wall_s": "13.910194",
+  "crest_wilson_95": [
+    0.4321560201442166,
+    0.6279392556146787
+  ],
+  "environment": "new",
+  "hardware_sha256": "03c00a95136bbd5214f87f60db5709519d2cd728a6cbe1e33b4c10cf5c0f12ec",
+  "hit_pairs": {
+    "anneal": {
+      "both_hit": 30,
+      "difference": "anneal minus CREST",
+      "hit_rate_difference": 0.09375,
+      "mcnemar_exact_p": 0.2624375357110438,
+      "n": 96,
+      "neither_hit": 15,
+      "newcombe": "Newcombe 1998 method 10",
+      "newcombe_95": [
+        -0.050780563090194436,
+        0.2330892095586631
+      ],
+      "newcombe_95_6": [
+        -0.050781,
+        0.233089
+      ],
+      "only_anneal_hit": 30,
+      "only_crest_hit": 21
+    },
+    "polish": {
+      "both_hit": 34,
+      "difference": "anneal minus CREST",
+      "hit_rate_difference": 0.20833333333333334,
+      "mcnemar_exact_p": 0.009073340339587177,
+      "n": 96,
+      "neither_hit": 8,
+      "newcombe": "Newcombe 1998 method 10",
+      "newcombe_95": [
+        0.06067872686708098,
+        0.3444054819952314
+      ],
+      "newcombe_95_6": [
+        0.060679,
+        0.344405
+      ],
+      "only_anneal_hit": 37,
+      "only_crest_hit": 17
+    }
+  },
+  "isomer_gate_A": "0.784112",
+  "isomer_gate_reason": "half the minimum inter-reference IRA RMSD of the GFN2 relaxations on this tblite",
+  "legacy_campaign": "v7",
+  "n": 96,
+  "paired_median_s": "2.280220",
+  "paired_nonnegative_replicates": 100000,
+  "paired_wall_arm": "anneal",
+  "paired_wall_ci95": [
+    1.905092,
+    3.041306
+  ],
+  "paired_wall_ci95_6": [
+    1.905092,
+    3.041306
+  ],
+  "pairing": "run i with run i",
+  "polish_external": "WATER_POLISH_EXTERNAL=1",
+  "polish_hits": 71,
+  "polish_median_wall_s": "16.066890",
+  "polish_outcomes": {
+    "crest+lbfgs": 25,
+    "inside": 60,
+    "lbfgs": 11
+  },
+  "polish_paired_median_s": "2.182361",
+  "polish_paired_nonnegative_replicates": 100000,
+  "polish_paired_wall_ci95": [
+    1.811328,
+    2.7024
+  ],
+  "polish_paired_wall_ci95_6": [
+    1.811328,
+    2.7024
+  ],
+  "polish_seeds": "0-95",
+  "polish_wilson_95": [
+    0.6437894471878515,
+    0.8169410002970126
+  ],
+  "replicates": 100000,
+  "role": "paper",
+  "scored_start": "absent; v7 e03358dd cannot be recovered",
+  "scored_start_sha256": "e03358ddb1c1f063a7f659ca78cbe62150775442aae2c5de2e757fdb41dcd647",
+  "start_sha256": "faaba2431950230f1c57c5bfed88889e2636ed05d5f8cd1ad142ccec8838c99a",
+  "status": "produced-by-rule"
+}

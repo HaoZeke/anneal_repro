@@ -1,0 +1,1161 @@
+{
+  "budget": 4000,
+  "campaign": "independent",
+  "charged_polish": {
+    "arm": "polish-fair",
+    "calls": "search plus LBFGS plus CREST energy+gradient plus reevaluation",
+    "max_total_calls": 4000,
+    "seeds_at_budget": 81,
+    "seeds_under_budget": 15
+  },
+  "crest_hits": 51,
+  "crest_polished": {
+    "arm": "crest-polished",
+    "hits": 62,
+    "max_total_calls": 4618,
+    "md_calls": 4000,
+    "min_total_calls": 4000,
+    "post_step": "same uncharged polish as the recorded polish arm",
+    "wilson_95_6": [
+      0.546243,
+      0.734202
+    ]
+  },
+  "fair": {
+    "blocks_of_32": [
+      22,
+      21,
+      27
+    ],
+    "contrast": {
+      "both_hit": 34,
+      "difference": "fair polish minus CREST",
+      "hit_rate_difference": 0.19791666666666666,
+      "mcnemar_exact_p": 0.012660335802414213,
+      "n": 96,
+      "neither_hit": 9,
+      "newcombe": "Newcombe 1998 method 10",
+      "newcombe_95": [
+        0.05149404585197484,
+        0.3334397294929585
+      ],
+      "newcombe_95_6": [
+        0.051494,
+        0.33344
+      ],
+      "only_anneal_hit": 36,
+      "only_crest_hit": 17
+    },
+    "hits": 70,
+    "wilson_95": [
+      0.6327365269279848,
+      0.8079621619705807
+    ],
+    "wilson_95_6": [
+      0.632737,
+      0.807962
+    ]
+  },
+  "n": 96,
+  "paired_with_crest_post_step": {
+    "blocks_of_32": [
+      22,
+      22,
+      27
+    ],
+    "contrast": {
+      "both_hit": 50,
+      "difference": "recorded polish minus polished CREST",
+      "hit_rate_difference": 0.09375,
+      "mcnemar_exact_p": 0.16275565745308995,
+      "n": 96,
+      "neither_hit": 13,
+      "newcombe": "Newcombe 1998 method 10",
+      "newcombe_95": [
+        -0.02424178443439655,
+        0.20826853443131377
+      ],
+      "newcombe_95_6": [
+        -0.024242,
+        0.208269
+      ],
+      "only_anneal_hit": 21,
+      "only_crest_hit": 12
+    },
+    "hits": 71,
+    "wilson_95": [
+      0.6437894471878515,
+      0.8169410002970126
+    ],
+    "wilson_95_6": [
+      0.643789,
+      0.816941
+    ]
+  },
+  "recorded_polish_calls": {
+    "max_total_calls": 4302,
+    "rows": [
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 0,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 1,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 2,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 3,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 4,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 5,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 6,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 7,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 139,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 136,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 8,
+        "total_calls": 4139
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 154,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 151,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 9,
+        "total_calls": 4154
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 10,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 124,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 121,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 11,
+        "total_calls": 4124
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 12,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 13,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "lbfgs",
+        "over_budget": true,
+        "polish_calls": 21,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 21,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 14,
+        "total_calls": 4021
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 145,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 142,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 15,
+        "total_calls": 4145
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 16,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 17,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 18,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 19,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 20,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 141,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 138,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 21,
+        "total_calls": 4141
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 135,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 132,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 22,
+        "total_calls": 4135
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 154,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 151,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 23,
+        "total_calls": 4154
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 24,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 154,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 151,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 25,
+        "total_calls": 4154
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 26,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "lbfgs",
+        "over_budget": true,
+        "polish_calls": 58,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 58,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 27,
+        "total_calls": 4058
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 28,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 117,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 114,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 29,
+        "total_calls": 4117
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 137,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 134,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 30,
+        "total_calls": 4137
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 31,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 143,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 140,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 32,
+        "total_calls": 4143
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 133,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 130,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 33,
+        "total_calls": 4133
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 34,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 146,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 143,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 35,
+        "total_calls": 4146
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 176,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 173,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 36,
+        "total_calls": 4176
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 37,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 167,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 164,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 38,
+        "total_calls": 4167
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 39,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 121,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 118,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 40,
+        "total_calls": 4121
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 151,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 148,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 41,
+        "total_calls": 4151
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 42,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 43,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 44,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 45,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 46,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 47,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 48,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 49,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 158,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 155,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 50,
+        "total_calls": 4158
+      },
+      {
+        "external_polish": "lbfgs",
+        "over_budget": true,
+        "polish_calls": 57,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 57,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 51,
+        "total_calls": 4057
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 52,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 53,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 54,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 55,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 56,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 144,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 141,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 57,
+        "total_calls": 4144
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 58,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 59,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 60,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 135,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 132,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 61,
+        "total_calls": 4135
+      },
+      {
+        "external_polish": "lbfgs",
+        "over_budget": true,
+        "polish_calls": 95,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 95,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 62,
+        "total_calls": 4095
+      },
+      {
+        "external_polish": "lbfgs",
+        "over_budget": true,
+        "polish_calls": 40,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 40,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 63,
+        "total_calls": 4040
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 64,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 176,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 173,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 65,
+        "total_calls": 4176
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 66,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "lbfgs",
+        "over_budget": true,
+        "polish_calls": 29,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 29,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 67,
+        "total_calls": 4029
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 68,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 69,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 70,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 160,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 157,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 71,
+        "total_calls": 4160
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 72,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 73,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 74,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 75,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 76,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "lbfgs",
+        "over_budget": true,
+        "polish_calls": 31,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 31,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 77,
+        "total_calls": 4031
+      },
+      {
+        "external_polish": "lbfgs",
+        "over_budget": true,
+        "polish_calls": 83,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 83,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 78,
+        "total_calls": 4083
+      },
+      {
+        "external_polish": "lbfgs",
+        "over_budget": true,
+        "polish_calls": 53,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 53,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 79,
+        "total_calls": 4053
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 302,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 299,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 80,
+        "total_calls": 4302
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 81,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "lbfgs",
+        "over_budget": true,
+        "polish_calls": 78,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 78,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 82,
+        "total_calls": 4078
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 83,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 84,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 85,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 86,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 87,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 123,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 120,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 88,
+        "total_calls": 4123
+      },
+      {
+        "external_polish": "lbfgs",
+        "over_budget": true,
+        "polish_calls": 45,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 45,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 89,
+        "total_calls": 4045
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 90,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 91,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 92,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "crest+lbfgs",
+        "over_budget": true,
+        "polish_calls": 256,
+        "polish_crest_calls": 2,
+        "polish_lbfgs_calls": 253,
+        "polish_reeval_calls": 1,
+        "search_calls": 4000,
+        "seed": 93,
+        "total_calls": 4256
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 94,
+        "total_calls": 4000
+      },
+      {
+        "external_polish": "inside",
+        "over_budget": false,
+        "polish_calls": 0,
+        "polish_crest_calls": 0,
+        "polish_lbfgs_calls": 0,
+        "polish_reeval_calls": 0,
+        "search_calls": 4000,
+        "seed": 95,
+        "total_calls": 4000
+      }
+    ],
+    "seeds_over_budget": 36,
+    "uncharged": "LBFGS is granted after the search has spent 4000. CREST --opt extreme is not on the water ledger."
+  },
+  "recorded_polish_hits": 71,
+  "role": "budget-check",
+  "start_sha256": "faaba2431950230f1c57c5bfed88889e2636ed05d5f8cd1ad142ccec8838c99a"
+}

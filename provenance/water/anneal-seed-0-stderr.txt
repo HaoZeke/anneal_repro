@@ -1,0 +1,3 @@
+tblite_api_version: 700
+tblite_source: fa8a4416e8fe093d0075bc10ac875494c2a449a9
+tblite_library: libtblite.so.0.7.0

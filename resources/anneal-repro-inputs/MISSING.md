@@ -2,4 +2,5 @@
 
 These paths are named in `SHA256SUMS` and are absent from this directory.
 
-- `paper-input-stubs.bundle`: archived outside the repository as `paper-input-stubs.bundle`.
+- `gofee-equal-wall/equal_wall.py`: archived outside this repository in the campaign handoff, under the same name `equal_wall.py`.
+- `paper-input-stubs.bundle`: archived outside this repository in the campaign handoff, under the same name `paper-input-stubs.bundle`.
