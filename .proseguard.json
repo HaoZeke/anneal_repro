@@ -1,0 +1,27 @@
+{
+  "disable": [
+    "PG200",
+    "PG203",
+    "PG205",
+    "PG300",
+    "PG301",
+    "PG302",
+    "PG400",
+    "PG401",
+    "PG402",
+    "PG404",
+    "PG405",
+    "PG500"
+  ],
+  "personal_dictionary": [
+    "Snakemake",
+    "Pixi",
+    "McNemar",
+    "Newcombe",
+    "Lennard",
+    "Jones",
+    "GMIN",
+    "CREST",
+    "OptBench"
+  ]
+}
