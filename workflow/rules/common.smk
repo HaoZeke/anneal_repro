@@ -164,8 +164,14 @@ SURFACE_ADSORBATE_RE = _alternation(
     sorted({cell["adsorbate"] for cell in config["surfaces"]["cells"]})
 )
 MOLECULAR_RE = _alternation(sorted(config["molecular"]["systems"]))
-COMPETITOR_RE = _alternation(item["name"] for item in config["competitors"]["methods"])
-COMPETITOR_SYSTEM_RE = _alternation(config["competitors"]["systems"])
+COMPETITOR_RE = _alternation(
+    [item["name"] for item in config["competitors"]["methods"]]
+    + list(config["competitors"].get("v45_methods", []))
+)
+COMPETITOR_SYSTEM_RE = _alternation(
+    list(config["competitors"]["systems"])
+    + list(config["competitors"].get("v45_systems", []))
+)
 GOFEE_RE = _alternation(config["gofee"]["systems"])
 ENTROPY_SYSTEM_RE = _alternation(sorted(config["entropy"]["systems"]))
 ENTROPY_ARM_RE = _alternation(config["entropy"]["arms"])

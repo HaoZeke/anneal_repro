@@ -27,7 +27,10 @@ from workflow.scripts.water_v7_summary import even_median_decimal
 
 ROOT = Path(__file__).resolve().parents[2]
 BUDGET = 4000
-COUNT = 96
+# The reserve is measured on the sealed uncharged polish, seeds 0-95.
+# The search itself is seeds 0-191 so the paired tests have n=192.
+PROBE_COUNT = 96
+COUNT = 192
 ANNEAL_COMMIT = "36086e988c5a71c156ffcbde152bf321a6f5ef25"
 ENV_ROOT = ROOT / "results/water-env"
 CREST = ENV_ROOT / "bin/crest"
@@ -57,7 +60,7 @@ def _load(path: Path) -> dict:
 def measure_reserve(probe_root: Path = PROBE_ROOT) -> dict:
     """Largest uncharged polish on the crest-polished arm."""
     rows = []
-    for seed in range(COUNT):
+    for seed in range(PROBE_COUNT):
         path = probe_root / f"ensemble-{seed:04d}" / "status.json"
         row = _load(path)
         if int(row["seed"]) != seed or row.get("arm") != "crest-polished":
@@ -88,7 +91,7 @@ def measure_reserve(probe_root: Path = PROBE_ROOT) -> dict:
         "source": source,
         "source_line": 20,
         "crest_engrad_cap": BUDGET - polish,
-        "n": COUNT,
+        "n": PROBE_COUNT,
     }
 
 
@@ -364,11 +367,27 @@ def _write_seal(report: dict, host: dict) -> None:
             if path.is_file() and path.name != "SHA256SUMS":
                 path.unlink()
     SEAL.mkdir(parents=True, exist_ok=True)
+    from workflow.scripts.seal_job import job_fields
+
     for row in report["rows"]:
         dest = SEAL / f"seed-{int(row['seed']):04d}"
         dest.mkdir(parents=True, exist_ok=True)
         (dest / "status.json").write_text(
             json.dumps(row, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        fields = job_fields(
+            anneal_commit=ANNEAL_COMMIT,
+            config_path=ROOT / "config" / "benchmarks.yaml",
+            seed=int(row["seed"]),
+            budget=BUDGET,
+            system="h2o6",
+            method="crest-fair",
+            mechanism="gfn2",
+            mem_mb=16000,
+            runtime_min=240,
+        )
+        (dest / "hw.json").write_text(
+            json.dumps(fields, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
     summary = {key: value for key, value in report.items() if key != "rows"}
     summary["max_total_calls"] = max(int(row["total_calls"]) for row in report["rows"])
@@ -492,6 +511,12 @@ def run_campaign() -> dict:
             for future in as_completed(pending):
                 seed = pending[future]
                 rows[seed] = future.result()
+                dest = SEAL / f"seed-{seed:04d}"
+                dest.mkdir(parents=True, exist_ok=True)
+                (dest / "status.json").write_text(
+                    json.dumps(rows[seed], indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
                 print(
                     f"seed {seed} total {rows[seed]['total_calls']} hit {int(rows[seed]['hit'])}",
                     flush=True,

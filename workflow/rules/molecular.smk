@@ -123,23 +123,71 @@ rule water_independent:
         " --hardware {output.hardware}"
 
 
+rule water_budget_extend:
+    input:
+        expand(
+            f"{RESULTS}/molecular/h2o6/independent/polish/ensemble-{{seed}}/status.json",
+            seed=[f"{seed:04d}" for seed in range(96, 192)],
+        ),
+        "workflow/scripts/water_budget_campaign.py",
+        f"{RESULTS}/water-env/bin/water_hexamer_fair",
+        f"{RESULTS}/water-env/bin/crest",
+    output:
+        expand(
+            f"{RESULTS}/molecular/h2o6/independent/polish-fair/ensemble-{{seed}}/status.json",
+            seed=[f"{seed:04d}" for seed in range(96, 192)],
+        ),
+    threads: 8
+    resources:
+        mem_mb=16000,
+        runtime=240,
+    shell:
+        "python -m workflow.scripts.water_budget_campaign --first 96 --count 96 --kinds fair"
+
+
 rule water_crest_fair:
     input:
         crest=f"{RESULTS}/water-env/bin/crest",
         polish=f"{RESULTS}/water-env/bin/water_hexamer_crest_fair",
         xyz="workflow/molecular/water-v10.xyz",
         script="workflow/scripts/water_crest_fair.py",
+        plain=expand(
+            f"{RESULTS}/molecular/h2o6/independent/crest/ensemble-{{seed}}/status.json",
+            seed=[f"{seed:04d}" for seed in range(192)],
+        ),
+        fair=expand(
+            f"{RESULTS}/molecular/h2o6/independent/polish-fair/ensemble-{{seed}}/status.json",
+            seed=[f"{seed:04d}" for seed in range(192)],
+        ),
     output:
         summary=f"{RESULTS}/molecular/h2o6/crest-fair/summary.json",
         sums=f"{RESULTS}/molecular/h2o6/crest-fair/SHA256SUMS",
         terminal=f"{RESULTS}/molecular/h2o6/crest-fair/TERMINAL_OK",
         provenance=f"{RESULTS}/molecular/h2o6/crest-fair/PROVENANCE",
         supplement=f"{RESULTS}/molecular/h2o6/crest-fair/PROVENANCE-supplement.json",
+    threads: 8
     resources:
         mem_mb=16000,
         runtime=240,
     shell:
         "python -m workflow.scripts.water_crest_fair"
+
+
+rule water_v45_summary:
+    input:
+        expand(
+            f"{RESULTS}/molecular/h2o6/independent/anneal/ensemble-{{seed}}/status.json",
+            seed=[f"{seed:04d}" for seed in range(192)],
+        ),
+        f"{RESULTS}/molecular/h2o6/crest-fair/summary.json",
+        "workflow/scripts/water_v45_summary.py",
+    output:
+        f"{RESULTS}/molecular/h2o6/v45-n192.json",
+    resources:
+        mem_mb=2000,
+        runtime=10,
+    shell:
+        "python -m workflow.scripts.water_v45_summary --summary {output}"
 
 
 rule water_budget:

@@ -20,8 +20,8 @@ rule competitor_cell:
         binary=lambda wildcards: (
             f"{RESULTS}/bin/GMIN"
             if wildcards.method == "gmin"
-            and wildcards.system == "lj75"
-            and 1 <= int(wildcards.seed) <= 200
+            else "workflow/scripts/competitor_v45.py"
+            if wildcards.method in {"ase_mh", "agox"}
             else "workflow/scripts/cells.py"
         ),
         data=lambda wildcards: (
@@ -61,3 +61,35 @@ rule competitor_cell:
             " --mem-mb {resources.mem_mb} --runtime-min {resources.runtime}"
             " {params.configs} {params.launch} > {log} 2>&1"
         )
+
+
+rule competitor_v45_summary:
+    input:
+        expand(
+            f"{RESULTS}/competitors/{{method}}/lj38/seed-{{seed}}/status.json",
+            method=["gmin", "ase_mh", "agox"],
+            seed=list(range(2000, 2072)),
+        ),
+        expand(
+            f"{RESULTS}/competitors/{{method}}/lj98/seed-{{seed}}/status.json",
+            method=["gmin", "ase_mh", "agox"],
+            seed=list(range(2000, 2048)),
+        ),
+        "workflow/scripts/competitor_v45_summary.py",
+    output:
+        summary=f"{RESULTS}/competitors/v45/summary.json",
+    resources:
+        mem_mb=2000,
+        runtime=30,
+    shell:
+        "python -m workflow.scripts.competitor_v45_summary --summary {output.summary}"
+
+
+rule competitor_v45_gaps:
+    output:
+        "provenance/v45/CANNOT-RUN.md",
+    resources:
+        mem_mb=500,
+        runtime=5,
+    shell:
+        "python -m workflow.scripts.competitor_v45_gaps --out {output}"

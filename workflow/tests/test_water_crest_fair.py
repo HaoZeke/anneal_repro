@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from workflow.scripts.water_crest_fair import _assert_rows, measure_reserve
+from workflow.scripts.water_crest_fair import COUNT, _assert_rows, measure_reserve
 
 
 def _probe(root: Path, seed: int, polish: int) -> None:
@@ -38,7 +38,7 @@ def test_reserve_is_the_maximum_uncharged_polish(tmp_path: Path) -> None:
 
 def test_a_row_above_4000_is_rejected() -> None:
     rows = []
-    for seed in range(96):
+    for seed in range(COUNT):
         rows.append(
             {
                 "seed": seed,

@@ -1,0 +1,31 @@
+{
+  "anneal_commit": "36086e988c5a71c156ffcbde152bf321a6f5ef25",
+  "budget": 4000,
+  "config_sha256": "060b60ecf64de53015228ae4fa6bc1471b257ad9c08abd9d12718237cde50c79",
+  "cpu_cores": 8,
+  "cpu_family": 6,
+  "cpu_model": "Intel(R) Xeon(R) Processor",
+  "cpu_model_id": "173",
+  "cpu_stepping": 1,
+  "cpu_vendor": "GenuineIntel",
+  "machine": "paper machine",
+  "machine_reason": "matched vendor, family, model, stepping, cores; memory_kib is not declared for the paper machine (host 49342768)",
+  "mechanism": "gfn2",
+  "mem_mb": 2000,
+  "memory_kib": 49342768,
+  "method": "water_crest",
+  "paper_machine": {
+    "cores": 8,
+    "family": 6,
+    "memory_kib": null,
+    "model": 173,
+    "stepping": 1,
+    "vendor": "GenuineIntel"
+  },
+  "runtime_min": 2880,
+  "seed": 120,
+  "slurm_job_id": "",
+  "slurm_partition": "",
+  "snakemake_version": "9.22.0",
+  "system": "h2o6"
+}

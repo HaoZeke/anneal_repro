@@ -133,6 +133,22 @@ def _run(seed: int, cwd: Path, env: dict[str, str]) -> dict[str, str]:
 def _write(path: Path, row: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(row, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    from workflow.scripts.seal_job import job_fields
+
+    fields = job_fields(
+        anneal_commit="36086e988c5a71c156ffcbde152bf321a6f5ef25",
+        config_path=ROOT / "config" / "benchmarks.yaml",
+        seed=int(row["seed"]),
+        budget=BUDGET,
+        system="h2o6",
+        method=str(row["arm"]),
+        mechanism="gfn2",
+        mem_mb=16000,
+        runtime_min=240,
+    )
+    (path.parent / "hw.json").write_text(
+        json.dumps(fields, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
 
 
 def _base_row(seed: int, arm: str, parsed: dict[str, str], binary: Path) -> dict:
@@ -346,13 +362,20 @@ def _worker(kind: str, seed: int) -> str:
         raise RuntimeError(f"{kind} seed {seed}\n{traceback.format_exc()}") from None
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--first", type=int, default=0)
+    parser.add_argument("--count", type=int, default=COUNT)
+    parser.add_argument("--kinds", default="fair,crest")
+    args = parser.parse_args(argv)
     if not BINARY.is_file():
         raise SystemExit(f"missing {BINARY}")
+    kinds = [item for item in args.kinds.split(",") if item]
+    seeds = range(args.first, args.first + args.count)
     workers = len(os.sched_getaffinity(0))
-    jobs = [("fair", seed) for seed in range(COUNT)] + [
-        ("crest", seed) for seed in range(COUNT)
-    ]
+    jobs = [(kind, seed) for kind in kinds for seed in seeds]
     failures = []
     with ProcessPoolExecutor(max_workers=workers) as pool:
         pending = {pool.submit(_worker, kind, seed): (kind, seed) for kind, seed in jobs}

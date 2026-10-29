@@ -218,6 +218,8 @@ def spec_for(config: dict, family: str, wildcards: dict) -> dict:
         return spec
     if family == "competitor":
         methods = {item["name"]: item for item in config["competitors"]["methods"]}
+        for name in config["competitors"].get("v45_methods", []):
+            methods.setdefault(name, {"name": name, "binary": "", "note": ""})
         method = methods[wildcards["method"]]
         seed = int(wildcards["seed"])
         system = wildcards["system"]
@@ -242,6 +244,10 @@ def spec_for(config: dict, family: str, wildcards: dict) -> dict:
                 launch_allowed=True,
                 closed_reason=None,
             )
+            return spec
+        v45 = _v45_cell(root, method["name"], system, seed)
+        if v45 is not None:
+            spec.update(v45)
             return spec
         spec.update(
             binary=method["binary"],
@@ -350,6 +356,51 @@ def spec_for(config: dict, family: str, wildcards: dict) -> dict:
     raise SystemExit(f"unknown family {family}")
 
 
+def _v45_cell(root: Path, method: str, system: str, seed: int) -> dict | None:
+    """LJ38 and LJ98 at the Table 5-6 caps. Other classes stay closed."""
+    table = {
+        "lj38": {
+            "n": 38,
+            "energy": -173.928427,
+            "budget": 400_000,
+            "first": 2000,
+            "count": 72,
+            "tag": "lj38-csm",
+            "data": "resources/campaigns/lj-v4/gmin-data/data38csm",
+        },
+        "lj98": {
+            "n": 98,
+            "energy": -543.665361,
+            "budget": 4_000_000,
+            "first": 2000,
+            "count": 48,
+            "tag": "lj98-sym",
+            "data": "resources/campaigns/lj-v4/gmin-data/data98",
+        },
+    }
+    if method not in {"gmin", "ase_mh", "agox"} or system not in table:
+        return None
+    block = table[system]
+    if not block["first"] <= seed < block["first"] + block["count"]:
+        return None
+    data = root / block["data"]
+    return {
+        "system": system,
+        "method": method,
+        "mechanism": "lj",
+        "seed": seed,
+        "budget": block["budget"],
+        "reference": block["energy"],
+        "n": block["n"],
+        "tag": block["tag"],
+        "data": str(data),
+        "runner": method,
+        "v45": True,
+        "launch_allowed": True,
+        "closed_reason": None,
+    }
+
+
 def command_for(family: str, spec: dict) -> list[str] | None:
     """Argv that a handoff already recorded. Unknown families do not get a guess."""
     binary = spec["binary"]
@@ -367,6 +418,20 @@ def command_for(family: str, spec: dict) -> list[str] | None:
         return [binary, "gfn2", "good_turing"]
     if family == "water_crest":
         return [binary, "water.xyz", "-T", "1"]
+    if family == "competitor" and spec.get("v45"):
+        script = Path(__file__).resolve().parent / "competitor_v45.py"
+        return [
+            sys.executable,
+            str(script),
+            spec["runner"],
+            spec["system"],
+            str(spec["seed"]),
+            str(spec["n"]),
+            str(spec["budget"]),
+            str(spec["reference"]),
+            spec.get("data", ""),
+            spec.get("tag", ""),
+        ]
     if family == "competitor" and spec.get("runner") == "gmin":
         script = Path(__file__).resolve().parents[1] / "lj_csm" / "gmin_run_one.py"
         return [
@@ -679,7 +744,33 @@ def main(argv: list[str] | None = None) -> int:
             tolerance=format(tolerance, "f"),
             binary_sha256=digest,
         )
-    if args.family == "competitor" and spec.get("runner") == "gmin":
+    if args.family == "competitor" and spec.get("v45"):
+        payload = json.loads(completed.stdout.decode("utf-8", errors="replace").strip().splitlines()[-1])
+        reference = Decimal(str(spec["reference"]))
+        tolerance = Decimal("0.001")
+        best = Decimal(str(payload["best_energy"]))
+        hit = best <= reference + tolerance
+        if hit != bool(payload["hit"]):
+            raise SystemExit("competitor hit flag disagrees with best<=reference+0.001")
+        digest = hashlib.sha256(Path(spec["binary"]).read_bytes()).hexdigest()
+        status.update(
+            best_energy=format(best, "f"),
+            calls=payload["calls_to_hit"],
+            calls_to_hit=payload["calls_to_hit"],
+            force_count=payload["force_count"],
+            hit=hit,
+            measurement=True,
+            runner_commit=_pin(),
+            status="produced-by-rule",
+            tolerance=format(tolerance, "f"),
+            binary_sha256=digest,
+            wall_seconds=payload["wall_seconds"],
+            notes=(
+                "v4.5 head-to-head cell. calls_to_hit is empty on a miss. "
+                "PAR-2 charges twice the cap on a miss."
+            ),
+        )
+    if args.family == "competitor" and spec.get("runner") == "gmin" and not spec.get("v45"):
         parsed = parse_gmin_row(completed.stdout.decode("utf-8", errors="replace"))
         reference = Decimal(str(spec["reference"]))
         tolerance = Decimal("0.001")

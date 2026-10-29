@@ -4,55 +4,55 @@
   "campaign": "crest-fair",
   "crest_engrad_cap": 3382,
   "hit_threshold": "0.784112",
-  "hits": 57,
+  "hits": 114,
   "max_total_calls": 3907,
-  "n": 96,
+  "n": 192,
   "paired": {
     "budget_fair_anneal_polish": {
-      "both_hit": 41,
+      "both_hit": 87,
       "difference": "crest-fair minus budget-fair anneal polish",
       "first_arm": "crest-fair",
-      "first_arm_only": 16,
-      "hit_rate_difference": -0.13541666666666666,
-      "mcnemar_exact_p": 0.07245426016254441,
-      "n": 96,
-      "neither_hit": 10,
+      "first_arm_only": 27,
+      "hit_rate_difference": -0.17708333333333334,
+      "mcnemar_exact_p": 0.0003740220149449215,
+      "n": 192,
+      "neither_hit": 17,
       "newcombe": "Newcombe 1998 method 10",
       "newcombe_95": [
-        -0.2643898611287552,
-        0.00019498321448715994
+        -0.2668190691637831,
+        -0.08314197902169908
       ],
       "newcombe_95_6": [
-        -0.26439,
-        0.000195
+        -0.266819,
+        -0.083142
       ],
-      "other_arm": "polish-fair",
-      "other_hits": 70,
+      "other_arm": "budget-fair anneal polish",
+      "other_hits": 148,
       "second_arm": "budget-fair anneal polish",
-      "second_arm_only": 29
+      "second_arm_only": 61
     },
     "plain_crest": {
-      "both_hit": 28,
+      "both_hit": 55,
       "difference": "crest-fair minus plain CREST",
       "first_arm": "crest-fair",
-      "first_arm_only": 29,
-      "hit_rate_difference": 0.0625,
-      "mcnemar_exact_p": 0.48845566937989204,
-      "n": 96,
-      "neither_hit": 16,
+      "first_arm_only": 59,
+      "hit_rate_difference": 0.08854166666666667,
+      "mcnemar_exact_p": 0.11091834966064046,
+      "n": 192,
+      "neither_hit": 36,
       "newcombe": "Newcombe 1998 method 10",
       "newcombe_95": [
-        -0.08319216966154463,
-        0.2046761996398912
+        -0.013554955836481655,
+        0.1881378705903064
       ],
       "newcombe_95_6": [
-        -0.083192,
-        0.204676
+        -0.013555,
+        0.188138
       ],
-      "other_arm": "crest",
-      "other_hits": 51,
+      "other_arm": "plain CREST",
+      "other_hits": 97,
       "second_arm": "plain CREST",
-      "second_arm_only": 23
+      "second_arm_only": 42
     }
   },
   "reserve": {
@@ -64,7 +64,7 @@
     "source_line": 20
   },
   "role": "paper",
-  "wall_median_budget_fair_anneal_polish_s": "15.4459795",
-  "wall_median_plain_crest_s": "13.910194",
-  "wall_median_s": "11.941676"
+  "wall_median_budget_fair_anneal_polish_s": "16.4982755",
+  "wall_median_plain_crest_s": "14.0566815",
+  "wall_median_s": "12.0543695"
 }

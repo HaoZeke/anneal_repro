@@ -1,0 +1,22 @@
+{
+  "anneal_commit": "36086e988c5a71c156ffcbde152bf321a6f5ef25",
+  "arm": "crest-fair",
+  "best_energy": "-829.8365310009606",
+  "best_frame": 3,
+  "budget": 4000,
+  "crest_calls": 3382,
+  "crest_engrad_cap": 3382,
+  "crest_wall_seconds": "11.204761",
+  "external_polish": "lbfgs",
+  "force_count": 3484,
+  "hit": true,
+  "isomer_gate_A": "0.784112",
+  "polish_calls": 102,
+  "polish_reserve": 618,
+  "polish_wall_seconds": "0.520098",
+  "search_calls": 0,
+  "seed": 161,
+  "total_calls": 3484,
+  "wall_seconds": "11.724859",
+  "within_budget": 1
+}

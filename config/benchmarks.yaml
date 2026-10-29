@@ -205,12 +205,13 @@ molecular:
   paper_system: h2o6
   water_xyz: workflow/molecular/water-v10.xyz
   isomer_dir: workflow/molecular/isomers/gfn2
-  # independent: default and polish seeds 0-95, one search each, both paired
+  # independent: default and polish seeds 0-191, one search each, both paired
   # with CREST run i. polish-fair charges the post-step against 4000.
   # crest-polished runs CREST's best frame through the same polish.
   # v7: three windows that repeat seeds 0-31. That design is a legacy check.
+  # Seeds 0-95 are the sealed v4.4 sample. Seeds 96-191 are the v4.5 extension.
   water_campaign: independent
-  independent_count: 96
+  independent_count: 192
   seed_first: 0
   ensemble_count: 32
   budget: 4000
@@ -278,10 +279,14 @@ competitors:
   seed_count: 8
   budget: 400000
   systems: [lj38, lj75]
+  # v4.5 head-to-head cells. These names widen competitor_cell wildcards.
+  # They are not added to competitor_seal_paths, which stays the closed matrix.
+  v45_methods: [ase_mh, agox]
+  v45_systems: [lj98]
   methods:
     - name: gmin
       binary: ""
-      note: "GMIN LJ75 starts 1-200 run through competitor_cell. Other GMIN systems and the other methods stay closed."
+      note: "GMIN LJ75 starts 1-200 run through competitor_cell. LJ38 and LJ98 at the Table 5-6 caps run through the same rule. Sutton-Chen, PBE, PET-MAD, and water heptamer have no GMIN potential interface."
     - name: csa
       binary: ""
       note: "anneal exposes csa_cluster from the LJ examples. No built CLI is in this tree."
