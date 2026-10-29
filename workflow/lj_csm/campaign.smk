@@ -237,7 +237,7 @@ rule gmin_start:
         paper_cpu_model=PAPER_CPU,
     shell:
         """
-        test -x /tmp/gmin-2014/wales/GMIN/bin/GMIN
+        test -x "<tmp>/gmin-2014/wales/GMIN/bin/GMIN"
         python3 -m workflow.lj_csm.run_gmin_start \
             --script {input.script} \
             --tag {params.tag} \

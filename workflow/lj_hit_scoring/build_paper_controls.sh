@@ -29,9 +29,9 @@ fi
 export PATH="$(dirname "$cargo_bin"):${PATH:-}"
 export RUSTUP_HOME="${RUSTUP_HOME:-/usr/local/rustup}"
 export CARGO_HOME="${CARGO_HOME:-/usr/local/cargo}"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/lj-hit-scoring-target}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-<tmp>/lj-hit-scoring-target}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-build=${LJ_HIT_SRC:-/tmp/lj-hit-scoring-src}
+build=${LJ_HIT_SRC:-"<tmp>/lj-hit-scoring-src"}
 rm -rf "$build"
 mkdir -p "$build"
 tar -C "$root/anneal" --exclude target --exclude .git -cf - . | tar -C "$build" -xf -

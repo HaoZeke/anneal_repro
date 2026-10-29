@@ -43,10 +43,10 @@ export PATH="$(dirname "$cargo_bin"):/usr/bin:${PATH:-}"
 export CC=/usr/bin/gcc
 gfortran_lib=$(cd "$(dirname "$GFORTRAN")/../lib" && pwd)
 export LIBRARY_PATH="/usr/lib/x86_64-linux-gnu:${gfortran_lib}"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/water-66-target}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-<tmp>/water-66-target}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 export IRA_LIB_DIR="$dest/lib"
-build=${WATER_66_SRC:-/tmp/water-66-rule-src}
+build=${WATER_66_SRC:-"<tmp>/water-66-rule-src"}
 rm -rf "$build"
 mkdir -p "$build"
 tar -C "$root/anneal" --exclude target --exclude .git -cf - . | tar -C "$build" -xf -

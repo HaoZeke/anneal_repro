@@ -19,12 +19,12 @@ if [ "$got" != "$expected" ]; then
   echo "optbench tarball sha256 $got" >&2
   exit 2
 fi
-src=/tmp/gmin-27058/wales/GMIN/source
-binary=/tmp/gmin-27058/wales/GMIN/bin/GMIN
+src="<tmp>/gmin-27058/wales/GMIN/source"
+binary="<tmp>/gmin-27058/wales/GMIN/bin/GMIN"
 if [ ! -x "$binary" ]; then
-  rm -rf /tmp/gmin-27058
-  mkdir -p /tmp/gmin-27058
-  tar -xjf "$tarball" -C /tmp/gmin-27058
+  rm -rf "<tmp>/gmin-27058"
+  mkdir -p "<tmp>/gmin-27058"
+  tar -xjf "$tarball" -C "<tmp>/gmin-27058"
   python3 - "$src" << 'PY'
 from pathlib import Path
 import sys

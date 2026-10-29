@@ -15,8 +15,8 @@ from pathlib import Path
 
 REFS = {38: -173.928427, 55: -279.248470, 75: -397.492331, 98: -543.665361, 150: -893.310258}
 TOL = 0.001
-GMIN = "/tmp/gmin-2014/wales/GMIN/bin/GMIN"
-ROOT = Path("/tmp/gmin-work")
+GMIN = "<tmp>/gmin-2014/wales/GMIN/bin/GMIN"
+ROOT = Path("<tmp>/gmin-work")
 
 
 def coords_from(spec: str, dest: Path) -> None:

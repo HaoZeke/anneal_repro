@@ -157,8 +157,8 @@ campaigns:
     - '{budget}'
     - '{datafile}'
     - '{coordspec}'
-    binary: /tmp/gmin-2014/wales/GMIN/bin/GMIN
-    work_root: /tmp/gmin-work
+    binary: <tmp>/gmin-2014/wales/GMIN/bin/GMIN
+    work_root: <tmp>/gmin-work
     env:
       OMP_NUM_THREADS: '1'
 - id: v4_gmin_lj38_sym

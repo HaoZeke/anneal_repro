@@ -34,7 +34,7 @@ def _env(seed: int, out_path: Path) -> dict[str, str]:
     env["PAPER_ONE_SEED"] = str(seed)
     env["PAPER_OUT"] = str(out_path)
     env.pop("PAPER_SMOKE", None)
-    git_dir = Path(env.get("ANNEAL_GIT_DIR", "/tmp/anneal-66/.git"))
+    git_dir = Path(env.get("ANNEAL_GIT_DIR", "<tmp>/anneal-66/.git"))
     if git_dir.is_dir():
         env["GIT_DIR"] = str(git_dir)
     return env

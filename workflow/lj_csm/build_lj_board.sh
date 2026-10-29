@@ -32,12 +32,12 @@ fi
 export PATH="$(dirname "$cargo_bin"):${PATH:-}"
 export RUSTUP_HOME="${RUSTUP_HOME:-/usr/local/rustup}"
 export CARGO_HOME="${CARGO_HOME:-/usr/local/cargo}"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/lj-csm-target}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-<tmp>/lj-csm-target}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-build=/tmp/lj-csm-build/anneal
+build="<tmp>/lj-csm-build/anneal"
 if [ ! -f "$build/examples/lj_board.rs" ] || ! cmp -s "$root/workflow/lj_csm/lj_board.rs" "$build/examples/lj_board.rs"; then
-  rm -rf /tmp/lj-csm-build
-  mkdir -p /tmp/lj-csm-build
+  rm -rf "<tmp>/lj-csm-build"
+  mkdir -p "<tmp>/lj-csm-build"
   python3 - "$root" "$build" << 'PY'
 import shutil, sys
 from pathlib import Path

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from workflow.lj_csm.hardware import write_hw
 
-ROOT = Path("/tmp/gmin-work")
+ROOT = Path("<tmp>/gmin-work")
 HEADER = (
     "index,n,tag,budget,best,hit,force_count,force_to_hit,wall_seconds,"
     "reference,tolerance,path,quenches,return_code,machine_class"
