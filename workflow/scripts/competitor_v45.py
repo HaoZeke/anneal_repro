@@ -112,7 +112,7 @@ def _ase_calculator(counter: LennardJones):
     return _Wrap()
 
 
-def run_ase_mh(n: int, seed: int, budget: int, reference: float) -> dict:
+def run_ase_mh(n: int, seed: int, budget: int, reference: float, system: str = "") -> dict:
     from ase import Atoms
     from ase.optimize.minimahopping import MinimaHopping
 
@@ -120,17 +120,24 @@ def run_ase_mh(n: int, seed: int, budget: int, reference: float) -> dict:
     atoms = Atoms(numbers=[1] * n, positions=random_cluster(n, seed))
     atoms.set_masses([1.0] * n)
     atoms.calc = _ase_calculator(counter)
-    log_path = ROOT / "results" / "raw" / "competitors" / "ase_mh" / f"{seed}.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    label = system or str(n)
+    work = ROOT / "results" / "raw" / "competitors" / "ase_mh" / label / str(seed)
+    work.mkdir(parents=True, exist_ok=True)
+    log_path = work / "hop.log"
     if log_path.exists():
         log_path.unlink()
-    hop = MinimaHopping(atoms, T0=0.8, Ediff0=0.5, fmax=0.01, logfile=str(log_path))
+    previous = os.getcwd()
+    os.chdir(work)
     started = time.perf_counter()
     try:
-        with contextlib.redirect_stdout(sys.stderr):
-            hop(totalsteps=budget)
-    except (BudgetExhausted, HitReached):
-        pass
+        hop = MinimaHopping(atoms, T0=0.8, Ediff0=0.5, fmax=0.01, logfile=str(log_path))
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                hop(totalsteps=budget)
+        except (BudgetExhausted, HitReached):
+            pass
+    finally:
+        os.chdir(previous)
     wall = time.perf_counter() - started
     return _row("ase_mh", seed, n, budget, reference, counter, wall)
 
@@ -144,14 +151,15 @@ def _enable_agox() -> None:
     constraints.slice2enlist = slice2enlist
 
 
-def run_agox(n: int, seed: int, budget: int, reference: float) -> dict:
+def run_agox(n: int, seed: int, budget: int, reference: float, system: str = "") -> dict:
     _enable_agox()
     from agox.algorithms import BasinHopping, BasinHoppingConfig
     from agox.algorithms.config import ProblemConfig, RunConfig
     from ase import Atoms
 
     counter = LennardJones(budget, reference)
-    work = ROOT / "results" / "raw" / "competitors" / "agox" / str(seed)
+    label = system or str(n)
+    work = ROOT / "results" / "raw" / "competitors" / "agox" / label / str(seed)
     work.mkdir(parents=True, exist_ok=True)
     template = Atoms(cell=[40.0, 40.0, 40.0], pbc=False)
     problem = ProblemConfig(
@@ -254,6 +262,242 @@ def run_gmin(n: int, seed: int, budget: int, reference: float, datafile: str, ta
     }
 
 
+WATER_CELL_A = 40.0
+PYSCF_VERSION = "2.14.0"
+PET_MAD_VERSION = "1.4.4"
+PET_MAD_CHECKPOINT = "1.0.2"
+_ISOLATED_WATER = np.array(
+    [
+        [0.0, 0.0, 0.0],
+        [0.7572, 0.5865, 0.0],
+        [-0.7572, 0.5865, 0.0],
+    ],
+    dtype=float,
+)
+
+
+def _require_package(distribution: str, version: str) -> None:
+    import importlib.metadata as metadata
+
+    got = metadata.version(distribution)
+    if got != version:
+        raise SystemExit(f"{distribution} {got} is not the pinned {version}")
+
+
+def water_start(seed: int) -> np.ndarray:
+    """Six rigid monomers inside the 40 A cell. The seed is the paper seed."""
+    rng = np.random.default_rng(seed)
+    placed: list[np.ndarray] = []
+    oxygens: list[np.ndarray] = []
+    for _monomer in range(6):
+        center = None
+        for _draw in range(100000):
+            trial = rng.uniform(-8.0, 8.0, size=3)
+            if all(float(np.linalg.norm(trial - other)) >= 2.4 for other in oxygens):
+                center = trial
+                break
+        if center is None:
+            raise SystemExit(f"could not place six water monomers for seed {seed}")
+        axis = rng.normal(size=3)
+        axis = axis / np.linalg.norm(axis)
+        angle = float(rng.uniform(0.0, 2.0 * np.pi))
+        cross = np.array(
+            [
+                [0.0, -axis[2], axis[1]],
+                [axis[2], 0.0, -axis[0]],
+                [-axis[1], axis[0], 0.0],
+            ]
+        )
+        rotation = (
+            np.eye(3) * np.cos(angle)
+            + np.sin(angle) * cross
+            + (1.0 - np.cos(angle)) * np.outer(axis, axis)
+        )
+        placed.append(_ISOLATED_WATER @ rotation.T + center)
+        oxygens.append(center)
+    return np.vstack(placed)
+
+
+def _pyscf_energy_forces(atoms) -> tuple[float, np.ndarray]:
+    """PySCF 2.14.0 RKS, PBE/6-31G*, grid level 3. Energy eV, forces eV/A."""
+    _require_package("pyscf", PYSCF_VERSION)
+    from ase.units import Bohr, Hartree
+    from pyscf import dft, gto
+
+    labels = [
+        f"{sym} {x:.10f} {y:.10f} {z:.10f}"
+        for sym, (x, y, z) in zip(atoms.get_chemical_symbols(), atoms.get_positions())
+    ]
+    molecule = gto.M(
+        atom="; ".join(labels),
+        basis="6-31g*",
+        unit="Angstrom",
+        charge=0,
+        spin=0,
+        verbose=0,
+    )
+    mf = dft.RKS(molecule)
+    mf.xc = "PBE"
+    mf.grids.level = 3
+    energy = float(mf.kernel())
+    gradient = np.asarray(mf.nuc_grad_method().kernel(), dtype=float)
+    return energy * Hartree, -gradient * (Hartree / Bohr)
+
+
+def _pet_calculator():
+    _require_package("pet-mad", PET_MAD_VERSION)
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    import torch
+    from pet_mad.calculator import PETMADCalculator
+
+    torch.set_num_threads(1)
+    return PETMADCalculator(version=PET_MAD_CHECKPOINT, device="cpu")
+
+
+def _counting_inner(inner, counter: LennardJones):
+    from ase.calculators.calculator import Calculator, all_changes
+
+    class _Wrap(Calculator):
+        implemented_properties = ["energy", "forces"]
+
+        def calculate(self, atoms=None, properties=None, system_changes=all_changes):
+            Calculator.calculate(self, atoms, properties, system_changes)
+            if counter.calls >= counter.cap:
+                raise BudgetExhausted
+            inner.calculate(atoms, properties, system_changes)
+            energy = float(inner.results["energy"])
+            forces = np.asarray(inner.results["forces"], dtype=float)
+            counter.calls += 1
+            if energy < counter.best:
+                counter.best = energy
+            if counter.calls_to_hit is None and energy <= counter.reference + TOL:
+                counter.calls_to_hit = counter.calls
+                counter.results = {"energy": energy, "forces": forces}
+                raise HitReached
+            counter.results = {"energy": energy, "forces": forces}
+            self.results = {"energy": energy, "forces": forces}
+
+    return _Wrap()
+
+
+def _counting_pyscf(counter: LennardJones):
+    from ase.calculators.calculator import Calculator, all_changes
+
+    class _Wrap(Calculator):
+        implemented_properties = ["energy", "forces"]
+
+        def calculate(self, atoms=None, properties=None, system_changes=all_changes):
+            Calculator.calculate(self, atoms, properties, system_changes)
+            if counter.calls >= counter.cap:
+                raise BudgetExhausted
+            energy, forces = _pyscf_energy_forces(atoms)
+            counter.calls += 1
+            if energy < counter.best:
+                counter.best = energy
+            if counter.calls_to_hit is None and energy <= counter.reference + TOL:
+                counter.calls_to_hit = counter.calls
+                raise HitReached
+            self.results = {"energy": energy, "forces": forces}
+
+    return _Wrap()
+
+
+def run_water(method: str, system: str, seed: int, budget: int, reference: float) -> dict:
+    from ase import Atoms
+    from ase.optimize.minimahopping import MinimaHopping
+
+    counter = LennardJones(budget, reference)
+    positions = water_start(seed)
+    symbols = ["O", "H", "H"] * 6
+    if system == "h2o6_pbe":
+        calculator = _counting_pyscf(counter)
+    elif system == "h2o6_petmad":
+        calculator = _counting_inner(_pet_calculator(), counter)
+    else:
+        raise SystemExit(f"unknown water system {system}")
+    atoms = Atoms(
+        symbols=symbols,
+        positions=positions,
+        cell=[WATER_CELL_A, WATER_CELL_A, WATER_CELL_A],
+        pbc=False,
+    )
+    atoms.calc = calculator
+    started = time.perf_counter()
+    if method == "ase_mh":
+        from ase.optimize.minimahopping import ComparePositions
+
+        work = ROOT / "results" / "raw" / "competitors" / "ase_mh" / system / str(seed)
+        work.mkdir(parents=True, exist_ok=True)
+        log_path = work / "hop.log"
+        if log_path.exists():
+            log_path.unlink()
+
+        def _match_symbols(self, atoms1, atoms2):
+            """ASE 3.29 deletes np.nan when a symbol has no partner."""
+            atoms2 = atoms2.copy()
+            atoms2.set_constraint()
+            dmax = 0.0
+            for atom1 in atoms1:
+                best_index = None
+                best_distance = float("inf")
+                for index, atom2 in enumerate(atoms2):
+                    if atom2.symbol != atom1.symbol:
+                        continue
+                    distance = float(np.linalg.norm(atom1.position - atom2.position))
+                    if distance < best_distance:
+                        best_index = index
+                        best_distance = distance
+                if best_index is None:
+                    return float("inf")
+                if best_distance > dmax:
+                    dmax = best_distance
+                del atoms2[int(best_index)]
+            return dmax
+
+        ComparePositions._indistinguishable_compare = _match_symbols
+        previous = os.getcwd()
+        os.chdir(work)
+        try:
+            hop = MinimaHopping(atoms, T0=0.8, Ediff0=0.5, fmax=0.05, logfile=str(log_path))
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    hop(totalsteps=budget)
+            except (BudgetExhausted, HitReached):
+                pass
+        finally:
+            os.chdir(previous)
+    elif method == "agox":
+        _enable_agox()
+        from agox.algorithms import BasinHopping, BasinHoppingConfig
+        from agox.algorithms.config import ProblemConfig, RunConfig
+
+        work = ROOT / "results" / "raw" / "competitors" / "agox" / system / str(seed)
+        work.mkdir(parents=True, exist_ok=True)
+        template = Atoms(cell=[WATER_CELL_A, WATER_CELL_A, WATER_CELL_A], pbc=False)
+        problem = ProblemConfig(
+            template=template,
+            symbols="O6H12",
+            calculator=calculator,
+            confinement_cell=np.eye(3) * 16.0,
+            confinement_corner=np.array([12.0, 12.0, 12.0]),
+        )
+        run = RunConfig(seed=seed, path=work, cpu_count=1, ray_tmp_dir=work)
+        search = BasinHopping(BasinHoppingConfig(), problem, run)
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                search.run(budget)
+        except (BudgetExhausted, HitReached):
+            pass
+        if counter.calls == 0:
+            raise SystemExit("AGOX returned without a force evaluation")
+    else:
+        raise SystemExit(f"unknown method {method}")
+    wall = time.perf_counter() - started
+    row = _row(method, seed, 18, budget, reference, counter, wall)
+    row["calculator"] = system
+    return row
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     method, system, seed_s, n_s, budget_s, reference_s, datafile, tag = args
@@ -261,12 +505,14 @@ def main(argv: list[str] | None = None) -> int:
     n = int(n_s)
     budget = int(budget_s)
     reference = float(reference_s)
-    if method == "gmin":
+    if system.startswith("h2o6_") and method in {"ase_mh", "agox"}:
+        row = run_water(method, system, seed, budget, reference)
+    elif method == "gmin":
         row = run_gmin(n, seed, budget, reference, datafile, tag)
     elif method == "ase_mh":
-        row = run_ase_mh(n, seed, budget, reference)
+        row = run_ase_mh(n, seed, budget, reference, system)
     elif method == "agox":
-        row = run_agox(n, seed, budget, reference)
+        row = run_agox(n, seed, budget, reference, system)
     else:
         raise SystemExit(f"unknown method {method}")
     row["system"] = system

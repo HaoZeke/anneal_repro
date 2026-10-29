@@ -1,0 +1,27 @@
+{
+  "arms": [
+    {
+      "budget": 4000,
+      "call_par2": "8000",
+      "hits": 0,
+      "method": "ase_mh",
+      "n": 32,
+      "seed_first": 0,
+      "system": "h2o6_petmad",
+      "wall_median_s": "151.2853525"
+    },
+    {
+      "budget": 4000,
+      "call_par2": "3300.5625",
+      "hits": 24,
+      "method": "agox",
+      "n": 32,
+      "seed_first": 0,
+      "system": "h2o6_petmad",
+      "wall_median_s": "410.3220795"
+    }
+  ],
+  "par2": "calls to first hit, or twice the cap on a miss",
+  "rule": "competitor_cell",
+  "tolerance": "0.001"
+}

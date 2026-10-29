@@ -11,7 +11,7 @@ from pathlib import Path
 from workflow.scripts.water_v7_summary import even_median_decimal
 
 ROOT = Path(__file__).resolve().parents[2]
-ARMS = (
+LJ_ARMS = (
     ("gmin", "lj38", 2000, 72, 400_000),
     ("ase_mh", "lj38", 2000, 72, 400_000),
     ("agox", "lj38", 2000, 72, 400_000),
@@ -19,6 +19,14 @@ ARMS = (
     ("ase_mh", "lj98", 2000, 48, 4_000_000),
     ("agox", "lj98", 2000, 48, 4_000_000),
 )
+WATER_ARMS = (
+    ("ase_mh", "h2o6_pbe", 0, 32, 4_000),
+    ("agox", "h2o6_pbe", 0, 32, 4_000),
+    ("ase_mh", "h2o6_petmad", 0, 32, 4_000),
+    ("agox", "h2o6_petmad", 0, 32, 4_000),
+)
+# Default summary is the Lennard-Jones head-to-head. Water is selected by system.
+ARMS = LJ_ARMS
 
 
 def _load(path: Path) -> dict:
@@ -61,9 +69,22 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--summary", type=Path, required=True)
     parser.add_argument("--method", action="append", default=[])
+    parser.add_argument("--system", action="append", default=[])
     args = parser.parse_args()
     chosen = set(args.method)
-    arms = [item for item in ARMS if not chosen or item[0] in chosen]
+    systems = set(args.system)
+    catalog = LJ_ARMS + WATER_ARMS
+    arms = []
+    for item in catalog:
+        if chosen and item[0] not in chosen:
+            continue
+        if systems:
+            if item[1] in systems:
+                arms.append(item)
+        elif item[1] in {"lj38", "lj98"}:
+            arms.append(item)
+    if not arms:
+        raise SystemExit("no competitor arms matched the requested method and system")
     report = {
         "arms": [_arm(*item) for item in arms],
         "par2": "calls to first hit, or twice the cap on a miss",

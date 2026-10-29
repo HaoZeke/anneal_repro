@@ -377,6 +377,24 @@ def _v45_cell(root: Path, method: str, system: str, seed: int) -> dict | None:
             "tag": "lj98-sym",
             "data": "resources/campaigns/lj-v4/gmin-data/data98",
         },
+        "h2o6_pbe": {
+            "n": 18,
+            "budget": 4_000,
+            "first": 0,
+            "count": 32,
+            "tag": "pyscf-pbe",
+            "data": "workflow/molecular/isomers/gfn2",
+            "water": True,
+        },
+        "h2o6_petmad": {
+            "n": 18,
+            "budget": 4_000,
+            "first": 0,
+            "count": 32,
+            "tag": "pet-mad",
+            "data": "workflow/molecular/isomers/gfn2",
+            "water": True,
+        },
     }
     if method not in {"gmin", "ase_mh", "agox"} or system not in table:
         return None
@@ -384,13 +402,23 @@ def _v45_cell(root: Path, method: str, system: str, seed: int) -> dict | None:
     if not block["first"] <= seed < block["first"] + block["count"]:
         return None
     data = root / block["data"]
+    if block.get("water"):
+        if method == "gmin":
+            return None
+        ref_path = root / "provenance" / "v45" / "water-references.json"
+        document = json.loads(ref_path.read_text(encoding="utf-8"))
+        energy = float(document[system]["reference"])
+        mechanism = block["tag"]
+    else:
+        energy = block["energy"]
+        mechanism = "lj"
     return {
         "system": system,
         "method": method,
-        "mechanism": "lj",
+        "mechanism": mechanism,
         "seed": seed,
         "budget": block["budget"],
-        "reference": block["energy"],
+        "reference": energy,
         "n": block["n"],
         "tag": block["tag"],
         "data": str(data),

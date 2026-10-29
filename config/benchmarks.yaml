@@ -282,7 +282,7 @@ competitors:
   # v4.5 head-to-head cells. These names widen competitor_cell wildcards.
   # They are not added to competitor_seal_paths, which stays the closed matrix.
   v45_methods: [ase_mh, agox]
-  v45_systems: [lj98]
+  v45_systems: [lj98, h2o6_pbe, h2o6_petmad]
   methods:
     - name: gmin
       binary: ""

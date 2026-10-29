@@ -4,7 +4,7 @@
 #         --configfile config/lj_csm.yaml
 #
 # Each seed is one process and one thread, through cluster_search::search
-# (lj_board) or through Saddle's GMIN script. Raw rows stay under results/
+# (lj_board) or through workflow/lj_csm/gmin_run_one.py. Raw rows stay under results/
 # and are zstd-compressed there. The sealed directory is what is committed.
 
 

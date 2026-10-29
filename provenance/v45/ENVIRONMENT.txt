@@ -1,0 +1,9 @@
+agox=3.11.1
+ase=3.29.0
+pet-mad=1.4.4
+pet-mad-checkpoint=1.0.2
+pyscf=2.14.0
+pyscf-basis=6-31g*
+pyscf-grid-level=3
+pyscf-xc=PBE
+water-cell-A=40

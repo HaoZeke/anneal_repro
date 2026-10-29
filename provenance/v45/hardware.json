@@ -1,0 +1,33 @@
+{
+  "bogomips": 5400.0,
+  "cores": 8,
+  "cpu_family": 6,
+  "cpu_model": 173,
+  "cpu_model_name": "Intel(R) Xeon(R) Processor",
+  "cpu_stepping": 1,
+  "cpu_vendor": "GenuineIntel",
+  "hypervisor": "KVM",
+  "machine_class": "paper machine",
+  "machine_reason": "matched vendor, family, model, stepping, cores; memory_kib is not declared for the paper machine (host 49342768)",
+  "memory_kib": 49342768,
+  "packages": {
+    "agox": "3.11.1",
+    "ase": "3.29.0",
+    "pet-mad": "1.4.4",
+    "pet-mad-checkpoint": "1.0.2",
+    "pyscf": "2.14.0",
+    "pyscf-basis": "6-31g*",
+    "pyscf-grid-level": "3",
+    "pyscf-xc": "PBE",
+    "water-cell-A": "40"
+  },
+  "paper_cpu_model": 173,
+  "paper_machine": {
+    "cores": 8,
+    "family": 6,
+    "memory_kib": null,
+    "model": 173,
+    "stepping": 1,
+    "vendor": "GenuineIntel"
+  }
+}

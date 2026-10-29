@@ -1,0 +1,22 @@
+{
+  "h2o6_pbe": {
+    "isomers_eV": {
+      "book": "-12464.002244",
+      "cage": "-12464.104958",
+      "prism": "-12464.158919"
+    },
+    "note": "Lowest single-point energy of prism, cage, and book. The files are GFN2 reoptimizations, not minima of this calculator. Hit tolerance is 0.001 eV.",
+    "reference": "-12464.158919",
+    "source": "workflow/molecular/isomers/gfn2"
+  },
+  "h2o6_petmad": {
+    "isomers_eV": {
+      "book": "-88.712387",
+      "cage": "-88.571304",
+      "prism": "-88.542686"
+    },
+    "note": "Lowest single-point energy of prism, cage, and book. The files are GFN2 reoptimizations, not minima of this calculator. Hit tolerance is 0.001 eV.",
+    "reference": "-88.712387",
+    "source": "workflow/molecular/isomers/gfn2"
+  }
+}
