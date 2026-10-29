@@ -1,0 +1,258 @@
+{
+  "additive": true,
+  "rule": "water_budget",
+  "seal": "results/molecular/h2o6/independent-budget.json",
+  "sealed_files_unchanged": true,
+  "engine": {
+    "tblite": {
+      "api_version": {
+        "value": "700",
+        "source": {
+          "file": "results/raw/cells/water/h2o6/independent/crest-polished/13/stderr.txt",
+          "line": 1
+        }
+      },
+      "source_commit": {
+        "value": "fa8a4416e8fe093d0075bc10ac875494c2a449a9",
+        "source": {
+          "file": "results/raw/cells/water/h2o6/independent/crest-polished/13/stderr.txt",
+          "line": 2
+        }
+      },
+      "library": {
+        "value": "/tmp/water-env/lib/x86_64-linux-gnu/libtblite.so.0.7.0",
+        "source": {
+          "file": "results/raw/cells/water/h2o6/independent/crest-polished/13/stderr.txt",
+          "line": 3
+        }
+      },
+      "library_sha256": {
+        "value": "4dd0beb53f86a0a00e9e99ef352ce9a0651e3da32999a6de98ae8e84040e0879",
+        "source": {
+          "file": "results/water-env/ENVIRONMENT.txt",
+          "line": 48
+        }
+      },
+      "scope": "The same three stderr lines are on all 96 crest-polished logs and all 36 polish-fair logs."
+    },
+    "xtb": {
+      "version": {
+        "value": null,
+        "recovered": false,
+        "reason": "No xtb version string is in the run logs, the provenance files, or pixi.lock. The log names an rgpot loader and sets build_identity to null."
+      },
+      "loader_path": {
+        "value": "/workspace/results/water-env/lib/libxtb_engine.so",
+        "source": {
+          "file": "results/raw/cells/water/h2o6/independent/crest-polished/13/stdout.txt",
+          "line": 1
+        }
+      },
+      "build_identity": {
+        "value": null,
+        "source": {
+          "file": "results/raw/cells/water/h2o6/independent/crest-polished/13/stdout.txt",
+          "line": 2
+        }
+      },
+      "loader_sha256": {
+        "value": "f3cea9063a2420b30e844ae50cec4b5c4bd23ee34ad618c209e0056ef1097ad9",
+        "source": {
+          "file": "results/water-env/ENVIRONMENT.txt",
+          "line": 49
+        }
+      }
+    },
+    "crest": {
+      "version": {
+        "value": "3.0.2",
+        "source": {
+          "file": "results/raw/cells/water/h2o6/independent/crest/0/stdout.txt",
+          "line": 12
+        }
+      },
+      "commit_as_printed": {
+        "value": "af7eb99",
+        "source": {
+          "file": "results/raw/cells/water/h2o6/independent/crest/0/stdout.txt",
+          "line": 13
+        }
+      },
+      "commit_full": {
+        "value": "af7eb9927e2b36e24b14055f9eba3bea5be0014e",
+        "source": {
+          "file": "results/water-env/ENVIRONMENT.txt",
+          "line": 13
+        }
+      },
+      "level": {
+        "value": "xTB calculation via tblite lib, GFN2-xTB level",
+        "source": {
+          "file": "results/raw/cells/water/h2o6/independent/crest/0/stdout.txt",
+          "lines": [60, 61]
+        }
+      }
+    },
+    "pixi_lock": {
+      "value": null,
+      "recovered": false,
+      "reason": "pixi.lock has no tblite or xtb package."
+    }
+  },
+  "hit_threshold": {
+    "name": "isomer_gate_A",
+    "value": "0.784112",
+    "source": {
+      "file": "results/raw/cells/water/h2o6/independent/crest-polished/13/stdout.txt",
+      "line": 22
+    },
+    "reason": {
+      "value": "half the minimum inter-reference IRA RMSD",
+      "source": {
+        "file": "results/raw/cells/water/h2o6/independent/crest-polished/13/stdout.txt",
+        "line": 24
+      }
+    },
+    "scope": "Seed 13 is the run whose total is 4618. The numeric half-minimum is not recomputed in these logs."
+  },
+  "host": {
+    "cpu_model": {
+      "value": 173,
+      "source": {
+        "file": "results/molecular/h2o6/independent-budget-hardware.json",
+        "line": 4
+      }
+    },
+    "cpu_model_name": {
+      "value": "Intel(R) Xeon(R) Processor",
+      "source": {
+        "file": "results/molecular/h2o6/independent-budget-hardware.json",
+        "line": 5
+      }
+    },
+    "cores": {
+      "value": 8,
+      "source": {
+        "file": "results/molecular/h2o6/independent-budget-hardware.json",
+        "line": 3
+      }
+    },
+    "memory_kib": {
+      "value": 49342768,
+      "source": {
+        "file": "results/molecular/h2o6/independent-budget-hardware.json",
+        "line": 11
+      }
+    },
+    "os": {
+      "value": null,
+      "recovered": false,
+      "reason": "The run logs, the hardware JSON, and pixi.lock do not record the OS."
+    },
+    "kernel": {
+      "value": null,
+      "recovered": false,
+      "reason": "The run logs, the hardware JSON, and pixi.lock do not record the kernel."
+    }
+  },
+  "crest_polish": {
+    "used_recorded_arm_uncharged_polish": true,
+    "evidence": [
+      {
+        "fact": "The post-step sets WATER_POLISH_ONLY and requires within_budget to stay 0, so the polish is not charged against the search.",
+        "source": {
+          "file": "workflow/scripts/water_budget_campaign.py",
+          "lines": [315, 320, 321]
+        }
+      },
+      {
+        "fact": "The recorded polish replay is rejected unless within_budget is 0 and polish_only is 0.",
+        "source": {
+          "file": "workflow/scripts/water_budget_campaign.py",
+          "line": 190
+        }
+      },
+      {
+        "fact": "All 96 crest-polished status files have within_budget 0, polish_only 1, search_calls 0, and md_calls 4000. total_calls is 4000 plus polish_calls.",
+        "source": {
+          "file": "results/molecular/h2o6/independent/crest-polished/ensemble-0013/status.json",
+          "lines": [18, 20, 23, 25, 31, 34]
+        }
+      }
+    ],
+    "observed_calls": {
+      "md_calls": 4000,
+      "polish_calls_min": 0,
+      "polish_calls_max": 618,
+      "seeds_with_polish": 90,
+      "seeds_with_no_polish": 6,
+      "total_calls_min": 4000,
+      "total_calls_max": 4618,
+      "seed_at_max": 13,
+      "max_breakdown": {
+        "polish_lbfgs_calls": 392,
+        "polish_crest_calls": 225,
+        "polish_reeval_calls": 1,
+        "source": {
+          "file": "results/molecular/h2o6/independent/crest-polished/ensemble-0013/status.json",
+          "lines": [21, 22, 24, 31]
+        }
+      }
+    },
+    "budget_fair": {
+      "needed": true,
+      "why_a_new_run": {
+        "value": "Shortening the saved MD would be a new CREST sample. The dynamics read OS entropy, so a lower cap is not a prefix of this trajectory.",
+        "source": {
+          "file": "workflow/scripts/water_budget_campaign.py",
+          "lines": [16, 17]
+        }
+      },
+      "config_diff": {
+        "recorded_crest_md": {
+          "CREST_ENGRAD_CAP": "4000",
+          "source": {
+            "file": "workflow/scripts/cells.py",
+            "line": 636
+          }
+        },
+        "recorded_post_step": {
+          "WATER_POLISH_EXTERNAL": "1",
+          "WATER_POLISH_ONLY": "1",
+          "source": {
+            "file": "workflow/scripts/water_budget_campaign.py",
+            "lines": [105, 315]
+          }
+        },
+        "fair_post_step": {
+          "drop": "WATER_POLISH_ONLY",
+          "WATER_POLISH_WITHIN_BUDGET": "1",
+          "WATER_POLISH_RESERVE": "probe polish_calls",
+          "source": {
+            "file": "workflow/scripts/water_budget_campaign.py",
+            "lines": [265, 266, 267]
+          }
+        },
+        "fair_crest_md": {
+          "CREST_ENGRAD_CAP": "4000 minus the polish reserve",
+          "source": {
+            "file": "workflow/scripts/cells.py",
+            "line": 636
+          }
+        }
+      },
+      "expected_cost_calls": {
+        "total_at_most": 4000,
+        "source_of_cap": {
+          "file": "workflow/scripts/water_budget_campaign.py",
+          "line": 35
+        },
+        "md_cap_if_reserve_equals_observed_polish": {
+          "min": 3382,
+          "max": 4000,
+          "note": "3382 is 4000 minus the observed maximum polish of 618 calls. 4000 is the cap when the observed polish is 0. This is the cap arithmetic, not a new trajectory."
+        }
+      }
+    }
+  }
+}
