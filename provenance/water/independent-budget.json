@@ -43,10 +43,8 @@
         0.051494,
         0.33344
       ],
-      "first_arm": "polish-fair",
-      "second_arm": "CREST",
-      "first_arm_only": 36,
-      "second_arm_only": 17
+      "only_anneal_hit": 36,
+      "only_crest_hit": 17
     },
     "hits": 70,
     "wilson_95": [
@@ -81,10 +79,8 @@
         -0.024242,
         0.208269
       ],
-      "first_arm": "polish",
-      "second_arm": "crest-polished",
-      "first_arm_only": 21,
-      "second_arm_only": 12
+      "only_anneal_hit": 21,
+      "only_crest_hit": 12
     },
     "hits": 71,
     "wilson_95": [

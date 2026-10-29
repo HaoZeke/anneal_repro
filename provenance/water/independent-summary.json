@@ -37,14 +37,12 @@
         -0.050781,
         0.233089
       ],
-      "first_arm": "anneal",
-      "second_arm": "CREST",
-      "first_arm_only": 30,
-      "second_arm_only": 21
+      "only_anneal_hit": 30,
+      "only_crest_hit": 21
     },
     "polish": {
       "both_hit": 34,
-      "difference": "polish minus CREST",
+      "difference": "anneal minus CREST",
       "hit_rate_difference": 0.20833333333333334,
       "mcnemar_exact_p": 0.009073340339587177,
       "n": 96,
@@ -58,10 +56,8 @@
         0.060679,
         0.344405
       ],
-      "first_arm": "polish",
-      "second_arm": "CREST",
-      "first_arm_only": 37,
-      "second_arm_only": 17
+      "only_anneal_hit": 37,
+      "only_crest_hit": 17
     }
   },
   "isomer_gate_A": "0.784112",
