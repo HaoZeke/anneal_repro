@@ -8,7 +8,8 @@ version = "1.0.0"
 
 # Build env: clone + build the anneal Rust core and the CUTEst Fortran stack.
 [feature.build.dependencies]
-rust = ">=1.85"
+# landfold 0.1.0 (edition 2024) needs rustc >= 1.88.
+rust = ">=1.88"
 maturin = ">=1.5"
 compilers = ">=1.8"
 gfortran = "*"
@@ -73,6 +74,9 @@ cma = ">=4.4"
 nevergrad = "==1.0.12"
 py-bobyqa = "==1.5.0"
 coco-experiment = ">=2.7"
+# Landfold map embedding (workflow/scripts/embed_sealed_landfold.py).
+umap-learn = ">=0.5.6,<0.6"
+scikit-learn = ">=1.5,<2"
 
 [feature.pdfo.dependencies]
 numpy = ">=1.26,<2"
@@ -100,6 +104,8 @@ gpu = { features = ["build", "verify", "gpu"], solve-group = "gpu" }
 # CUTEst, and MASTSIF into anneal/.bench/ so pycutest can decode problems.
 [tasks]
 build-anneal = "bash -c 'set -e; test -f anneal/Cargo.toml || { echo \"vendored anneal source missing\" >&2; exit 1; }; rm -f anneal/dist/anneal-*.whl; py=$(command -v python); maturin build --release -i \"$py\" --manifest-path anneal/Cargo.toml --out anneal/dist; \"$py\" -m pip install --force-reinstall --no-deps anneal/dist/anneal-*.whl; \"$py\" -c \"import anneal; print(\\\"anneal\\\", getattr(anneal, \\\"__version__\\\", \\\"ok\\\"))\"'"
+# landfold 0.1.0 at rev fc7e8654; source sha256 locked in repro.yaml.
+build-landfold = "bash tools/install_landfold.sh"
 bootstrap-cutest = { cmd = "bash -c 'set -e; bash anneal/experiments/benchmarks/bootstrap_cutest.sh anneal && cd anneal && python -c \"import sys; sys.path.insert(0, \\\"experiments\\\"); from benchmarks.cutest_runner import configured_pycutest; pycutest = configured_pycutest(); print(\\\"pycutest OK:\\\", pycutest.find_problems(constraints=\\\"unconstrained\\\")[:3])\"'", depends-on = ["build-anneal"] }
 smoke = { cmd = "snakemake all --profile profiles/builder --configfile config/smoke.yaml", depends-on = ["build-anneal", "bootstrap-cutest"] }
 bench = { cmd = "snakemake all --profile profiles/builder --configfile config/config.yaml", depends-on = ["build-anneal", "bootstrap-cutest"] }

@@ -1,0 +1,11 @@
+# JCC landfold map regeneration. binaries.landfold is a PATH name, not a
+# checkout path. Install the pin with `pixi run build-landfold` (version,
+# git rev and source archive sha256 below).
+binaries:
+  landfold: landfold
+landfold:
+  version: "0.1.0"
+  repository: https://github.com/lode-org/landfold
+  rev: fc7e8654c597478aa89b4abbff1af1072ab87713
+  # GitHub / codeload archive of that rev.
+  source_sha256: 8396ee4e06d9aac95959397cdef54135c155eb0ce7fd8af84b63dc5dabb72e60

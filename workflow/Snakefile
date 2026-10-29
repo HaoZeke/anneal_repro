@@ -134,6 +134,7 @@ include: "rules/ablations.smk"
 include: "rules/paper.smk"
 include: "rules/anneal_source.smk"
 include: "rules/paper_inputs.smk"
+include: "rules/landfold_maps.smk"
 
 
 module repro:
