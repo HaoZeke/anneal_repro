@@ -1,0 +1,2 @@
+crest-seed-0-stdout.txt original_sha256 b0cdbe13b2b54a6c2361d6e2725162384cc58c93dbe63f28e490f422b906f731
+line 13 now reads compiled by '<user>@<host>'

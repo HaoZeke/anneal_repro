@@ -134,37 +134,50 @@ def _mover(left: float, right: float, phi: float) -> float:
     return math.sqrt(value)
 
 
-def _hit_contrast(arm_rows: list[dict], crest_rows: list[dict]) -> dict:
-    both = anneal_only = crest_only = neither = 0
-    for arm_row, crest_row in zip(arm_rows, crest_rows, strict=True):
-        if int(arm_row["seed"]) != int(crest_row["seed"]):
+def _hit_contrast(
+    first_rows: list[dict],
+    second_rows: list[dict],
+    *,
+    first_arm: str,
+    second_arm: str,
+) -> dict:
+    """Discordant counts are first-arm-only and second-arm-only.
+
+    The names are the arms passed in. A later comparison must not reuse
+    anneal/CREST labels for a different pair.
+    """
+    both = first_only = second_only = neither = 0
+    for first_row, second_row in zip(first_rows, second_rows, strict=True):
+        if int(first_row["seed"]) != int(second_row["seed"]):
             raise SystemExit(
-                f"pair seeds differ: {arm_row['seed']} and {crest_row['seed']}"
+                f"pair seeds differ: {first_row['seed']} and {second_row['seed']}"
             )
-        arm_hit = arm_row["hit"]
-        crest_hit = crest_row["hit"]
-        if arm_hit and crest_hit:
+        first_hit = first_row["hit"]
+        second_hit = second_row["hit"]
+        if first_hit and second_hit:
             both += 1
-        elif arm_hit:
-            anneal_only += 1
-        elif crest_hit:
-            crest_only += 1
+        elif first_hit:
+            first_only += 1
+        elif second_hit:
+            second_only += 1
         else:
             neither += 1
-    total = both + anneal_only + crest_only + neither
-    low, high = newcombe_paired(both, anneal_only, crest_only, neither)
+    total = both + first_only + second_only + neither
+    low, high = newcombe_paired(both, first_only, second_only, neither)
     return {
         "both_hit": both,
-        "difference": "anneal minus CREST",
-        "hit_rate_difference": (anneal_only - crest_only) / total,
-        "mcnemar_exact_p": mcnemar_exact_p(anneal_only, crest_only),
+        "difference": f"{first_arm} minus {second_arm}",
+        "first_arm": first_arm,
+        "first_arm_only": first_only,
+        "hit_rate_difference": (first_only - second_only) / total,
+        "mcnemar_exact_p": mcnemar_exact_p(first_only, second_only),
         "n": total,
         "neither_hit": neither,
         "newcombe": "Newcombe 1998 method 10",
         "newcombe_95": [low, high],
         "newcombe_95_6": [_round6(low), _round6(high)],
-        "only_anneal_hit": anneal_only,
-        "only_crest_hit": crest_only,
+        "second_arm": second_arm,
+        "second_arm_only": second_only,
     }
 
 
@@ -265,8 +278,8 @@ def summarize(root: Path, count: int = 96) -> dict:
         "environment": "new",
         "hardware_sha256": hardware.pop(),
         "hit_pairs": {
-            "anneal": _hit_contrast(anneal, crest),
-            "polish": _hit_contrast(polish, crest),
+            "anneal": _hit_contrast(anneal, crest, first_arm="anneal", second_arm="CREST"),
+            "polish": _hit_contrast(polish, crest, first_arm="polish", second_arm="CREST"),
         },
         "isomer_gate_A": GATE,
         "isomer_gate_reason": (

@@ -299,7 +299,7 @@ def _paired(rows: list[dict], other_root: Path, arm: str, difference: str) -> di
         if int(row["seed"]) != seed:
             raise SystemExit(f"{path} seed is {row['seed']}")
         other.append(row)
-    contrast = _hit_contrast(rows, other)
+    contrast = _hit_contrast(rows, other, first_arm="crest-fair", second_arm=arm)
     contrast["difference"] = difference
     contrast["other_arm"] = arm
     contrast["other_hits"] = sum(1 for row in other if row["hit"])
@@ -342,12 +342,12 @@ def summarize(rows: list[dict], probe: dict) -> dict:
         "n": COUNT,
         "paired": {
             "plain_crest": _paired(
-                rows, PLAIN_CREST, "crest", "crest-fair minus plain CREST"
+                rows, PLAIN_CREST, "plain CREST", "crest-fair minus plain CREST"
             ),
             "budget_fair_anneal_polish": _paired(
                 rows,
                 FAIR_POLISH,
-                "polish-fair",
+                "budget-fair anneal polish",
                 "crest-fair minus budget-fair anneal polish",
             ),
         },

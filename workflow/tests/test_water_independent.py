@@ -175,8 +175,10 @@ def test_summary_uses_96_independent_pairs(tmp_path: Path) -> None:
     assert report["replicates"] == 100000
     anneal = report["hit_pairs"]["anneal"]
     assert anneal["both_hit"] == 20
-    assert anneal["only_anneal_hit"] == 15
-    assert anneal["only_crest_hit"] == 12
+    assert anneal["first_arm"] == "anneal"
+    assert anneal["second_arm"] == "CREST"
+    assert anneal["first_arm_only"] == 15
+    assert anneal["second_arm_only"] == 12
     assert anneal["neither_hit"] == 49
     assert anneal["difference"] == "anneal minus CREST"
     assert anneal["mcnemar_exact_p"] == mcnemar_exact_p(15, 12)
@@ -184,8 +186,10 @@ def test_summary_uses_96_independent_pairs(tmp_path: Path) -> None:
     assert anneal["newcombe_95"] == [low, high]
     polish = report["hit_pairs"]["polish"]
     assert polish["both_hit"] == 12
-    assert polish["only_anneal_hit"] == 38
-    assert polish["only_crest_hit"] == 20
+    assert polish["first_arm"] == "polish"
+    assert polish["second_arm"] == "CREST"
+    assert polish["first_arm_only"] == 38
+    assert polish["second_arm_only"] == 20
     assert polish["neither_hit"] == 26
     assert polish["mcnemar_exact_p"] == mcnemar_exact_p(38, 20)
 

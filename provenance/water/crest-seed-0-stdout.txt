@@ -10,7 +10,7 @@
        ║                                            ║
        ╚════════════════════════════════════════════╝
        Version 3.0.2, Tue Oct 27 02:18:41 AM UTC 2026
-       commit (af7eb99) compiled by 'ubuntu@cursor'
+       commit (af7eb99) compiled by '<user>@<host>'
 
    Cite work conducted with this code as
 

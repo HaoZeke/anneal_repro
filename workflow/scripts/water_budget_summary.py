@@ -92,8 +92,15 @@ def _call_row(seed: int, recorded: dict, fair: dict) -> dict:
     }
 
 
-def _arm_summary(rows: list[dict], other: list[dict], difference: str) -> dict:
-    contrast = _hit_contrast(rows, other)
+def _arm_summary(
+    rows: list[dict],
+    other: list[dict],
+    difference: str,
+    *,
+    first_arm: str,
+    second_arm: str,
+) -> dict:
+    contrast = _hit_contrast(rows, other, first_arm=first_arm, second_arm=second_arm)
     contrast["difference"] = difference
     hits = sum(1 for row in rows if row["hit"])
     low, high = wilson(hits, COUNT, WILSON_Z)
@@ -145,8 +152,16 @@ def summarize(root: Path) -> dict:
         if row["start_sha256"] != START or row["isomer_gate_A"] != GATE:
             raise SystemExit(f"crest-polished seed {row['seed']} start or gate diverged")
         crest_totals.append(total)
-    fair_report = _arm_summary(fair, crest, "fair polish minus CREST")
-    paired = _arm_summary(recorded, polished, "recorded polish minus polished CREST")
+    fair_report = _arm_summary(
+        fair, crest, "fair polish minus CREST", first_arm="polish-fair", second_arm="CREST"
+    )
+    paired = _arm_summary(
+        recorded,
+        polished,
+        "recorded polish minus polished CREST",
+        first_arm="polish",
+        second_arm="crest-polished",
+    )
     polished_hits = sum(1 for row in polished if row["hit"])
     polished_low, polished_high = wilson(polished_hits, COUNT, WILSON_Z)
     return {

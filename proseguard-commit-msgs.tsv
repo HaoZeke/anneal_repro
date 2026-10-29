@@ -24,3 +24,6 @@ a4ddf727bd32e0c2d3f0cc8226b4ad687ff7727c	Score improving ledger records and reru
 04572f0cde8b3b3cc3daa2ee1ce9aeb60474dcbe	Configure the prose linter for this repository.		0
 4fa4b8b8d910bab2b4b4f0ce8b64579b52a17f71	Restore the sealed files that match their manifests, and record the archives that stay outside.		0
 44da146a1ef13f8b8c641da495ea23392a26ff34	Add provenance supplements for the two sealed water rules.		0
+830c9797b36c003026e52986ca485cca4d5201b1	Drop the files that embed checkout paths, and point the water citations at tracked copies.		0
+b8014ccbef9b83b60ee9c4cf4c6e4668136ae335	Drop the locked LJ v4 note and scrub temporary paths that no manifest locks.		0
+e19dbda7694bdc2de43ee7ce72642b2ed51f348e	Add the budget-fair CREST plus polish arm and seal its 96 seeds.		0

@@ -102,8 +102,8 @@ def test_budget_summary_charges_the_replay_and_keeps_the_fair_total(tmp_path: Pa
     assert report["crest_hits"] == 40
     contrast = report["fair"]["contrast"]
     assert contrast["both_hit"] == 20
-    assert contrast["only_anneal_hit"] == 28
-    assert contrast["only_crest_hit"] == 20
+    assert contrast["first_arm_only"] == 28
+    assert contrast["second_arm_only"] == 20
     assert contrast["neither_hit"] == 28
     assert contrast["mcnemar_exact_p"] == mcnemar_exact_p(28, 20)
     assert contrast["newcombe_95"] == pytest.approx(
@@ -112,8 +112,8 @@ def test_budget_summary_charges_the_replay_and_keeps_the_fair_total(tmp_path: Pa
     paired = report["paired_with_crest_post_step"]["contrast"]
     assert report["recorded_polish_hits"] == 48
     assert report["crest_polished"]["hits"] == 50
-    assert paired["only_anneal_hit"] == 23
-    assert paired["only_crest_hit"] == 25
+    assert paired["first_arm_only"] == 23
+    assert paired["second_arm_only"] == 25
     assert paired["mcnemar_exact_p"] == mcnemar_exact_p(23, 25)
 
 

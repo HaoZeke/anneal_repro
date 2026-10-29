@@ -65,12 +65,14 @@ def summarise(root: Path, crest_dir: Path, sealed_default: Path) -> dict:
         "budget": BUDGET,
         "crest_hits": sum(1 for row in crest if row["hit"]),
         "default": {
-            "contrast": _hit_contrast(default, crest),
+            "contrast": _hit_contrast(
+                default, crest, first_arm="default", second_arm="CREST"
+            ),
             "hits": sum(1 for row in default if row["hit"]),
             "sealed_sample_diffs": _sealed_default_diffs(default, sealed_default),
         },
         "fair": {
-            "contrast": _hit_contrast(fair, crest),
+            "contrast": _hit_contrast(fair, crest, first_arm="fair", second_arm="CREST"),
             "hits": sum(1 for row in fair if row["hit"]),
             "max_force_count": max(int(row["force_count"]) for row in fair),
         },

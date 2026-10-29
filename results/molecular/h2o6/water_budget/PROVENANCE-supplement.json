@@ -124,7 +124,11 @@
       "total_calls_max": 4618,
       "total_calls_min": 4000
     },
-    "used_recorded_arm_uncharged_polish": true
+    "used_recorded_arm_uncharged_polish": {
+      "reason": "polish-fair holds the polish calls inside the 4000-call cap. This flag recorded the uncharged polish arm.",
+      "superseded": true,
+      "value": true
+    }
   },
   "engine": {
     "crest": {
