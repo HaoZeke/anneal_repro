@@ -1,0 +1,25 @@
+{
+  "projectTitle": "anneal_repro",
+  "description": "Reproducible benchmark suites, run configurations, and analysis scripts for simulated annealing and global optimization studies.",
+  "folders": [
+    "docs",
+    "scripts",
+    "configs",
+    "src"
+  ],
+  "excludeFolders": [
+    ".git",
+    ".pixi",
+    "build",
+    "data",
+    "results"
+  ],
+  "excludeFiles": [
+    "pixi.lock",
+    "uv.lock"
+  ],
+  "rules": [
+    "Use canonical shipped benchmark configurations without weakening tolerances or iteration budgets.",
+    "Record exact binary versions and random seeds when regenerating paper figures or tables."
+  ]
+}
