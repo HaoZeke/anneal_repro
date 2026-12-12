@@ -45,7 +45,31 @@ Morse driver under =tuned.py= reads its start from the ten-decimal file
 given to GMIN; run directly it generates the start in memory, and the two
 runs of one seed diverge.
 
+* =extra/=
+Calculations added after the comparison with GMIN, at the same revision of
+the library.  =/path/to/campaign= stands for the directory that holds the
+built programs (=bin/=), a clean checkout of the library (=src/=) and the
+results.
+- =build-main.sbatch=, =build-patch-v2.sbatch=, =evidence-dump-v2.patch=:
+  the unpatched build and the build with the output-only patch that writes
+  the lowest structure and one line for each relaxation.
+- =anneal-array.sbatch=, =run-one.sh=, =tasks*.txt=: the runs that write the
+  structures and the records of the minima visited.
+- =lib-array.sbatch=, =lib-tasks.txt=: the recommended and base
+  configurations through the library interface (=h2h_seed=).
+- =ase-array.sbatch=, =ase_wrap.py=, =ase-tasks*.txt=, =collect_ase.py=:
+  basin hopping and minima hopping of the Atomic Simulation Environment at
+  default settings.
+- =build-slab.sbatch=, =run-slab*.sbatch=, =collect_slab.py=,
+  =slab_geom_check.py=: the copper slab runs, which returned no relaxed
+  structure at this revision.
+- =collect_structures.py=, =summarize_minima.py=, =analysis.sbatch=: point
+  groups and the tables of distinct minima.
+
 * =paper/=
+=extra_tables.py= writes the tables of the library-interface runs, the
+second comparison, the structures and the minima; =figures_structures.py=
+draws the structures and the record of the minima visited.
 =results_macros.py= writes every table and every number of the manuscript
 from the rows; =figures.py= draws the figures.
 

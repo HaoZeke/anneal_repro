@@ -1,0 +1,115 @@
+--- a/examples/h2h_gmin_proof.rs	2026-12-12 09:38:07.566042778 -0600
++++ b/examples/h2h_gmin_proof.rs	2026-12-12 10:31:11.334779308 -0600
+@@ -70,6 +70,22 @@
+     };
+     let budget = env_budget().unwrap_or(spec.budget);
+     let mut cfg = Config::recommended(spec.n);
++    // Evidence patch: `H2H_CONFIG=for_cluster` runs the screened
++    // basin-hopping control. Unset leaves the preset.
++    match std::env::var("H2H_CONFIG").as_deref() {
++        Ok("for_cluster") => cfg = Config::for_cluster(spec.n),
++        Ok("recommended") | Err(_) => {}
++        Ok(other) => {
++            eprintln!("H2H_CONFIG: unknown {other}");
++            return 2;
++        }
++    }
++    if std::env::var("H2H_MINIMA").is_ok() {
++        eprintln!(
++            "relax_steps={} screen_steps={} record_gradient={:e}",
++            cfg.relax_steps, cfg.screen_steps, cfg.record_gradient
++        );
++    }
+     // Unset leaves the library stride of one.
+     if let Ok(text) = std::env::var("H2H_BASIN_STRIDE")
+         && let Ok(stride) = text.parse::<usize>()
+@@ -107,6 +123,14 @@
+         return 1;
+     }
+     let (outcome, wall, pot_s) = search(&cfg, spec.n, &start, seed, budget, spec.reference);
++    // Evidence patch: `H2H_BEST=<path>` writes the lowest quenched state.
++    if let Ok(path) = std::env::var("H2H_BEST")
++        && let Some(state) = outcome.best_state.as_ref()
++        && let Err(err) = write_coords(&path, state)
++    {
++        eprintln!("best: {err}");
++        return 1;
++    }
+     let hit = anneal_core::energy_hits(outcome.best, spec.reference, HIT_TOL);
+     let at_hit = outcome
+         .improvements
+@@ -317,9 +341,18 @@
+     ledger.stop_below(reference + HIT_TOL);
+     let mut optimiser = WarmLbfgs::default();
+     let pot_ns = std::sync::atomic::AtomicU64::new(0);
++    // Evidence patch: `H2H_MINIMA=<path>` writes one row per relaxation,
++    // `charged step_cap evals energy gmax x1 y1 z1 ...`; the coordinates are
++    // left out when gmax is above 1e-2 (an unconverged pass). The gradient behind
++    // `gmax` is an extra call that is not charged and not timed, so the
++    // ledger, the random stream and the chain are untouched.
++    let mut minima = std::env::var("H2H_MINIMA").ok().map(|path| {
++        let file = std::fs::File::create(&path).unwrap_or_else(|err| panic!("{path}: {err}"));
++        std::io::BufWriter::new(file)
++    });
+     let mut relax = |led: &mut Ledger, x: ArrayView1<f64>, iterations: usize| {
+         optimiser.forget();
+-        let (value, relaxed, _) = optimiser.minimize(x, iterations, |v| {
++        let (value, relaxed, used) = optimiser.minimize(x, iterations, |v| {
+             if !led.charge() {
+                 return None;
+             }
+@@ -331,6 +364,26 @@
+             );
+             Some(evaluated)
+         });
++        if let Some(rows) = minima.as_mut() {
++            use std::io::Write as _;
++            let gmax = potential
++                .value_and_gradient(relaxed.view())
++                .1
++                .iter()
++                .fold(0.0_f64, |acc, v| acc.max(v.abs()));
++            write!(
++                rows,
++                "{} {iterations} {used} {value:.12} {gmax:.3e}",
++                led.spent()
++            )
++            .expect("write minima");
++            if gmax <= 1.0e-2 {
++                for v in relaxed.iter() {
++                    write!(rows, " {v:.10}").expect("write minima");
++                }
++            }
++            writeln!(rows).expect("write minima");
++        }
+         (value, relaxed)
+     };
+     let mut grad = |led: &mut Ledger, v: ArrayView1<f64>| {
+@@ -356,6 +409,10 @@
+         &mut rng,
+     )
+     .expect("finite start");
++    if let Some(mut rows) = minima {
++        use std::io::Write as _;
++        rows.flush().expect("flush minima");
++    }
+     let pot_s = pot_ns.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1.0e9;
+     (outcome, started.elapsed().as_secs_f64(), pot_s)
+ }
+--- a/examples/h2h_morse.rs	2026-12-12 09:38:07.818042131 -0600
++++ b/examples/h2h_morse.rs	2026-12-12 09:38:28.362861487 -0600
+@@ -229,6 +229,14 @@
+         start_of(&cfg, spec.n, seed)
+     };
+     let (outcome, wall, pot_s) = search(&cfg, &spec, &start, seed, budget);
++    // Evidence patch: `H2H_BEST=<path>` writes the lowest quenched state.
++    if let Ok(path) = std::env::var("H2H_BEST")
++        && let Some(state) = outcome.best_state.as_ref()
++        && let Err(err) = write_coords(&path, state)
++    {
++        eprintln!("best: {err}");
++        return 1;
++    }
+     let hit = anneal_core::energy_hits(outcome.best, spec.reference, HIT_TOL);
+     let at_hit = outcome
+         .improvements
