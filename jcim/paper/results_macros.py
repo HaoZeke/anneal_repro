@@ -307,7 +307,7 @@ def suite_b_table(rows: list[dict], macros: dict) -> str:
     arms = ["info_rl", "info_rl_fixed_t", "recommended"]
     lines = [
         r"\begin{table}",
-        r"\caption{LJ\(_{38}\) with the energy replaced by \(\alpha E+\gamma\), budget \(4\times 10^{5}\) evaluations, twelve seeds for each row. Hits and, in parentheses, the median number of evaluations to the hit over the runs that hit. Fixed temperature is the unit-free configuration with its temperature held at 0.8.}",
+        r"\caption{LJ\(_{38}\) with the energy replaced by \(\alpha E+\gamma\), budget \(4\times 10^{5}\) evaluations, twelve seeds for each row. Hits and, in parentheses, the median number of evaluations to the hit over the runs that hit. Fixed temperature is the unit-free configuration with its temperature held at 1.0.}",
         r"\label{tab:suiteb}", r"\centering", r"\small", r"\begin{tabular}{@{}llll@{}}", r"\toprule",
         r"\(\alpha\) & Unit-free & Fixed temperature & Recommended \\", r"\midrule",
     ]

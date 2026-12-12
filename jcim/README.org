@@ -82,3 +82,14 @@ python3 paper/results_macros.py \
 uv run --with matplotlib python paper/figures.py \
   --eval rows.csv rows-default.csv --out out/figs
 #+end_src
+
+* =lattice-step/=
+The recommended configuration with and without the lattice body that is
+built when the search stalls, on the seven atomic clusters through the
+drivers of =tuned-gmin/= and on LJ38 and LJ75 through the library interface.
+- =lattice-step.patch= :: the one change to the library, under which the step
+  is skipped when =ANNEAL_NO_BASIS_PROBE= is set.  Both arms run the patched
+  build; the arm with the step reproduces =rows.csv=.
+- =run.sbatch= :: build and all runs, one Slurm job of 16 cores.
+- =collect.py= :: writes =lattice_step_rows.csv=, which
+  =paper/extra_tables.py --lattice= turns into the table of the paper.

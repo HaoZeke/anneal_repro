@@ -2,13 +2,13 @@
 """Tables and macros for the library-interface runs, the ASE comparison,
 the structures found and the minima visited.
 
-    extra_tables.py --lib lib_rows.csv --campaign rows.csv [rows-default.csv]
+    extra_tables.py --lib lib_rows.csv --campaign rows.csv [rows-default.csv] [--lattice lattice_step_rows.csv]
                     --ase ase_rows.csv --cells cells.csv
                     --minima minima_summary.csv --out DIR
 
 Row files have the columns system, code, seed, budget, hit and either
 evals_to_hit or calls_to_hit.
-Writes DIR/tables/{library,ase,structures,minima}.tex and
+Writes DIR/tables/{library,ase,structures,minima,lattice_step}.tex and
 DIR/results_extra.tex.  Standard library only.
 """
 from __future__ import annotations
@@ -114,6 +114,7 @@ def main() -> None:
     parser.add_argument("--ase", type=Path, required=True)
     parser.add_argument("--cells", type=Path, required=True)
     parser.add_argument("--minima", type=Path, required=True)
+    parser.add_argument("--lattice", type=Path, default=None)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     (args.out / "tables").mkdir(parents=True, exist_ok=True)
@@ -296,6 +297,54 @@ def main() -> None:
             macros[f"minima.{system}.{label[variant]}.completed"] = f"{100 * done / logged:.0f}"
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     (args.out / "tables" / "minima.tex").write_text("\n".join(lines) + "\n")
+
+    # Lattice body built when the search stalls, switched on and off.
+    if args.lattice is not None:
+        step = load([args.lattice])
+        lines = [
+            r"\begin{table}",
+            r"\caption{The recommended configuration with (With) and without (Without) the lattice body that is built when the search stalls (Section~\ref{sec:stall}), on the same seeds and starting structures, run through the driver of Table~\ref{tab:tuned-atomic}; the last two rows are run through the library interface. The median counts a miss at the budget. Only with and only without are the seeds that one arm alone solves.}",
+            r"\label{tab:lattice-step}",
+            r"\small",
+            r"\begin{tabular}{lrrrrrr}",
+            r"\toprule",
+            r" & \multicolumn{2}{c}{With} & \multicolumn{2}{c}{Without} & & \\",
+            r"\cmidrule(lr){2-3}\cmidrule(lr){4-5}",
+            r"Cluster & hits & median & hits & median & Only with & Only without \\",
+            r"\midrule",
+        ]
+        tot = defaultdict(int)
+        for prefix, systems in (("step", ["lj38", "lj75", "lj98", "lj104", "m80r6", "m80r14", "au38"]),
+                                ("libstep", ["lj38", "lj75"])):
+            if prefix == "libstep":
+                lines.append(r"\addlinespace")
+            for system in systems:
+                if prefix == "step":
+                    with_, without = step[(system, "step_on")], step[(system, "step_off")]
+                else:
+                    with_, without = lib[(system, "lib_recommended")], step[(system, "lib_step_off")]
+                h1, n1, m1 = cell(with_)
+                h0, n0, m0 = cell(without)
+                only1 = sum(1 for s in with_ if with_[s][0] and not without[s][0])
+                only0 = sum(1 for s in with_ if without[s][0] and not with_[s][0])
+                label = NAME[system] + (", library" if prefix == "libstep" else "")
+                lines.append(
+                    f"{label} & {h1}/{n1} & {median_text(h1, n1, m1)} & {h0}/{n0} & "
+                    f"{median_text(h0, n0, m0)} & {only1} & {only0} \\\\"
+                )
+                key = f"{prefix}.{system}"
+                macros[f"{key}.with"], macros[f"{key}.without"] = str(h1), str(h0)
+                macros[f"{key}.with.median"] = median_text(h1, n1, m1)
+                macros[f"{key}.without.median"] = median_text(h0, n0, m0)
+                macros[f"{key}.onlywith"], macros[f"{key}.onlywithout"] = str(only1), str(only0)
+                if prefix == "step":
+                    tot["with"] += h1
+                    tot["without"] += h0
+                    tot["n"] += n1
+        for key, value in tot.items():
+            macros[f"step.pooled.{key}"] = str(value)
+        lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
+        (args.out / "tables" / "lattice_step.tex").write_text("\n".join(lines) + "\n")
 
     with (args.out / "results_extra.tex").open("w") as handle:
         handle.write("% Written by scripts/extra_tables.py; do not edit.\n")

@@ -1,0 +1,14 @@
+diff --git i/src/methods/cluster_hopping.rs w/src/methods/cluster_hopping.rs
+index 18f75bf5d..0479aee6c 100644
+--- i/src/methods/cluster_hopping.rs
++++ w/src/methods/cluster_hopping.rs
+@@ -3859,7 +3859,8 @@ fn claim_observed_basis_probe(
+     basin: impl FnOnce() -> usize,
+     seen: &mut std::collections::HashSet<usize>,
+ ) -> bool {
+-    !cfg.move_library.is_rigid_body()
++    std::env::var_os("ANNEAL_NO_BASIS_PROBE").is_none()
++        && !cfg.move_library.is_rigid_body()
+         && !cfg.move_library.is_molecular()
+         && cfg.active_region.is_none()
+         && cfg.frozen.is_none()
