@@ -1,0 +1,119 @@
+Deviations from the scripted protocol (scripts/gmin_panel/enter_tuned.sh + tuned.py
+at anneal 4e20e6b39bd5741df08974f1fcef6421b45bba07). Host for every cell: the build host.
+
+1. GMIN SNAPSHOT OF 2026-12-12 IN PLACE OF THE PINNED ONE.
+   The pinned tarball (sha256 ec5730d5e27fd5c1ac142360278abc62bd3c7dbea8686c9a2dc9de817b58b776,
+   SVNREV 9cbec1a446352bc9ef064bd2b1a5767194655919) cannot be obtained: the public URL
+   http://www-wales.ch.cam.ac.uk/svn.tar.bz2 is a rolling snapshot, and no cached copy
+   with that sha256 exists on the build host, the laptop or Elja. GMIN is built from what
+   the URL served on 2026-12-12: sha256
+   be6f8a24861dd28de24b8528accf7541ba1a24473027a3058e76050058c8b323,
+   SVNREV bad619139dd14410a7c36da38f0539143a2afb38, Last-Modified 2026-12-12 03:01:22 GMT
+   (dl/svn.tar.bz2.public-20261212). The campaign copy of gmin_pin.py and BUILT_SVNREV
+   in the copy of tuned.py name that snapshot.
+
+1a. Panel patch rebased. bench/lj104-lattice/v2/h2h-gmin.patch rejects two hunks on
+   this snapshot (job 42269; rejects in gmin-patch-rejects/). The build uses
+   h2h-gmin-20261212.patch (sha256 ed8cbf2fe8d8a30d3f09e00999ed3d34045f66111ea81cc8ffbbb4c314c9ceaa),
+   a unified diff against the pristine snapshot that applies with no offset or fuzz.
+   It differs from the tracked patch in exactly two places:
+   - potential.f90 hunk 1: `USE H2H_CAP, ONLY: H2H_REFUSE` is inserted immediately
+     before the IMPLICIT NONE of the same subroutine, after the new upstream line
+     `USE INTERFACES_READERS_MOD, ONLY: E2I`. Same statement, moved anchor.
+   - mc.F90 hunk 2 (`#ifndef GMIN_MPI / JP=1 / #endif` before the ZSYM write) is
+     DROPPED. Upstream moved the ZSYM writes inside `IF (RESTORET)` under its own
+     `DO JP=1,NPAR` loop, so the read of an unset JP the hunk guarded no longer exists.
+   The other 19 hunks and the new file h2h_cap.f90 (byte-identical to the tracked
+   cap source) are unchanged apart from line offsets of 2 to 5.
+   The three other patches apply unmodified: scripts/morse_h2h/morse-timer.patch
+   (hunk 1 with fuzz 1), bench/metal-cluster-h2h/gmin-bgupta.patch and
+   scripts/tip4p_h2h/newtip-timer.patch (both clean).
+
+1b. Bundled BLAS and LAPACK. The protocol links the system reference BLAS and LAPACK
+   (-DWITH_MYBLAS=OFF -DWITH_MYLAPACK=OFF). the build host has no system BLAS or LAPACK
+   (cmake: "Could NOT find BLAS", job 42287) and nothing can be installed without
+   sudo. The build (job 42288) uses -DWITH_MYBLAS=ON -DWITH_MYLAPACK=ON, i.e. the
+   reference BLAS and LAPACK Fortran sources shipped in ./wales/BLAS and
+   ./wales/LAPACK of the same tarball, compiled by the same gfortran 16.2.1. The
+   other five cmake flags are as scripted. cmake is 4.4.5; the earlier record used
+   gfortran 13.3.0.
+
+1c. Order of the arms. The anneal slots ran first (jobs 42244 and 42246, about
+   11:45-12:11 UTC) and the GMIN tuning and GMIN slots were filled in afterwards
+   (jobs 42297 and 42299), keeping the anneal rows. The pair/slot/block columns are
+   the planned ABBA/BAAB positions, not the execution order. Calls, hits and best
+   energies are per-seed properties of each code and do not depend on the order;
+   wall times are not comparable in any case (item 5). The anneal rows have an
+   empty data_blob because no tuned input existed when they ran. The LJ38 A/A block
+   runs last (job 42300).
+
+1d. Cap check before the campaign (job 42295, capcheck/ and slurm-logs/capcheck-42295.out):
+   LJ38 default input, budgets 1000, 2000, 5000: charged = gradient_passes = budget
+   exactly, energy_only_entries reported separately (0). Default input at budget
+   400000 on seeds 9000-9005: 4 of 6 reach -173.9284.
+
+2. Anneal revision. enter_tuned.sh pins anneal 5eb79cdcb0a986984dc7b487e5a3cc93224246f9;
+   this campaign builds origin/develop 4e20e6b39bd5741df08974f1fcef6421b45bba07 from a
+   fresh clone, same cargo command (+1.88.0, --release --locked, -j 4, same
+   --remap-path-prefix flags), inside Slurm job 42240.
+
+3. No UTS namespace and no hostname "bench" (no sudo). tuned.py's host check removed.
+
+4. No core-0 pinning. `taskset -c 0` removed from every run command; each cell is a
+   one-core Slurm job (-c 1, cgroup ConstrainCores) and the harness copy requires the
+   affinity set to hold exactly one CPU. The `core` column records that CPU instead
+   of the literal 0.
+
+5. Cells ran concurrently (up to 14 one-core jobs) on a node shared with a 16-core
+   job of another workload. WALL-CLOCK COLUMNS (wall_s, inside_s, outside_s,
+   outside_per_call_s) ARE NOT COMPARABLE to the pinned-core protocol and not across
+   cells. Call counts, hits and best energies do not depend on this.
+
+6. Harness run from a patched copy, harness/scripts/gmin_panel/tuned.py; the tracked
+   file in src/ is untouched. Full diff: harness-tuned.diff. Besides 3 and 4 it
+   - skips require_committed() and the HEAD comparison in stage_input() (the copy
+     lives outside the checkout and nothing is committed in this campaign);
+   - repins GMIN to the 2026-12-12 snapshot (item 1);
+   - build_gmin.sh copy: patch and cap sources read from src/ via GMIN_SOURCE_ROOT, pin read
+     from the copy, GMIN_PANEL_H2H_PATCH selects the rebased patch, GMIN_PANEL_EXTRA_PATCHES
+     is honoured, GMIN_PANEL_BUNDLED_BLAS=1 switches to the bundled BLAS and LAPACK;
+   - adds TUNED_ANNEAL_ONLY=1, which skips the GMIN binary and build-record checks
+     and leaves GMIN slots unrun (used for the anneal pass, item 1c).
+   harness_commit in the rows is HEAD of the per-cell worktree (4e20e6b39...), i.e.
+   the base the diff applies to. `--self-test` of the copy fails by construction
+   (it asserts the taskset text).
+
+7. Layout. One git worktree per cell (cells/<cell>/root) as --root, shared src/ as
+   --anneal, per-cell --work, --logs, --rows, HOME and TMPDIR. enter_tuned.sh uses
+   one root and runs cells in sequence.
+
+8. Slurm limits: --mem=400M per cell in the anneal pass (peak 277 MB) and --mem=200M
+   in the GMIN pass (the node had about 3.1 GB free under Slurm), -t 02:30:00
+   (short enough to backfill ahead of other queued jobs; rows are appended per run
+   and a resubmitted cell skips finished seeds).
+
+9. Added arm: GMIN at the default grid point. Not part of the scripted protocol and
+   not part of tuned.py's report. For every cell, GMIN also runs at grid point 13
+   (translational step, temperature at scale 1; acceptance target 0.5 for LJ, Morse
+   and gold; rigid angular step at scale 1 for TIP4P) on evaluation seeds 2000-2011,
+   same starts, same budget, same hit rule, same binary, same 7200 s cap. The input
+   is tuned.render(cell, grid(cell)[13]), the text the tuning grid uses for that
+   point; the command is tuned.gmin_command with that text. Driver: run-default.py
+   and run-default.sh. Rows: cells/<cell>/rows-default.csv, merged into
+   results/rows-default.csv, code `gmin_default`, the evaluation columns, data_blob =
+   git blob of the default input (also saved as cells/<cell>/default.data), pair/slot/
+   block empty (seeds run in ascending order, no ABBA interleaving). The default arm
+   was run for every cell without waiting for its tuning to finish; where the tuned
+   choice is point 13, results/per-cell.md says so and states whether the two sets
+   of rows agree.
+   Scheduling: the first default array (42324) could not start under the node's
+   queue except with a 19-minute limit; it ran lj38 and was cancelled during lj75
+   seed 2000 (no row written). The remaining cells ran from array 42320, submitted
+   earlier as a resume pass and repurposed through run-cell.sh.
+
+Observed at build time: scripts/gmin_panel/build_gmin.sh at this commit
+does not read GMIN_PANEL_EXTRA_PATCHES, GMIN_EXPECT_REV or GMIN_TARBALL_SHA256, which
+enter_tuned.sh exports. As scripted, scripts/tip4p_h2h/newtip-timer.patch would not be
+applied to the GMIN build, although the README says rigid TIP4P is timed with the same
+clock. The campaign copy of build_gmin.sh appends GMIN_PANEL_EXTRA_PATCHES to the
+patch list; the tracked script is unchanged.

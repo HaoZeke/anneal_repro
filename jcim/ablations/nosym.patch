@@ -1,0 +1,58 @@
+diff --git a/examples/h2h_gmin_proof.rs b/examples/h2h_gmin_proof.rs
+index 0caf6d790..e3ed50a82 100644
+--- a/examples/h2h_gmin_proof.rs
++++ b/examples/h2h_gmin_proof.rs
+@@ -99,6 +99,16 @@ fn cmd_run(args: &[String]) -> i32 {
+             }
+         }
+     }
++    // `1` turns the symmetry proposals off: the stall symmetrisation, orbit
++    // completion on a new basin, and the continuous-symmetry measure. The
++    // library drops the `sym` arm on the same variable. Unset leaves the
++    // preset.
++    if std::env::var("H2H_NOSYM").is_ok_and(|value| value == "1") {
++        cfg.symmetrise_on_stall = false;
++        cfg.orbit_complete_on_new = false;
++        cfg.continuous_symmetry =
++            anneal_core::methods::cluster_hopping::ContinuousSymmetry::Off;
++    }
+     let start = start_of(&cfg, spec.n, seed);
+     if let Some(path) = args.get(3)
+         && let Err(err) = write_coords(path, &start)
+diff --git a/examples/h2h_morse.rs b/examples/h2h_morse.rs
+index 304035856..9f0cdac41 100644
+--- a/examples/h2h_morse.rs
++++ b/examples/h2h_morse.rs
+@@ -213,6 +213,16 @@ fn cmd_run(args: &[String]) -> i32 {
+             }
+         }
+     }
++    // `1` turns the symmetry proposals off: the stall symmetrisation, orbit
++    // completion on a new basin, and the continuous-symmetry measure. The
++    // library drops the `sym` arm on the same variable. Unset leaves the
++    // preset.
++    if std::env::var("H2H_NOSYM").is_ok_and(|value| value == "1") {
++        cfg.symmetrise_on_stall = false;
++        cfg.orbit_complete_on_new = false;
++        cfg.continuous_symmetry =
++            anneal_core::methods::cluster_hopping::ContinuousSymmetry::Off;
++    }
+     let start = if let Some(path) = args.get(3) {
+         match read_coords(path) {
+             Ok(coords) if coords.len() == 3 * spec.n => coords,
+diff --git a/src/methods/cluster_hopping.rs b/src/methods/cluster_hopping.rs
+index 18f75bf5d..e43fc1b08 100644
+--- a/src/methods/cluster_hopping.rs
++++ b/src/methods/cluster_hopping.rs
+@@ -3154,6 +3154,11 @@ fn search_kernels(cfg: &Config) -> Vec<ClusterMove> {
+     if !cfg.prior_soap {
+         kernels.retain(|kernel| !matches!(kernel, ClusterMove::Soap { .. }));
+     }
++    // Ablation switch read by the head-to-head examples: `H2H_NOSYM=1` drops
++    // the symmetrisation arm. Unset leaves the library as it is.
++    if std::env::var("H2H_NOSYM").is_ok_and(|value| value == "1") {
++        kernels.retain(|kernel| !matches!(kernel, ClusterMove::Symmetrise(_)));
++    }
+     if cfg.general_collective {
+         kernels.push(ClusterMove::Plane {
+             n_points: cfg.n_points,
