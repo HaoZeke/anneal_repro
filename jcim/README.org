@@ -18,7 +18,7 @@ default input and at the input selected by a 27-point tuning.
 - =sbatch/build-anneal.sbatch=, =sbatch/build-gmin.sbatch= :: builds.  GMIN is
   the snapshot of 2026-12-12 with =h2h-gmin-20261212.patch= (evaluation
   counter, budget stop, one record per run).
-- =harness-tuned.diff= :: changes to =scripts/gmin_panel/tuned.py= of the
+- =harness-tuned.patch= :: changes to =scripts/gmin_panel/tuned.py= of the
   anneal repository that the runs used.
 - =sbatch/cell-lj38.sbatch=, =sbatch/cells-rest.sbatch=,
   =sbatch/default-cells.sbatch=, =sbatch/aa-lj38.sbatch= :: one Slurm task per
@@ -34,6 +34,16 @@ draw, symmetry proposals on against off (=nosym.patch= adds the switch), and
 the unit-free configuration under energy rescaling and against its own
 variants (=suites.sh= calls =scripts/run_info_rl_suites.py= of the anneal
 repository).
+
+* Notes on the two drivers
+The comparison with GMIN drives the search with a relaxation on the
+potential alone and charges the pair sums of the lattice move as fractions
+of an evaluation.  The library interface (=h2h_seed=, used by the unit-free
+suites) relaxes on the penalized surface below 98 atoms and counts calls of
+the potential.  Evaluation counts from the two are not comparable.  The
+Morse driver under =tuned.py= reads its start from the ten-decimal file
+given to GMIN; run directly it generates the start in memory, and the two
+runs of one seed diverge.
 
 * =paper/=
 =results_macros.py= writes every table and every number of the manuscript

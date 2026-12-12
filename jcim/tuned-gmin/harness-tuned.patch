@@ -1,0 +1,192 @@
+--- a/scripts/gmin_panel/tuned.py
++++ b/scripts/gmin_panel/tuned.py
+@@ -46,7 +46,7 @@
+ TUNING_DIVISOR = 20
+ WALL_CAP_S = 7200
+ PANEL_SVNREV = "aac1548a8aec13b53ad12a8d6904625081685d2e"
+-BUILT_SVNREV = "9cbec1a446352bc9ef064bd2b1a5767194655919"
++BUILT_SVNREV = "bad619139dd14410a7c36da38f0539143a2afb38"
+ THREAD_VARS = (
+     "OMP_NUM_THREADS",
+     "MKL_NUM_THREADS",
+@@ -61,6 +61,9 @@
+     "MKL_DOMAIN_NUM_THREADS",
+ )
+ README = Path("bench/gmin-tuned/README.md")
++# Campaign copy: TUNED_ANNEAL_ONLY=1 runs the anneal slots of the ABBA plan
++# and leaves every GMIN slot unrun, for a host with no GMIN binary.
++ANNEAL_ONLY = os.environ.get("TUNED_ANNEAL_ONLY") == "1"
+ RESULTS = ("<!-- gmin-tuned results: start -->", "<!-- gmin-tuned results: end -->")
+ 
+ TUNING_FIELDS = [
+@@ -263,7 +266,7 @@
+ 
+ def pinned(binary: str, extra: str) -> str:
+     return (
+-        f"taskset -c 0 timeout --signal=TERM --kill-after=30s {WALL_CAP_S} "
++        f"timeout --signal=TERM --kill-after=30s {WALL_CAP_S} "
+         f"env {thread_prefix()} {extra} {binary}"
+     )
+ 
+@@ -623,6 +626,8 @@
+         if "=" in line:
+             key, value = line.split("=", 1)
+             rows[key] = value
++    if ANNEAL_ONLY:
++        return rows
+     if rows.get("gmin_svnrev") != BUILT_SVNREV:
+         raise SystemExit(f"build record svnrev {rows.get('gmin_svnrev')} is not {BUILT_SVNREV}")
+     if rows.get("panel_svnrev") != PANEL_SVNREV:
+@@ -641,7 +646,8 @@
+ 
+ def check_binaries(bin_dir: Path, build: dict[str, str]) -> None:
+     """Every binary a command may run is the one the build record names, checked before each run."""
+-    check_binary(bin_dir / "GMIN", build["gmin_binary_sha256"])
++    if not ANNEAL_ONLY:
++        check_binary(bin_dir / "GMIN", build["gmin_binary_sha256"])
+     for example in EXAMPLES:
+         check_binary(bin_dir / example, build[f"example_{example}"])
+ 
+@@ -661,15 +667,15 @@
+ 
+ 
+ def require_pin() -> None:
+-    if socket.gethostname() != "bench":
+-        raise SystemExit(f"uts name is {socket.gethostname()}")
+-    if os.sched_getaffinity(0) != {0}:
++    # Campaign copy: no UTS namespace and no core 0. The Slurm cgroup must
++    # still confine the process tree to exactly one core.
++    if len(os.sched_getaffinity(0)) != 1:
+         raise SystemExit(f"affinity is {sorted(os.sched_getaffinity(0))}")
+ 
+ 
+ def stamp(build: dict[str, str], binary: str) -> dict[str, str]:
+     return {
+-        "core": "0",
++        "core": affinity(),
+         "affinity": affinity(),
+         "machine_id": machine_id(),
+         "wall_cap_s": str(WALL_CAP_S),
+@@ -754,8 +760,8 @@
+         raise SystemExit(f"missing tuned input {path.name}")
+     data = path.read_bytes()
+     blob = blob_of_bytes(root, data)
+-    if blob != head_blob(root, relative):
+-        raise SystemExit(f"{relative} differs from HEAD; commit or restore it before a run")
++    # Campaign copy: tuned inputs are not committed; the row still records
++    # the blob of the bytes GMIN read.
+     staged = stage / relative
+     staged.parent.mkdir(parents=True, exist_ok=True)
+     staged.write_bytes(data)
+@@ -793,7 +799,9 @@
+     stored = read_rows(rows_path)
+     done = {(row["system"], row["code"], row["seed"]) for row in stored}
+     session = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+-    require_committed(args.root, harness_sources(args.root))
++    # Campaign copy: this file lives outside the checkout and nothing is
++    # committed, so the HEAD comparison is skipped. PROTOCOL-DEVIATIONS.txt
++    # carries the diff against HEAD.
+     head = subprocess.run(
+         ["git", "rev-parse", "HEAD"], cwd=args.root, check=True, capture_output=True, text=True
+     ).stdout.strip()
+@@ -820,6 +828,9 @@
+         if (name, code, str(job.seed)) in done:
+             print(f"skip {name} {code} {job.seed}", flush=True)
+             continue
++        if ANNEAL_ONLY and code != "anneal":
++            print(f"unrun {name} {code} {job.seed} slot {job.slot} {job.block}: no GMIN binary", flush=True)
++            continue
+         cell, data_name, command = job_command(table, name, code, job.seed)
+         budget = cell.budget
+         check_binaries(args.bin, build)
+@@ -832,7 +843,8 @@
+             revision = build["gmin_svnrev"]
+         print(f"start {name} {code} {job.seed} slot {job.slot} {job.block}", flush=True)
+         with tempfile.TemporaryDirectory(prefix="tuned-root-") as stage:
+-            blob = stage_input(args.root, data_name, Path(stage))
++            # Anneal reads no GMIN input, and without tuning there is none to stage.
++            blob = "" if ANNEAL_ONLY else stage_input(args.root, data_name, Path(stage))
+             proc = run_shell(command, args.logs / "eval" / name / f"{code}-{job.seed}.log", {"ROOT": stage})
+         if code == "anneal":
+             result = finish_anneal(proc, cell, job.seed, budget)
+@@ -1344,6 +1356,8 @@
+                 args.rows = args.root / "bench" / "gmin-tuned" / "rows.csv"
+             verify(args, table, build)
+             return 0
++        if ANNEAL_ONLY and (args.tune or args.aa or args.verify):
++            raise SystemExit("TUNED_ANNEAL_ONLY runs --eval only")
+         if args.tune:
+             tune(args, table, build)
+         if args.eval or args.aa:
+--- a/scripts/gmin_panel/build_gmin.sh
++++ b/scripts/gmin_panel/build_gmin.sh
+@@ -29,8 +29,10 @@
+   }
+ fi
+ 
+-ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+-PIN=$ROOT/scripts/gmin_pin.py
++# Campaign copy: patches and the cap source come from the anneal checkout
++# named by GMIN_SOURCE_ROOT; the pin is the campaign copy beside this script.
++ROOT=${GMIN_SOURCE_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
++PIN=$(cd "$(dirname "$0")/.." && pwd)/gmin_pin.py
+ eval "$(python3 "$PIN" shell)"
+ WORK=${GMIN_PANEL_WORK:-/work/gmin-panel}
+ SRC=$WORK/gmin-src
+@@ -41,10 +43,14 @@
+ TARBALL_SHA256=$GMIN_PIN_TARBALL_SHA256
+ CAP_SOURCE=$ROOT/bench/lj104-lattice/v2/h2h_cap.f90
+ PATCHES=(
+-  "$ROOT/bench/lj104-lattice/v2/h2h-gmin.patch"
++  "${GMIN_PANEL_H2H_PATCH:-$ROOT/bench/lj104-lattice/v2/h2h-gmin.patch}"
+   "$ROOT/scripts/morse_h2h/morse-timer.patch"
+   "$ROOT/bench/metal-cluster-h2h/gmin-bgupta.patch"
+ )
++# Campaign copy: enter_tuned.sh exports this and the tracked script ignores it.
++for extra in ${GMIN_PANEL_EXTRA_PATCHES:-}; do
++  PATCHES+=("$extra")
++done
+ CMAKE_FLAGS=(
+   -DWITH_ALIGN=OFF
+   -DWITH_MPI=OFF
+@@ -54,6 +60,15 @@
+   -DWITH_MYBLAS=OFF
+   -DWITH_MYLAPACK=OFF
+ )
++# Campaign copy: this host has no system BLAS or LAPACK and no way to install
++# one. GMIN_PANEL_BUNDLED_BLAS=1 builds the reference BLAS and LAPACK sources
++# that ship in the same tarball instead.
++EXTRA_TREES=()
++if [[ ${GMIN_PANEL_BUNDLED_BLAS:-0} == 1 ]]; then
++  CMAKE_FLAGS=("${CMAKE_FLAGS[@]/-DWITH_MYBLAS=OFF/-DWITH_MYBLAS=ON}")
++  CMAKE_FLAGS=("${CMAKE_FLAGS[@]/-DWITH_MYLAPACK=OFF/-DWITH_MYLAPACK=ON}")
++  EXTRA_TREES=(./wales/BLAS ./wales/LAPACK)
++fi
+ BUILD_KEY_FILE=$WORK/gmin-build-key
+ 
+ LOCAL=${GMIN_TARBALL:-}
+@@ -166,7 +181,7 @@
+     ./wales/CMakeModules \
+     ./wales/INTERFACES \
+     ./wales/SCRIPTS/all \
+-    ./wales/HiRE
++    ./wales/HiRE "${EXTRA_TREES[@]}"
+ }
+ 
+ need_rebuild=0
+--- a/scripts/gmin_pin.py
++++ b/scripts/gmin_pin.py
+@@ -11,10 +11,10 @@
+ from collections.abc import Sequence
+ from pathlib import Path
+ 
+-SNAPSHOT = "2026-11-19"
++SNAPSHOT = "2026-12-12"
+ URL = "http://www-wales.ch.cam.ac.uk/svn.tar.bz2"
+-REVISION = "9cbec1a446352bc9ef064bd2b1a5767194655919"
+-TARBALL_SHA256 = "ec5730d5e27fd5c1ac142360278abc62bd3c7dbea8686c9a2dc9de817b58b776"
++REVISION = "bad619139dd14410a7c36da38f0539143a2afb38"
++TARBALL_SHA256 = "be6f8a24861dd28de24b8528accf7541ba1a24473027a3058e76050058c8b323"
+ BUILD_KEY_RE = re.compile(r"[0-9a-f]{64}")
+ EXTRACTED_SVNREV_SUFFIX = ("wales", "GMIN", "source", "SVNREV")
+ 
