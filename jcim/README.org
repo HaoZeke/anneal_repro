@@ -1,12 +1,12 @@
 #+title: Cluster paper: anneal against tuned GMIN, ablations, unit-free configuration
 
 Scripts behind "anneal: Global Optimization of Atomic and Molecular Clusters
-without Structure Templates or Unit-Dependent Settings".  Every run uses
+without Structure Templates".  Every run uses
 anneal commit =4e20e6b39bd5741df08974f1fcef6421b45bba07= (tag
 =paper-jcim-2026-12-12= of https://github.com/HaoZeke/anneal).  The records
 these scripts wrote are in the dataset
 https://huggingface.co/datasets/HaoZeke/anneal-paper-data at tag
-=jcim-2026-12-12=, under =paper/jcim/=, together with the GMIN source
+=jcim-2026-12-12.2=, under =paper/jcim/=, together with the GMIN source
 snapshot that was built.
 
 * =tuned-gmin/=
