@@ -1,0 +1,4 @@
+[version]
+files = [
+  { path = "workflow/tests/test_release_metadata.py", text = 'assert versions == {"{version}"}' },
+]
